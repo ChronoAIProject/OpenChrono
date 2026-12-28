@@ -18,13 +18,15 @@ updates:
     schedule:
       interval: daily
     target-branch: main
-  - directories:
-    - /crates/openchrono
-    - /crates/openchrono-tests
-    groups:
-      cargo:
-        patterns:
-        - '*'
+  - directory: /crates/openchrono
+    ignore:
+    - dependency-name: vstd
+    - dependency-name: verus_*
+    package-ecosystem: cargo
+    schedule:
+      interval: daily
+    target-branch: main
+  - directory: /crates/openchrono-tests
     ignore:
     - dependency-name: vstd
     - dependency-name: verus_*

@@ -15,8 +15,9 @@ use openchrono::verified_mutants::{
 use openchrono::verified_paths::{is_valid_relative_path, is_valid_safe_id};
 use openchrono::verified_platform::{CommandRoute, classify_top_command, is_supported_platform};
 use openchrono::verified_receipts::{
-    HarnessReportFacts, HarnessReportVerdict, OperationReceiptFacts, TerminalExecutionFacts,
-    admit_harness_report, is_admitted_profile_rel_path, is_git_commit_oid, is_loopback_host_port,
+    HarnessReportFacts, HarnessReportVerdict, LicenseInventoryFacts, OperationReceiptFacts,
+    TerminalExecutionFacts, admit_harness_report, admit_license_inventory,
+    is_admitted_profile_rel_path, is_git_commit_oid, is_loopback_host_port,
     is_operation_result_path, is_process_receipt_passing, is_untracked_artifact_allowed,
     is_valid_ghcr_digest_image, is_verus_run_verified,
 };
@@ -410,6 +411,34 @@ fn local_check_receipt_adjudication_distinguishes_passed_unverified_and_failed()
     let good_ghcr = format!("ghcr.io/chronoai/app@sha256:{}", "0".repeat(64));
     assert!(is_valid_ghcr_digest_image(&good_ghcr));
     assert!(!is_valid_ghcr_digest_image("ghcr.io/chronoai/app:v1"));
+
+    let valid_lic = LicenseInventoryFacts {
+        resolved_packages_nonempty: true,
+        table_header_present: true,
+        unlicensed_packages: 0,
+        malformed_table_rows: 0,
+        duplicate_table_rows: 0,
+        unsorted_table_rows: 0,
+        missing_packages: 0,
+        extra_packages: 0,
+        mismatched_licenses: 0,
+    };
+    assert!(admit_license_inventory(&valid_lic));
+    for mutate in [
+        |f: &mut LicenseInventoryFacts| f.resolved_packages_nonempty = false,
+        |f: &mut LicenseInventoryFacts| f.table_header_present = false,
+        |f: &mut LicenseInventoryFacts| f.unlicensed_packages = 1,
+        |f: &mut LicenseInventoryFacts| f.malformed_table_rows = 1,
+        |f: &mut LicenseInventoryFacts| f.duplicate_table_rows = 1,
+        |f: &mut LicenseInventoryFacts| f.unsorted_table_rows = 1,
+        |f: &mut LicenseInventoryFacts| f.missing_packages = 1,
+        |f: &mut LicenseInventoryFacts| f.extra_packages = 1,
+        |f: &mut LicenseInventoryFacts| f.mismatched_licenses = 1,
+    ] {
+        let mut bad = valid_lic;
+        mutate(&mut bad);
+        assert!(!admit_license_inventory(&bad));
+    }
 }
 
 #[test]

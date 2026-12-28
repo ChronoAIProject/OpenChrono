@@ -1,0 +1,25 @@
+[package]
+name = "openchrono"
+version = "0.5.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[[bin]]
+name = "openchrono"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+vstd = "=0.0.0-2026-12-06-0432"
+
+[profile.dev]
+opt-level = 1
+debug-assertions = true
+overflow-checks = true

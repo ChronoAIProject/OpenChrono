@@ -30,6 +30,12 @@
     "registration_config": ".chrono-harness/config.json",
     "facts_config": ".chrono-harness/config.json",
     "units": {
+      "openchrono": {
+        "tests": [
+          "test:openchrono-tests"
+        ],
+        "report_path": ".chrono-harness/state/openchrono/check.json"
+      },
       "plugin": {
         "tests": [
           "test:plugin-tests"

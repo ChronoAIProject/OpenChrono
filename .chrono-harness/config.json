@@ -92,6 +92,7 @@
     {"id": "python3", "program": "python3", "resolution": "PATH-once", "version_argv": ["--version"]},
     {"id": "sh", "program": "/bin/sh", "resolution": "PATH-once", "version_argv": []},
     {"id": "cargo", "program": "cargo", "resolution": "PATH-once", "version_argv": ["--version"]},
+    {"id": "cargo-deny", "program": "cargo-deny", "resolution": "PATH-once", "version_argv": ["--version"]},
     {"id": "verus", "program": "verus", "resolution": "PATH-once", "version_argv": ["--version"]},
     {"id": "chrono-harness", "program": ".chrono-harness/bin/chrono-harness", "resolution": "PATH-once", "version_argv": ["--version"]},
     {"id": "chrono-ci", "program": ".chrono-harness/bin/chrono-ci", "resolution": "PATH-once", "version_argv": ["--version"]},

@@ -48,6 +48,10 @@
         {
           "kind": "test-execution",
           "to": "test:sample-rust-contracts"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
         }
       ],
       "verification": {
@@ -80,6 +84,10 @@
         {
           "kind": "test-execution",
           "to": "test:sample-rust-contracts"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
         }
       ],
       "verification": {
@@ -100,6 +108,10 @@
         {
           "kind": "test-execution",
           "to": "test:sample-rust-contracts"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
         }
       ],
       "verification": {
@@ -120,6 +132,10 @@
         {
           "kind": "test-execution",
           "to": "test:sample-rust-contracts"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
         }
       ],
       "verification": {
@@ -140,6 +156,10 @@
         {
           "kind": "test-execution",
           "to": "test:sample-rust-contracts"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
         }
       ],
       "verification": {
@@ -176,6 +196,10 @@
         {
           "kind": "test-execution",
           "to": "test:sample-rust-contracts"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
         }
       ],
       "verification": {
@@ -208,6 +232,10 @@
         {
           "kind": "test-execution",
           "to": "test:sample-rust-contracts"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
         }
       ],
       "verification": {
@@ -228,6 +256,10 @@
         {
           "kind": "test-execution",
           "to": "test:sample-rust-contracts"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
         }
       ],
       "verification": {
@@ -292,6 +324,18 @@
       ]
     },
     {
+      "path": ".config/mise/conf.d/openchrono.toml",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
       "path": ".github/dependabot.yml",
       "owner": "host",
       "surface": "product",
@@ -324,6 +368,18 @@
         {
           "kind": "test-execution",
           "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": ".github/workflows/release.yml",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
         }
       ]
     },
@@ -394,6 +450,322 @@
         "role": "data",
         "roots": []
       }
+    },
+    {
+      "path": "THIRD_PARTY_LICENSES.md",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "crates/openchrono-tests/Cargo.lock",
+      "owner": "openchrono-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono-tests/Cargo.toml",
+      "owner": "openchrono-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono-tests/tests/verified_proofs.rs",
+      "owner": "openchrono-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono/Cargo.lock",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono/Cargo.toml",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono/src/lib.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/openchrono/src/lib.rs",
+            "operation": "verify.openchrono"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/openchrono/src/main.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono/src/verified_dag.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/openchrono/src/lib.rs",
+            "operation": "verify.openchrono"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/openchrono/src/verified_logs.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/openchrono/src/lib.rs",
+            "operation": "verify.openchrono"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/openchrono/src/verified_mutants.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/openchrono/src/lib.rs",
+            "operation": "verify.openchrono"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/openchrono/src/verified_paths.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/openchrono/src/lib.rs",
+            "operation": "verify.openchrono"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/openchrono/src/verified_platform.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/openchrono/src/lib.rs",
+            "operation": "verify.openchrono"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/openchrono/src/verified_receipts.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/openchrono/src/lib.rs",
+            "operation": "verify.openchrono"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/openchrono/src/verified_selection.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/openchrono/src/lib.rs",
+            "operation": "verify.openchrono"
+          }
+        ]
+      }
+    },
+    {
+      "path": "deny.toml",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
     },
     {
       "path": "guidelines/chrono-harness-ci.md",
@@ -504,6 +876,22 @@
         {
           "kind": "test-execution",
           "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "rust-toolchain.toml",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
         }
       ]
     },
@@ -1615,6 +2003,18 @@
       ],
       "timeout_seconds": 60,
       "output_limit_bytes": 65536
+    },
+    "test:openchrono-tests": {
+      "operations": [
+        "validate.openchrono-rust-contracts",
+        "verify.openchrono",
+        "validate.openchrono-deny",
+        "validate.openchrono-tests-deny",
+        "build.openchrono",
+        "test.openchrono"
+      ],
+      "timeout_seconds": 600,
+      "output_limit_bytes": 2097152
     }
   },
   "cost_models": {
@@ -1627,6 +2027,10 @@
     }
   },
   "test_costs": [
+    {
+      "test": "openchrono-tests",
+      "cost": "unmeasured"
+    },
     {
       "test": "plugin-tests",
       "cost": "unmeasured"

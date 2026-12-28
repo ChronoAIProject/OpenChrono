@@ -8,3 +8,11 @@ updates:
     package-ecosystem: github-actions
     schedule:
       interval: daily
+  - directory: /crates/openchrono
+    package-ecosystem: cargo
+    schedule:
+      interval: daily
+  - directory: /crates/openchrono-tests
+    package-ecosystem: cargo
+    schedule:
+      interval: daily

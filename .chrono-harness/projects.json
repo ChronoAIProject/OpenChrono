@@ -3,12 +3,121 @@
   "status": "active",
   "owners": [
     "host",
+    "openchrono",
+    "openchrono-tests",
     "plugin",
     "plugin-tests",
     "sample-backend",
     "sample-backend-tests"
   ],
   "projects": [
+    {
+      "id": "openchrono",
+      "kind": "production",
+      "root": "crates/openchrono",
+      "language": "rust",
+      "test_project": "openchrono-tests",
+      "manifest": "crates/openchrono/Cargo.toml",
+      "lockfile": "crates/openchrono/Cargo.lock",
+      "actions": {
+        "build": {
+          "operation": "build.openchrono",
+          "tool": "cargo",
+          "argv": [
+            "build",
+            "--locked",
+            "--manifest-path",
+            "crates/openchrono/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/openchrono-cargo"
+          ]
+        },
+        "deny": {
+          "operation": "validate.openchrono-deny",
+          "tool": "cargo-deny",
+          "argv": [
+            "--locked",
+            "--config",
+            "deny.toml",
+            "--manifest-path",
+            "crates/openchrono/Cargo.toml",
+            "check",
+            "licenses",
+            "bans",
+            "sources"
+          ]
+        },
+        "rust_contracts": {
+          "operation": "validate.openchrono-rust-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json",
+            "openchrono"
+          ]
+        },
+        "verify_openchrono": {
+          "operation": "verify.openchrono",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/verify.openchrono.rlib,dep-info=.chrono-harness/state/verify.openchrono.rlib.d",
+            "crates/openchrono/src/lib.rs",
+            "-o",
+            ".chrono-harness/state/verify.openchrono.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
+    {
+      "id": "openchrono-tests",
+      "kind": "test",
+      "root": "crates/openchrono-tests",
+      "language": "rust",
+      "tests_for": "openchrono",
+      "manifest": "crates/openchrono-tests/Cargo.toml",
+      "lockfile": "crates/openchrono-tests/Cargo.lock",
+      "actions": {
+        "deny": {
+          "operation": "validate.openchrono-tests-deny",
+          "tool": "cargo-deny",
+          "argv": [
+            "--locked",
+            "--config",
+            "deny.toml",
+            "--manifest-path",
+            "crates/openchrono-tests/Cargo.toml",
+            "check",
+            "licenses",
+            "bans",
+            "sources"
+          ]
+        },
+        "execute": {
+          "operation": "test.openchrono",
+          "tool": "cargo",
+          "argv": [
+            "test",
+            "--locked",
+            "--manifest-path",
+            "crates/openchrono-tests/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/openchrono-tests-cargo"
+          ]
+        }
+      }
+    },
     {
       "id": "sample-backend",
       "kind": "production",

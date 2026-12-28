@@ -1,0 +1,12 @@
+# Host tools for OpenChrono Rust crates and dependency license/ban checks.
+# Client repositories adopting published OpenChrono releases pin `http:openchrono`
+# here using the `openchrono-linux-x86_64` and `openchrono-macos-aarch64` assets
+# and SHA-256 digests from https://github.com/ChronoAIProject/OpenChrono/releases.
+
+[tools."http:cargo-deny"]
+version = "0.20.2"
+strip_components = 1
+bin_path = "."
+[tools."http:cargo-deny".platforms]
+linux-x64 = { url = "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz", checksum = "sha256:9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f" }
+macos-arm64 = { url = "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-aarch64-apple-darwin.tar.gz", checksum = "sha256:fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3" }

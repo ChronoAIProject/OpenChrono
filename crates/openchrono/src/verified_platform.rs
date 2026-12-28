@@ -1,0 +1,93 @@
+//! Supported host platforms and top-level CLI subcommand routing.
+#![allow(unexpected_cfgs)]
+use vstd::prelude::*;
+
+verus! {
+
+pub open spec fn supported_platform_spec(os: Seq<char>, arch: Seq<char>) -> bool {
+    (os == "linux"@ && arch == "x86_64"@) || (os == "macos"@ && arch == "aarch64"@)
+}
+
+pub fn is_supported_platform(os: &str, arch: &str) -> (supported: bool)
+    ensures
+        supported == supported_platform_spec(os@, arch@),
+{
+    (os == "linux" && arch == "x86_64") || (os == "macos" && arch == "aarch64")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandRoute {
+    Version,
+    Help,
+    Gates,
+    Logs,
+    Plan,
+    Check,
+    Verus,
+    Rehearse,
+    Kit,
+    Unknown,
+}
+
+pub open spec fn route_spec(arg: Option<&str>) -> CommandRoute {
+    match arg {
+        None => CommandRoute::Help,
+        Some(s) => {
+            if s@ == "--version"@ || s@ == "-V"@ || s@ == "version"@ {
+                CommandRoute::Version
+            } else if s@ == "--help"@ || s@ == "-h"@ || s@ == "help"@ {
+                CommandRoute::Help
+            } else if s@ == "gates"@ {
+                CommandRoute::Gates
+            } else if s@ == "logs"@ {
+                CommandRoute::Logs
+            } else if s@ == "plan"@ {
+                CommandRoute::Plan
+            } else if s@ == "check"@ {
+                CommandRoute::Check
+            } else if s@ == "verus"@ {
+                CommandRoute::Verus
+            } else if s@ == "rehearse"@ {
+                CommandRoute::Rehearse
+            } else if s@ == "kit"@ {
+                CommandRoute::Kit
+            } else {
+                CommandRoute::Unknown
+            }
+        }
+    }
+}
+
+pub fn classify_top_command(arg: Option<&str>) -> (route: CommandRoute)
+    ensures
+        route == route_spec(arg),
+{
+    match arg {
+        None => CommandRoute::Help,
+        Some(s) => {
+            if s == "--version" || s == "-V" || s == "version" {
+                CommandRoute::Version
+            } else if s == "--help" || s == "-h" || s == "help" {
+                CommandRoute::Help
+            } else if s == "gates" {
+                CommandRoute::Gates
+            } else if s == "logs" {
+                CommandRoute::Logs
+            } else if s == "plan" {
+                CommandRoute::Plan
+            } else if s == "check" {
+                CommandRoute::Check
+            } else if s == "verus" {
+                CommandRoute::Verus
+            } else if s == "rehearse" {
+                CommandRoute::Rehearse
+            } else if s == "kit" {
+                CommandRoute::Kit
+            } else {
+                CommandRoute::Unknown
+            }
+        }
+    }
+}
+
+} // verus!

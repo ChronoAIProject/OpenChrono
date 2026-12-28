@@ -6,12 +6,15 @@ One-page always-read core for OpenChrono workflows. **Read this file first, then
 
 1. **Language & verification boundary (no exceptions):**
 
-   | Code | Rule |
+   | Code | Language and rule |
    | --- | --- |
-   | Backend services and OpenChrono's own tools, including their tests | **Rust.** Decisions are proved with strict Verus (`--no-cheating --no-external-by-default`). |
-   | Functions that call a database, the network, the file system or another program | **Rust**, marked `// verus-boundary <sha256> <reason>`, and covered by behavior tests. Verus cannot prove how an external system behaves. |
-   | Short launchers without decisions, such as `.chrono-harness/ci/bootstrap.sh` | **`sh`**, as in the Chrono Harness rules. |
-   | Web and mobile front ends | **TypeScript** stays. Decisions about permissions, money or state belong to the backend. |
+   | Backend services, workers and jobs | Rust. Decisions are proved with strict Verus (`--no-cheating --no-external-by-default`). |
+   | Scripts, command-line tools, CI helpers, migration and operations tools, one-off scripts, and the tests of all of these | Rust, with the same rule. No Python, Node.js or shell scripts. |
+   | Functions that call a database, the network, the file system or another program | Rust, marked `// verus-boundary <sha256> <reason>`, and covered by behavior tests. Verus cannot prove how an external system behaves. |
+   | Installing the tools, such as `.chrono-harness/ci/bootstrap.sh` | `sh`, because it runs before any Rust program is available. Nothing else uses `sh`. |
+   | Web and mobile front ends | TypeScript stays. Decisions about permissions, money or state belong to the backend. |
+
+   Existing scripts move all at once: a repository that adopts this rule replaces all of its Python, Node.js and shell scripts in one migration rather than keeping a mix of old and new scripts or waiting until a script needs a change. Supported tool platforms are `linux-x86_64` and `macos-aarch64` (Apple silicon); Windows and Intel Macs are not supported.
 2. **MongoDB is the sole correctness authority.** Business state, permissions, revocations, grants, ledgers, operation admissions, leases, fences and replay protection live in a MongoDB replica set. When Valkey/Redis or telemetry collectors are down, sign-in, authorization and core mutations must still work correctly.
 3. **Live access checks and exact arithmetic.** Never serve permissions, grants, revocations, approvals, quotas or balances from a shared cache. Authenticate at the transport boundary and authorize at the resource boundary through one shared function distinguishing the person, the owning organization and any delegated agent or service account (`sub`). Use checked `i128` minor units or BSON `Decimal128` for money and credits—never floating-point.
 4. **Browser and agent OpenAPI parity.** First-party web UIs call no private route an authorized external or agent client cannot call. Expose matching browser routes and `/api/nyxid/openapi.json` operations with identical field visibility, writes and receipts.

@@ -18,6 +18,7 @@
   },
   "integration": {
     "tests": [
+      "openchrono-tests",
       "plugin-tests",
       "sample-backend-tests",
       "sample-rust-contracts"

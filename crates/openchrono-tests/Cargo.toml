@@ -1,0 +1,14 @@
+[package]
+name = "openchrono-tests"
+version = "0.5.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+autotests = false
+
+[dependencies]
+openchrono = { version = "=0.5.0", path = "../openchrono" }
+
+[[test]]
+name = "verified_proofs"
+path = "tests/verified_proofs.rs"

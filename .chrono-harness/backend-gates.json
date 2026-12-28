@@ -1,0 +1,107 @@
+{
+  "schema": "openchrono-backend-gates/v1",
+  "boundaries": {
+    "manifest_paths": [
+      "crates/openchrono/Cargo.toml",
+      "crates/openchrono-tests/Cargo.toml"
+    ],
+    "packages": {
+      "openchrono": {
+        "allowed_dependencies": [],
+        "allowed_external_dependencies": [
+          "serde",
+          "serde_json",
+          "tempfile",
+          "tree-sitter",
+          "tree-sitter-rust",
+          "vstd"
+        ]
+      },
+      "openchrono-tests": {
+        "allowed_dependencies": [
+          "openchrono"
+        ],
+        "allowed_external_dependencies": [
+          "serde_json",
+          "tempfile"
+        ]
+      }
+    },
+    "external_checks": [
+      [
+        "cargo-deny",
+        "--locked",
+        "--config",
+        "deny.toml",
+        "--manifest-path",
+        "crates/openchrono/Cargo.toml",
+        "check",
+        "licenses",
+        "bans",
+        "sources"
+      ],
+      [
+        "cargo-deny",
+        "--locked",
+        "--config",
+        "deny.toml",
+        "--manifest-path",
+        "crates/openchrono-tests/Cargo.toml",
+        "check",
+        "licenses",
+        "bans",
+        "sources"
+      ]
+    ]
+  },
+  "boundary_flow": {
+    "scan_roots": [
+      "crates"
+    ],
+    "sources": [
+      "crates/openchrono/src/gates.rs",
+      "crates/openchrono/src/json_strict.rs",
+      "crates/openchrono/src/main.rs",
+      "crates/openchrono/src/rust_ast.rs"
+    ]
+  },
+  "proof_controls": [
+    {
+      "id": "selection-non-empty-coverage-control",
+      "source": "crates/openchrono/src/verified_selection.rs",
+      "root": "crates/openchrono/src/lib.rs",
+      "function": "decide_gate_coverage",
+      "find": "{\n    items_checked > 0 && unlisted_files_found == 0 && violations_found == 0\n}",
+      "replace": "{\n    unlisted_files_found == 0 && violations_found == 0\n}",
+      "expect_output": "postcondition not satisfied"
+    },
+    {
+      "id": "dag-rank-completeness-control",
+      "source": "crates/openchrono/src/verified_dag.rs",
+      "root": "crates/openchrono/src/lib.rs",
+      "function": "compute_topological_rank",
+      "find": "    }\n    Some(rank)\n}",
+      "replace": "    }\n    None\n}",
+      "expect_output": "postcondition not satisfied"
+    }
+  ],
+  "unit_mutants": [
+    {
+      "id": "strict-json-duplicate-key-mutant",
+      "source": "crates/openchrono/src/json_strict.rs",
+      "find": "if !keys.insert(key.clone()) {",
+      "replace": "if !keys.insert(key.clone()) && false {",
+      "test_argv": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "crates/openchrono-tests/Cargo.toml",
+        "--test",
+        "backend_gates",
+        "rejects_unknown_and_duplicate_json_keys"
+      ],
+      "expect_test": "rejects_unknown_and_duplicate_json_keys"
+    }
+  ]
+}

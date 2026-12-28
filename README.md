@@ -15,7 +15,7 @@ Installing the plugin does **not** by itself modify a client repository or turn 
    - In repositories **without** `.chrono-harness/`, the skills work against your existing checkout, branches and native build/test tools (`local_ci.py` runs read-only conventional discovery), report explicitly which Chrono Harness and Verus gates were not checked, and **never** start an unrequested onboarding.
 2. **After onboarding a repository via [project-setup](skills/project-setup/SKILL.md) (explicit opt-in):**
    - **Chrono Harness CI & multi-agent governance** ([Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)): committed `.chrono-harness/` `FILEMAP.json` and `projects.json` change-graph test selection, identical local and GitHub Actions execution with SHA-256 process receipts, clean-snapshot checks, two-step `contract_freeze` thawing, Rust production contract inventories (`rust-contracts`), strict Verus proofs, `chrono-worktree` isolation and `chrono-pr` delivery.
-   - **ChronoAI backend extension gates** ([sample setup](skills/verify/examples/chrono-harness-backend/README.md) · [backend_gates.py](skills/verify/scripts/backend_gates.py)): committed into `.chrono-harness/verification/` to enforce crate dependency rules (`boundaries`, with `cargo-deny` / `cargo-semver-checks` opt-in via `external_checks`), `verus-boundary` control-flow checks (`boundary-flow`), Verus counterexample controls (`proof-controls`) and unit mutants (`unit-mutants`).
+   - **ChronoAI backend extension gates** ([sample setup](skills/verify/examples/chrono-harness-backend/README.md) · [Chrono Harness CI standard](guidelines/chrono-harness-ci.md#complete-backend-ci-gate-suite)): executed via `openchrono gates` (`crates/openchrono`, proved with strict Verus) to enforce internal and external crate dependency rules (`boundaries`, with `cargo-deny` / `cargo-semver-checks` opt-in via `external_checks`), `tree-sitter-verus` AST `verus-boundary` checks (`boundary-flow`), target-attributed Verus counterexample controls (`proof-controls`) and named unit mutants (`unit-mutants`).
    - **Server-enforced merge protection**: requires repository admin configuration (making `check` a required status check on the target branch and enabling GitHub **Allow auto-merge** if using Dependabot auto-merge).
 
 ### Using the guidelines alone (without Chrono Harness)
@@ -55,7 +55,7 @@ Skills load the 1-page core guideline first and pull only the owning section a t
 
 ## Reference backend CI setup
 
-See [skills/verify/examples/chrono-harness-backend](skills/verify/examples/chrono-harness-backend/README.md) for a two-crate Rust workspace wired to Chrono Harness, strict Verus and [backend_gates.py](skills/verify/scripts/backend_gates.py).
+See [skills/verify/examples/chrono-harness-backend](skills/verify/examples/chrono-harness-backend/README.md) for a two-crate Rust workspace wired to Chrono Harness, strict Verus and `openchrono gates` ([guidelines/chrono-harness-ci.md](guidelines/chrono-harness-ci.md)).
 
 ## Self-governance and validating this plugin repository
 

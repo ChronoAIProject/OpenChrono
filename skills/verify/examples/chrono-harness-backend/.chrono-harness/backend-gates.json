@@ -4,7 +4,8 @@
     "manifest_path": "Cargo.toml",
     "packages": {
       "sample-policy": {
-        "allowed_dependencies": []
+        "allowed_dependencies": [],
+        "allowed_external_dependencies": []
       },
       "sample-adapter": {
         "allowed_dependencies": [
@@ -24,6 +25,7 @@
       "id": "reserve-units-conservation-control",
       "source": "crates/policy/src/lib.rs",
       "root": "crates/policy/src/lib.rs",
+      "function": "reserve_units",
       "find": "Ok(balance - amount)",
       "replace": "Ok(0)",
       "expect_output": "postcondition not satisfied"
@@ -43,7 +45,8 @@
         "Cargo.toml",
         "-p",
         "sample-adapter"
-      ]
+      ],
+      "expect_test": "persists_verified_remainder_and_preserves_balance_on_refusal"
     }
   ]
 }

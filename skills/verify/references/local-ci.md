@@ -35,7 +35,7 @@ An active v5 Chrono Harness host declares `.chrono-harness/bin/chrono-harness ch
 
 ### Standard ChronoAI backend gates registered in Chrono Harness
 
-Follow the [complete backend CI gate suite](../../../guidelines/chrono-harness-ci.md#complete-backend-ci-gate-suite) and the runnable [sample Chrono Harness backend setup](../examples/chrono-harness-backend/README.md). Copy [backend_gates.py](../scripts/backend_gates.py) to `.chrono-harness/verification/backend_gates.py`, configure `.chrono-harness/backend-gates.json`, and register both in `.chrono-harness/FILEMAP.json` and `.chrono-harness/projects.json` so local checks and GitHub Actions run the identical committed gates (`rust-contracts`, strict `verus`, `proof-controls`, `boundaries`, `boundary-flow`, locked `cargo test` and `unit-mutants`).
+Follow the [complete backend CI gate suite](../../../guidelines/chrono-harness-ci.md#complete-backend-ci-gate-suite) and the runnable [sample Chrono Harness backend setup](../examples/chrono-harness-backend/README.md). Pin `openchrono` via `mise`, configure `.chrono-harness/backend-gates.json`, and register `openchrono gates` actions in `.chrono-harness/FILEMAP.json` and `.chrono-harness/projects.json` so local checks and GitHub Actions run the identical gates (`rust-contracts`, strict `verus`, `proof-controls`, `boundaries`, `boundary-flow`, locked `cargo test` and `unit-mutants`).
 
 ### Receipt verification and exit codes
 

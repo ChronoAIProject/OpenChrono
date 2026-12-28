@@ -60,6 +60,22 @@
       }
     },
     {
+      "path": ".chrono-harness/backend-gates.json",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".chrono-harness/ci/bootstrap.sh",
       "owner": "host",
       "surface": "product",
@@ -492,6 +508,18 @@
       ]
     },
     {
+      "path": "crates/openchrono-tests/tests/backend_gates.rs",
+      "owner": "openchrono-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
       "path": "crates/openchrono-tests/tests/verified_proofs.rs",
       "owner": "openchrono-tests",
       "surface": "test",
@@ -536,6 +564,38 @@
       ]
     },
     {
+      "path": "crates/openchrono/src/gates.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono/src/json_strict.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
       "path": "crates/openchrono/src/lib.rs",
       "owner": "openchrono",
       "surface": "product",
@@ -562,6 +622,22 @@
     },
     {
       "path": "crates/openchrono/src/main.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono/src/rust_ast.rs",
       "owner": "openchrono",
       "surface": "product",
       "cost": "unmeasured",
@@ -1272,26 +1348,6 @@
       ]
     },
     {
-      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/verification/run_backend_gates.sh",
-      "owner": "sample-backend",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "project:sample-backend"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:sample-backend-tests"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
       "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/workflow.json",
       "owner": "sample-backend",
       "surface": "product",
@@ -1672,26 +1728,6 @@
       ]
     },
     {
-      "path": "skills/verify/scripts/backend_gates.py",
-      "owner": "plugin",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:sample-backend-tests"
-        }
-      ]
-    },
-    {
       "path": "skills/verify/scripts/ci_plan.py",
       "owner": "plugin",
       "surface": "product",
@@ -1888,18 +1924,6 @@
       ]
     },
     {
-      "path": "tools/test_backend_gates.py",
-      "owner": "plugin-tests",
-      "surface": "test",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
       "path": "tools/test_discover.py",
       "owner": "plugin-tests",
       "surface": "test",
@@ -2011,7 +2035,8 @@
         "validate.openchrono-deny",
         "validate.openchrono-tests-deny",
         "build.openchrono",
-        "test.openchrono"
+        "test.openchrono",
+        "validate.openchrono-gates"
       ],
       "timeout_seconds": 600,
       "output_limit_bytes": 2097152

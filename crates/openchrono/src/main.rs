@@ -4,7 +4,7 @@ use openchrono::VERSION;
 use openchrono::verified_platform::{CommandRoute, classify_top_command, is_supported_platform};
 use std::process::ExitCode;
 
-// verus-boundary 333476ad84fabbece1afe7e2f57b5af7e8d7bf18ccbca48a1164ff83d7d98787 Reads host OS/architecture and CLI arguments, delegates platform admission and subcommand routing to verified_platform::is_supported_platform and verified_platform::classify_top_command, and writes bounded status output to stdout/stderr.
+// verus-boundary 7bb198804bc3a42856dc81b2250f688ed00ef6ee010667b55d3825361a83a034 Checks host OS/architecture via verified_platform::is_supported_platform and dispatches CLI subcommands via verified_platform::classify_top_command, writing bounded status output to stdout/stderr.
 fn main() -> ExitCode {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
@@ -27,8 +27,8 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        CommandRoute::Gates
-        | CommandRoute::Logs
+        CommandRoute::Gates => openchrono::gates::cli_main(&args[1..]),
+        CommandRoute::Logs
         | CommandRoute::Plan
         | CommandRoute::Check
         | CommandRoute::Verus

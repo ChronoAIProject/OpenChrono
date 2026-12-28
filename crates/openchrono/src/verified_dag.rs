@@ -107,8 +107,115 @@ pub fn check_topological_rank(
     true
 }
 
+pub open spec fn count_placed_spec(placed: Seq<bool>, n: int) -> int
+    decreases if n > 0 { n } else { 0 },
+{
+    if n <= 0 {
+        0
+    } else {
+        count_placed_spec(placed, n - 1) + (if placed[n - 1] { 1int } else { 0int })
+    }
+}
+
+proof fn lemma_count_placed_props(placed: Seq<bool>, n: int)
+    requires
+        0 <= n <= placed.len(),
+    ensures
+        0 <= count_placed_spec(placed, n) <= n,
+        count_placed_spec(placed, n) == n <==> (forall|i: int| 0 <= i < n ==> placed[i]),
+        count_placed_spec(placed, n) < n ==> (exists|i: int| 0 <= i < n && !placed[i]),
+    decreases n,
+{
+    if n > 0 {
+        lemma_count_placed_props(placed, n - 1);
+        if count_placed_spec(placed, n) == n {
+            assert forall|i: int| 0 <= i < n implies placed[i] by {
+                if i < n - 1 {
+                    assert(count_placed_spec(placed, n - 1) == n - 1);
+                }
+            }
+        }
+        if count_placed_spec(placed, n) < n {
+            if !placed[n - 1] {
+                assert(0 <= n - 1 < n && !placed[n - 1]);
+            } else {
+                assert(count_placed_spec(placed, n - 1) < n - 1);
+                let w = choose|i: int| 0 <= i < n - 1 && !placed[i];
+                assert(0 <= w < n && !placed[w]);
+            }
+        }
+    }
+}
+
+proof fn lemma_count_placed_set_true(placed: Seq<bool>, idx: int, n: int)
+    requires
+        0 <= idx < n,
+        n <= placed.len(),
+        !placed[idx],
+    ensures
+        count_placed_spec(placed.update(idx, true), n) == count_placed_spec(placed, n) + 1,
+    decreases n,
+{
+    if idx == n - 1 {
+        lemma_count_placed_unchanged_prefix(placed, placed.update(idx, true), n - 1);
+    } else {
+        lemma_count_placed_set_true(placed, idx, n - 1);
+    }
+}
+
+proof fn lemma_count_placed_unchanged_prefix(a: Seq<bool>, b: Seq<bool>, n: int)
+    requires
+        0 <= n <= a.len(),
+        n <= b.len(),
+        forall|i: int| 0 <= i < n ==> a[i] == b[i],
+    ensures
+        count_placed_spec(a, n) == count_placed_spec(b, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_count_placed_unchanged_prefix(a, b, n - 1);
+    }
+}
+
+proof fn lemma_unplaced_rank_lower_bound(
+    num_nodes: int,
+    edges: Seq<(usize, usize)>,
+    placed: Seq<bool>,
+    r: Seq<usize>,
+    bound: nat,
+)
+    requires
+        placed.len() == num_nodes,
+        is_strict_topological_rank(num_nodes, edges, r),
+        forall|v: int|
+            0 <= v < num_nodes && !placed[v] ==> (exists|k: int|
+                0 <= k < edges.len()
+                    && ((#[trigger] edges[k]).1 as int) == v
+                    && !placed[edges[k].0 as int]),
+    ensures
+        forall|v: int| 0 <= v < num_nodes && !(#[trigger] placed[v]) ==> (r[v] as int) >= (bound as int),
+    decreases bound,
+{
+    if bound > 0 {
+        lemma_unplaced_rank_lower_bound(num_nodes, edges, placed, r, (bound - 1) as nat);
+        assert forall|v: int| 0 <= v < num_nodes && !(#[trigger] placed[v]) implies (r[v] as int) >= (bound as int) by {
+            let k = choose|k: int|
+                0 <= k < edges.len()
+                    && ((#[trigger] edges[k]).1 as int) == v
+                    && !placed[edges[k].0 as int];
+            let pair = edges[k];
+            let u = pair.0 as int;
+            assert(0 <= u < num_nodes);
+            assert(!placed[u]);
+            assert((r[u] as int) >= (bound as int) - 1);
+            assert((r[u] as int) < (r[v] as int));
+        }
+    }
+}
+
 /// Compute a strict topological ranking where every edge `(u, v)` has `rank[u] < rank[v]`,
-/// or return `None` when the graph contains a cycle or out-of-range node index.
+/// returning `None` if and only if no strict topological ranking exists (the graph has a cycle
+/// or an out-of-range / self-loop node index).
 pub fn compute_topological_rank(
     num_nodes: usize,
     edges: &[(usize, usize)],
@@ -116,17 +223,37 @@ pub fn compute_topological_rank(
     ensures
         match result {
             Some(rank) => is_strict_topological_rank(num_nodes as int, edges@, rank@),
-            None => true,
+            None => !exists|r: Seq<usize>|
+                #[trigger] is_strict_topological_rank(num_nodes as int, edges@, r),
         },
 {
     let mut e_idx: usize = 0;
     while e_idx < edges.len()
         invariant
             0 <= e_idx <= edges.len(),
+            forall|k: int|
+                0 <= k < e_idx ==> {
+                    let pair = #[trigger] edges@[k];
+                    (pair.0 as int) < (num_nodes as int)
+                        && (pair.1 as int) < (num_nodes as int)
+                        && pair.0 != pair.1
+                },
         decreases edges.len() - e_idx,
     {
         let p = edges[e_idx];
         if p.0 >= num_nodes || p.1 >= num_nodes || p.0 == p.1 {
+            proof {
+                assert forall|r: Seq<usize>|
+                    !(#[trigger] is_strict_topological_rank(num_nodes as int, edges@, r)) by
+                {
+                    if is_strict_topological_rank(num_nodes as int, edges@, r) {
+                        let pair = edges@[e_idx as int];
+                        assert((pair.0 as int) < (num_nodes as int));
+                        assert((pair.1 as int) < (num_nodes as int));
+                        assert((r[pair.0 as int] as int) < (r[pair.1 as int] as int));
+                    }
+                }
+            }
             return None;
         }
         e_idx = e_idx + 1;
@@ -140,22 +267,40 @@ pub fn compute_topological_rank(
             0 <= init_i <= num_nodes,
             placed.len() == init_i,
             rank.len() == init_i,
+            forall|j: int| 0 <= j < init_i ==> !placed@[j],
         decreases num_nodes - init_i,
     {
         placed.push(false);
         rank.push(0);
         init_i = init_i + 1;
     }
+    proof {
+        lemma_count_placed_init_false(placed@, num_nodes as int);
+    }
 
-    // Place sources first (nodes whose incoming edges `pred -> u` are all already placed?
-    // Wait: for `u -> v` to have `rank[u] < rank[v]`, `u` must get a SMALLER rank than `v`,
-    // so at step `0..num_nodes` we pick an unplaced node `u` that has NO unplaced predecessor `pred` with `pred -> u`!).
+    // Place nodes whose predecessors are already placed in ascending rank order 0..num_nodes.
     let mut step: usize = 0;
     while step < num_nodes
         invariant
             0 <= step <= num_nodes,
             placed.len() == num_nodes,
             rank.len() == num_nodes,
+            count_placed_spec(placed@, num_nodes as int) == (step as int),
+            forall|k: int|
+                0 <= k < edges@.len() ==> {
+                    let pair = #[trigger] edges@[k];
+                    (pair.0 as int) < (num_nodes as int)
+                        && (pair.1 as int) < (num_nodes as int)
+                        && pair.0 != pair.1
+                },
+            forall|u: int|
+                0 <= u < (num_nodes as int) && placed@[u] ==> (#[trigger] rank@[u] as int) < (step as int),
+            forall|k: int|
+                0 <= k < edges@.len() && placed@[(#[trigger] edges@[k]).1 as int] ==> {
+                    let pair = edges@[k];
+                    placed@[pair.0 as int]
+                        && (rank@[pair.0 as int] as int) < (rank@[pair.1 as int] as int)
+                },
         decreases num_nodes - step,
     {
         let mut found: Option<usize> = None;
@@ -164,9 +309,28 @@ pub fn compute_topological_rank(
             invariant
                 0 <= cand <= num_nodes,
                 placed.len() == num_nodes,
+                forall|k: int|
+                    0 <= k < edges@.len() ==> {
+                        let pair = #[trigger] edges@[k];
+                        (pair.0 as int) < (num_nodes as int)
+                            && (pair.1 as int) < (num_nodes as int)
+                            && pair.0 != pair.1
+                    },
                 match found {
-                    Some(idx) => idx < num_nodes,
-                    None => true,
+                    Some(idx) => {
+                        (idx as int) < (num_nodes as int)
+                            && !placed@[idx as int]
+                            && (forall|k: int|
+                                0 <= k < edges@.len() && ((#[trigger] edges@[k]).1 as int) == (idx as int)
+                                    ==> placed@[edges@[k].0 as int])
+                    }
+                    None => {
+                        forall|v: int|
+                            0 <= v < (cand as int) && !placed@[v] ==> (exists|k: int|
+                                0 <= k < edges@.len()
+                                    && ((#[trigger] edges@[k]).1 as int) == v
+                                    && !placed@[edges@[k].0 as int])
+                    }
                 },
             decreases num_nodes - cand,
         {
@@ -176,37 +340,128 @@ pub fn compute_topological_rank(
                 while k < edges.len()
                     invariant
                         0 <= k <= edges.len(),
+                        cand < num_nodes,
                         placed.len() == num_nodes,
+                        forall|m: int|
+                            0 <= m < edges@.len() ==> {
+                                let pair = #[trigger] edges@[m];
+                                (pair.0 as int) < (num_nodes as int)
+                                    && (pair.1 as int) < (num_nodes as int)
+                            },
+                        ready
+                            == (forall|m: int|
+                                0 <= m < k && ((#[trigger] edges@[m]).1 as int) == (cand as int)
+                                    ==> placed@[edges@[m].0 as int]),
                     decreases edges.len() - k,
                 {
                     let edge = edges[k];
-                    if edge.1 == cand && (edge.0 >= num_nodes || !placed[edge.0]) {
+                    if edge.1 == cand && !placed[edge.0] {
                         ready = false;
                     }
                     k = k + 1;
                 }
                 if ready {
                     found = Some(cand);
+                } else {
+                    proof {
+                        assert(!(forall|m: int|
+                            0 <= m < edges@.len() && ((#[trigger] edges@[m]).1 as int) == (cand as int)
+                                ==> placed@[edges@[m].0 as int]));
+                        let w = choose|m: int|
+                            0 <= m < edges@.len()
+                                && ((#[trigger] edges@[m]).1 as int) == (cand as int)
+                                && !placed@[edges@[m].0 as int];
+                        assert(0 <= w < edges@.len() && (edges@[w].1 as int) == (cand as int) && !placed@[edges@[w].0 as int]);
+                    }
                 }
             }
             cand = cand + 1;
         }
         match found {
             Some(chosen) => {
+                let ghost old_placed = placed@;
+                let ghost old_rank = rank@;
                 placed.set(chosen, true);
                 rank.set(chosen, step);
+                proof {
+                    lemma_count_placed_set_true(old_placed, chosen as int, num_nodes as int);
+                    assert forall|k: int|
+                        0 <= k < edges@.len() && placed@[(#[trigger] edges@[k]).1 as int] implies {
+                            let pair = edges@[k];
+                            placed@[pair.0 as int]
+                                && (rank@[pair.0 as int] as int) < (rank@[pair.1 as int] as int)
+                        } by
+                    {
+                        let pair = edges@[k];
+                        if (pair.1 as int) == (chosen as int) {
+                            assert(old_placed[pair.0 as int]);
+                            assert((pair.0 as int) != (chosen as int));
+                            assert((old_rank[pair.0 as int] as int) < (step as int));
+                            assert(rank@[pair.0 as int] == old_rank[pair.0 as int]);
+                            assert(rank@[pair.1 as int] == step);
+                        } else {
+                            assert(old_placed[pair.1 as int]);
+                            assert(old_placed[pair.0 as int]);
+                            assert((pair.0 as int) != (chosen as int));
+                        }
+                    }
+                }
             }
             None => {
+                proof {
+                    assert(cand == num_nodes);
+                    lemma_count_placed_props(placed@, num_nodes as int);
+                    let u0 = choose|i: int| 0 <= i < (num_nodes as int) && !placed@[i];
+                    assert forall|r: Seq<usize>|
+                        !(#[trigger] is_strict_topological_rank(num_nodes as int, edges@, r)) by
+                    {
+                        if is_strict_topological_rank(num_nodes as int, edges@, r) {
+                            lemma_unplaced_rank_lower_bound(
+                                num_nodes as int,
+                                edges@,
+                                placed@,
+                                r,
+                                num_nodes as nat,
+                            );
+                            assert((r[u0] as int) >= (num_nodes as int));
+                            assert((r[u0] as int) < (num_nodes as int));
+                        }
+                    }
+                }
                 return None;
             }
         }
         step = step + 1;
     }
 
-    if check_topological_rank(num_nodes, edges, rank.as_slice()) {
-        Some(rank)
-    } else {
-        None
+    proof {
+        lemma_count_placed_props(placed@, num_nodes as int);
+        assert forall|u: int| 0 <= u < (num_nodes as int) implies (#[trigger] rank@[u] as int) < (num_nodes as int) by {
+            assert(placed@[u]);
+        }
+        assert forall|e: int| 0 <= e < edges@.len() implies {
+            let pair = #[trigger] edges@[e];
+            (pair.0 as int) < (num_nodes as int)
+                && (pair.1 as int) < (num_nodes as int)
+                && (rank@[pair.0 as int] as int) < (rank@[pair.1 as int] as int)
+        } by {
+            let pair = edges@[e];
+            assert(placed@[pair.1 as int]);
+        }
+    }
+    Some(rank)
+}
+
+proof fn lemma_count_placed_init_false(placed: Seq<bool>, n: int)
+    requires
+        0 <= n <= placed.len(),
+        forall|i: int| 0 <= i < n ==> !placed[i],
+    ensures
+        count_placed_spec(placed, n) == 0,
+    decreases n,
+{
+    if n > 0 {
+        lemma_count_placed_init_false(placed, n - 1);
     }
 }
 

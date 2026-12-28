@@ -32,6 +32,32 @@
             ".chrono-harness/state/openchrono-cargo"
           ]
         },
+        "fmt": {
+          "operation": "validate.openchrono-fmt",
+          "tool": "cargo",
+          "argv": [
+            "fmt",
+            "--check",
+            "--manifest-path",
+            "crates/openchrono/Cargo.toml"
+          ]
+        },
+        "clippy": {
+          "operation": "validate.openchrono-clippy",
+          "tool": "cargo",
+          "argv": [
+            "clippy",
+            "--locked",
+            "--all-targets",
+            "--manifest-path",
+            "crates/openchrono/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/openchrono-cargo",
+            "--",
+            "-D",
+            "warnings"
+          ]
+        },
         "deny": {
           "operation": "validate.openchrono-deny",
           "tool": "cargo-deny",
@@ -107,6 +133,32 @@
       "manifest": "crates/openchrono-tests/Cargo.toml",
       "lockfile": "crates/openchrono-tests/Cargo.lock",
       "actions": {
+        "fmt": {
+          "operation": "validate.openchrono-tests-fmt",
+          "tool": "cargo",
+          "argv": [
+            "fmt",
+            "--check",
+            "--manifest-path",
+            "crates/openchrono-tests/Cargo.toml"
+          ]
+        },
+        "clippy": {
+          "operation": "validate.openchrono-tests-clippy",
+          "tool": "cargo",
+          "argv": [
+            "clippy",
+            "--locked",
+            "--all-targets",
+            "--manifest-path",
+            "crates/openchrono-tests/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/openchrono-tests-cargo",
+            "--",
+            "-D",
+            "warnings"
+          ]
+        },
         "deny": {
           "operation": "validate.openchrono-tests-deny",
           "tool": "cargo-deny",

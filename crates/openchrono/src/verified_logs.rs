@@ -1498,4 +1498,445 @@ pub fn decide_app_identity(f: &AppIdentityFacts) -> (v: AppIdentityVerdict)
     }
 }
 
+pub open spec fn env_ascii_lower_spec(b: u8) -> u8 {
+    if 65u8 <= b && b <= 90u8 {
+        (b + 32) as u8
+    } else {
+        b
+    }
+}
+
+pub open spec fn is_wildcard_env_bytes_spec(b: Seq<u8>) -> bool {
+    (b.len() == 3
+        && env_ascii_lower_spec(b[0]) == 97u8
+        && env_ascii_lower_spec(b[1]) == 110u8
+        && env_ascii_lower_spec(b[2]) == 121u8)
+        || (b.len() == 3
+            && env_ascii_lower_spec(b[0]) == 97u8
+            && env_ascii_lower_spec(b[1]) == 108u8
+            && env_ascii_lower_spec(b[2]) == 108u8)
+        || (b.len() == 6
+            && env_ascii_lower_spec(b[0]) == 111u8
+            && env_ascii_lower_spec(b[1]) == 110u8
+            && env_ascii_lower_spec(b[2]) == 108u8
+            && env_ascii_lower_spec(b[3]) == 105u8
+            && env_ascii_lower_spec(b[4]) == 110u8
+            && env_ascii_lower_spec(b[5]) == 101u8)
+        || (b.len() == 7
+            && env_ascii_lower_spec(b[0]) == 117u8
+            && env_ascii_lower_spec(b[1]) == 110u8
+            && env_ascii_lower_spec(b[2]) == 107u8
+            && env_ascii_lower_spec(b[3]) == 110u8
+            && env_ascii_lower_spec(b[4]) == 111u8
+            && env_ascii_lower_spec(b[5]) == 119u8
+            && env_ascii_lower_spec(b[6]) == 110u8)
+}
+
+pub open spec fn valid_env_selector_bytes_spec(b: Seq<u8>) -> bool {
+    1 <= b.len()
+        && b.len() <= 128
+        && is_ident_byte_spec(b[0])
+        && (forall|i: int|
+            0 <= i < b.len() ==> (is_ident_byte_spec(#[trigger] b[i])
+                || b[i] == 46u8
+                || b[i] == 45u8))
+        && !is_wildcard_env_bytes_spec(b)
+}
+
+fn env_ascii_lower_u8(b: u8) -> (r: u8)
+    ensures
+        r == env_ascii_lower_spec(b),
+{
+    if 65u8 <= b && b <= 90u8 {
+        b + 32u8
+    } else {
+        b
+    }
+}
+
+pub fn is_valid_environment_selector_bytes(b: &[u8]) -> (ok: bool)
+    ensures
+        ok == valid_env_selector_bytes_spec(b@),
+{
+    if b.len() == 0 || b.len() > 128 {
+        return false;
+    }
+    let b0 = b[0];
+    let b0_ok = (65u8 <= b0 && b0 <= 90u8)
+        || (97u8 <= b0 && b0 <= 122u8)
+        || (48u8 <= b0 && b0 <= 57u8)
+        || b0 == 95u8;
+    if !b0_ok {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < b.len()
+        invariant
+            0 <= i <= b.len(),
+            1 <= b.len() <= 128,
+            is_ident_byte_spec(b@[0]),
+            forall|j: int|
+                0 <= j < i ==> (is_ident_byte_spec(#[trigger] b@[j])
+                    || b@[j] == 46u8
+                    || b@[j] == 45u8),
+        decreases b.len() - i,
+    {
+        let c = b[i];
+        let ok_c = (65u8 <= c && c <= 90u8)
+            || (97u8 <= c && c <= 122u8)
+            || (48u8 <= c && c <= 57u8)
+            || c == 95u8
+            || c == 46u8
+            || c == 45u8;
+        if !ok_c {
+            return false;
+        }
+        i = i + 1;
+    }
+    let is_any = b.len() == 3
+        && env_ascii_lower_u8(b[0]) == 97u8
+        && env_ascii_lower_u8(b[1]) == 110u8
+        && env_ascii_lower_u8(b[2]) == 121u8;
+    let is_all = b.len() == 3
+        && env_ascii_lower_u8(b[0]) == 97u8
+        && env_ascii_lower_u8(b[1]) == 108u8
+        && env_ascii_lower_u8(b[2]) == 108u8;
+    let is_online = b.len() == 6
+        && env_ascii_lower_u8(b[0]) == 111u8
+        && env_ascii_lower_u8(b[1]) == 110u8
+        && env_ascii_lower_u8(b[2]) == 108u8
+        && env_ascii_lower_u8(b[3]) == 105u8
+        && env_ascii_lower_u8(b[4]) == 110u8
+        && env_ascii_lower_u8(b[5]) == 101u8;
+    let is_unknown = b.len() == 7
+        && env_ascii_lower_u8(b[0]) == 117u8
+        && env_ascii_lower_u8(b[1]) == 110u8
+        && env_ascii_lower_u8(b[2]) == 107u8
+        && env_ascii_lower_u8(b[3]) == 110u8
+        && env_ascii_lower_u8(b[4]) == 111u8
+        && env_ascii_lower_u8(b[5]) == 119u8
+        && env_ascii_lower_u8(b[6]) == 110u8;
+    !(is_any || is_all || is_online || is_unknown)
+}
+
+/// Validates an `--environment` selector and refuses wildcard labels (`any`, `all`, `online`, `unknown`).
+pub fn is_valid_environment_selector(s: &str) -> (ok: bool)
+    ensures
+        ok == valid_env_selector_bytes_spec(vstd::utf8::encode_utf8(s@)),
+{
+    is_valid_environment_selector_bytes(s.as_bytes())
+}
+
+pub open spec fn valid_replica_pod_bytes_spec(n: Seq<u8>, st: Seq<u8>) -> bool {
+    n.len() >= st.len() + 4
+        && n.subrange(0, st.len() as int) == st
+        && n[st.len() as int] == 45u8
+        && (exists|d: int|
+            (st.len() + 2) <= d <= (n.len() - 2)
+                && n[d] == 45u8
+                && (forall|k: int|
+                    (st.len() + 1) <= k < n.len() && k != d ==> is_lower_or_digit_spec(
+                        #[trigger] n[k],
+                    )))
+}
+
+pub fn is_replica_pod_bytes(n: &[u8], st: &[u8]) -> (ok: bool)
+    ensures
+        ok == valid_replica_pod_bytes_spec(n@, st@),
+{
+    if n.len() < 4 || st.len() > n.len() - 4 {
+        return false;
+    }
+    let mut p: usize = 0;
+    while p < st.len()
+        invariant
+            0 <= p <= st.len(),
+            n.len() >= st.len() + 4,
+            forall|j: int| 0 <= j < p ==> n@[j] == st@[j],
+        decreases st.len() - p,
+    {
+        if n[p] != st[p] {
+            proof {
+                if n@.subrange(0, st@.len() as int) == st@ {
+                    assert(n@.subrange(0, st@.len() as int)[p as int] == n@[p as int]);
+                }
+            }
+            return false;
+        }
+        p = p + 1;
+    }
+    proof {
+        assert(n@.subrange(0, st@.len() as int) =~= st@);
+    }
+    if n[st.len()] != 45u8 {
+        return false;
+    }
+    let rest_start: usize = st.len() + 1;
+    let mut i: usize = rest_start;
+    let mut dash_pos: Option<usize> = None;
+    while i < n.len()
+        invariant
+            rest_start <= i <= n.len(),
+            rest_start == st.len() + 1,
+            n.len() >= st.len() + 4,
+            n@.subrange(0, st@.len() as int) == st@,
+            n@[st@.len() as int] == 45u8,
+            match dash_pos {
+                None => forall|k: int|
+                    (rest_start as int) <= k < i ==> is_lower_or_digit_spec(#[trigger] n@[k]),
+                Some(dp) => (rest_start + 1) <= dp
+                    && dp < i
+                    && dp <= (n.len() - 2)
+                    && n@[dp as int] == 45u8
+                    && (forall|k: int|
+                        (rest_start as int) <= k < i && k != (dp as int)
+                            ==> is_lower_or_digit_spec(#[trigger] n@[k])),
+            },
+        decreases n.len() - i,
+    {
+        let c = n[i];
+        if c == 45u8 {
+            if dash_pos.is_some() || i == rest_start || i == n.len() - 1 {
+                proof {
+                    assert(!is_lower_or_digit_spec(45u8));
+                    if valid_replica_pod_bytes_spec(n@, st@) {
+                        let d = choose|d: int|
+                            (st@.len() + 2) <= d <= (n@.len() - 2)
+                                && n@[d] == 45u8
+                                && (forall|k: int|
+                                    (st@.len() + 1) <= k < n@.len() && k != d
+                                        ==> is_lower_or_digit_spec(#[trigger] n@[k]));
+                        if let Some(dp) = dash_pos {
+                            if d == (dp as int) {
+                                assert(is_lower_or_digit_spec(n@[i as int]));
+                            } else {
+                                assert(is_lower_or_digit_spec(n@[dp as int]));
+                            }
+                        } else {
+                            assert(is_lower_or_digit_spec(n@[i as int]));
+                        }
+                    }
+                }
+                return false;
+            }
+            dash_pos = Some(i);
+        } else {
+            let ok_c = (97u8 <= c && c <= 122u8) || (48u8 <= c && c <= 57u8);
+            if !ok_c {
+                proof {
+                    assert(!is_lower_or_digit_spec(n@[i as int]));
+                    if valid_replica_pod_bytes_spec(n@, st@) {
+                        let d = choose|d: int|
+                            (st@.len() + 2) <= d <= (n@.len() - 2)
+                                && n@[d] == 45u8
+                                && (forall|k: int|
+                                    (st@.len() + 1) <= k < n@.len() && k != d
+                                        ==> is_lower_or_digit_spec(#[trigger] n@[k]));
+                        assert(d != (i as int));
+                        assert(is_lower_or_digit_spec(n@[i as int]));
+                    }
+                }
+                return false;
+            }
+        }
+        i = i + 1;
+    }
+    match dash_pos {
+        Some(_dp) => {
+            proof {
+                let d = _dp as int;
+                assert((st@.len() + 2) <= d <= (n@.len() - 2));
+                assert(n@[d] == 45u8);
+                assert forall|k: int|
+                    (st@.len() + 1) <= k < n@.len() && k != d
+                    implies is_lower_or_digit_spec(#[trigger] n@[k]) by {}
+            }
+            true
+        }
+        None => {
+            proof {
+                if valid_replica_pod_bytes_spec(n@, st@) {
+                    let d = choose|d: int|
+                        (st@.len() + 2) <= d <= (n@.len() - 2)
+                            && n@[d] == 45u8
+                            && (forall|k: int|
+                                (st@.len() + 1) <= k < n@.len() && k != d
+                                    ==> is_lower_or_digit_spec(#[trigger] n@[k]));
+                    assert(is_lower_or_digit_spec(n@[d]));
+                }
+            }
+            false
+        }
+    }
+}
+
+/// Validates Kubernetes Deployment/CronJob replica pod names `<stem>-[a-z0-9]+-[a-z0-9]+`.
+pub fn is_replica_pod_name(name: &str, stem: &str) -> (ok: bool)
+    ensures
+        ok
+            == valid_replica_pod_bytes_spec(
+                vstd::utf8::encode_utf8(name@),
+                vstd::utf8::encode_utf8(stem@),
+            ),
+{
+    is_replica_pod_bytes(name.as_bytes(), stem.as_bytes())
+}
+
+pub open spec fn is_unicode_whitespace_cp_spec(cp: u32) -> bool {
+    (9u32 <= cp && cp <= 13u32)
+        || cp == 32u32
+        || cp == 133u32
+        || cp == 160u32
+        || cp == 5760u32
+        || (8192u32 <= cp && cp <= 8202u32)
+        || cp == 8232u32
+        || cp == 8233u32
+        || cp == 8239u32
+        || cp == 8287u32
+        || cp == 12288u32
+}
+
+pub open spec fn is_admitted_match_cp_spec(cp: u32) -> bool {
+    cp == 32u32
+        || (!(cp <= 31u32 || (127u32 <= cp && cp <= 159u32))
+            && cp != 8232u32
+            && cp != 8233u32
+            && !(65529u32 <= cp && cp <= 65531u32))
+}
+
+pub open spec fn admitted_match_codepoints_spec(cps: Seq<u32>) -> bool {
+    1 <= cps.len()
+        && cps.len() <= 255
+        && (exists|i: int| 0 <= i < cps.len() && !is_unicode_whitespace_cp_spec(#[trigger] cps[i]))
+        && (forall|i: int| 0 <= i < cps.len() ==> is_admitted_match_cp_spec(#[trigger] cps[i]))
+}
+
+pub fn is_admitted_match_value_codepoints(cps: &[u32]) -> (ok: bool)
+    ensures
+        ok == admitted_match_codepoints_spec(cps@),
+{
+    if cps.len() == 0 || cps.len() > 255 {
+        return false;
+    }
+    let mut i: usize = 0;
+    let mut has_non_ws = false;
+    while i < cps.len()
+        invariant
+            0 <= i <= cps.len(),
+            1 <= cps.len() <= 255,
+            has_non_ws
+                == (exists|j: int|
+                    0 <= j < i && !is_unicode_whitespace_cp_spec(#[trigger] cps@[j])),
+            forall|j: int| 0 <= j < i ==> is_admitted_match_cp_spec(#[trigger] cps@[j]),
+        decreases cps.len() - i,
+    {
+        let cp = cps[i];
+        let allowed = cp == 32u32
+            || (!(cp <= 31u32 || (127u32 <= cp && cp <= 159u32))
+                && cp != 8232u32
+                && cp != 8233u32
+                && !(65529u32 <= cp && cp <= 65531u32));
+        if !allowed {
+            return false;
+        }
+        let ws = (9u32 <= cp && cp <= 13u32)
+            || cp == 32u32
+            || cp == 133u32
+            || cp == 160u32
+            || cp == 5760u32
+            || (8192u32 <= cp && cp <= 8202u32)
+            || cp == 8232u32
+            || cp == 8233u32
+            || cp == 8239u32
+            || cp == 8287u32
+            || cp == 12288u32;
+        if !ws {
+            has_non_ws = true;
+        }
+        i = i + 1;
+    }
+    has_non_ws
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogReadPlanFacts {
+    pub is_history: bool,
+    pub is_live: bool,
+    pub has_nonempty_start: bool,
+    pub has_nonempty_end: bool,
+    pub has_any_start_or_end: bool,
+    pub has_preset: bool,
+    pub has_pod: bool,
+    pub has_nonempty_pod: bool,
+    pub pod_matches_service: bool,
+    pub previous: bool,
+    pub start_whole_seconds: bool,
+    pub end_whole_seconds: bool,
+    pub positive_window_at_most_31_days: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogReadPlanVerdict {
+    Admitted,
+    HistorySelectorError,
+    HistoryWindowError,
+    TimeOrPresetOnLiveCheck,
+    PreviousRequiresPod,
+    InvalidServicePod,
+}
+
+pub fn decide_log_read_plan(f: &LogReadPlanFacts) -> (v: LogReadPlanVerdict)
+    ensures
+        (v == LogReadPlanVerdict::Admitted)
+            == if f.is_history {
+                f.has_nonempty_start
+                    && f.has_nonempty_end
+                    && !f.has_pod
+                    && !f.previous
+                    && f.start_whole_seconds
+                    && f.end_whole_seconds
+                    && f.positive_window_at_most_31_days
+            } else {
+                !f.has_any_start_or_end
+                    && !f.has_preset
+                    && (!f.previous || f.has_nonempty_pod)
+                    && (!f.has_pod || (f.is_live && f.pod_matches_service))
+            },
+{
+    if f.is_history {
+        if !f.has_nonempty_start || !f.has_nonempty_end || f.has_pod || f.previous {
+            LogReadPlanVerdict::HistorySelectorError
+        } else if !f.start_whole_seconds
+            || !f.end_whole_seconds
+            || !f.positive_window_at_most_31_days
+        {
+            LogReadPlanVerdict::HistoryWindowError
+        } else {
+            LogReadPlanVerdict::Admitted
+        }
+    } else if f.has_any_start_or_end || f.has_preset {
+        LogReadPlanVerdict::TimeOrPresetOnLiveCheck
+    } else if f.previous && !f.has_nonempty_pod {
+        LogReadPlanVerdict::PreviousRequiresPod
+    } else if f.has_pod && (!f.is_live || !f.pod_matches_service) {
+        LogReadPlanVerdict::InvalidServicePod
+    } else {
+        LogReadPlanVerdict::Admitted
+    }
+}
+
+pub fn admit_non_viewer_account(subject_matches: bool, owner_type_matches: bool) -> (ok: bool)
+    ensures
+        ok == (subject_matches && owner_type_matches),
+{
+    subject_matches && owner_type_matches
+}
+
+pub fn admit_app_recheck_unchanged(same_app: bool) -> (ok: bool)
+    ensures
+        ok == same_app,
+{
+    same_app
+}
+
 } // verus!

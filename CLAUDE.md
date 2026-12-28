@@ -127,12 +127,6 @@ For hosts that adopt shared AI instructions, the shared instruction library main
 
 Keep projects small and independent. Build production projects independently unless they must build together; each has a dedicated test project checking real code via explicit dependencies. No recursive test projects. Standalone scripts/tests may register separately; no empty projects, umbrella builds or splitting shells.
 
-## method.development-languages
-
-By default, develop only in Rust, formally verify Rust code with Verus, and write scripts only in `sh`. Apply the same defaults to tests, helper tools and one-off scripts. Do not use Python or other languages by default.
-
-Give every production Rust function a checkable behavioral postcondition. Use strict Verus to prove the implementation callers execute. Limit trusted boundaries to necessary external operations. Explain each boundary, bind it to the current source digest and retain behavior tests. Prove decisions and control flow. Check the full inventory at adoption and on registration changes. For ordinary changes select by impact at both endpoints. Require merge checks to reject missing or vacuous contracts, unscheduled proofs, proof failures and missing original evidence. Generating a guide does not run these checks.
-
 ## method.host-tools
 
 Develop real gaps. Follow the current specification; historical versions, formats, interfaces and execution paths need no compatibility. Update active consumers and registrations together, and remove branches, adapters and tests kept only for historical compatibility. When existing capability is insufficient, bind development to a real consumer and acceptance; create no empty calls, duplicate platforms or speculative extension layers. A new dependency, native toolchain requirement, custom mechanism/framework, defense or validation path needs a current requirement/consumer and an explanation of why proven solutions or existing capability are insufficient. Do not add them to support another unneeded mechanism or speculative future need. Separate common product behavior from host policy. Hosts explicitly register replaceable scripts, plugins, judges and config under .chrono-harness/; do not hardcode host instances or edit global config.
@@ -170,10 +164,6 @@ Match local/CI inputs. Use one registered check command. Equal verdicts require 
 ## test.behavior
 
 Test behavior. For critical parsing, judgment or state logic, predefine independent success/failure/boundary expectations; where feasible, see pre-change failure, then implement and pass. Use mutation to verify detection when needed. No shape tests duplicating reversible prose/pure forwarding; scripts’ critical logic still needs testing.
-
-## test.external-commands
-
-All tests involving concrete external executables must use mocks. Mock external programs at the command execution boundary and verify arguments, stdin, stdout/stderr, exit status and applicable failure/timeout behavior. Tests must not invoke real external dependencies such as Git, Cargo, curl, gh, compilers or installers, including under integration-test or real-consumer-test labels. Actual builds, generation, checks and delivery still use their registered production entrypoints; passing mocks establish only the tested invocation logic, not the external program’s actual behavior.
 
 ## test.same-language
 
@@ -241,5 +231,9 @@ Clean promptly and preserve work. Use the host’s registered lifecycle entry to
 
 ## Project instructions
 
-<!-- Add project-specific instructions here. -->
+The stack, language and formal-verification rules in [guidelines/engineering-guidelines.md](guidelines/engineering-guidelines.md) apply across this repository (Rust + strict Verus, with `sh` limited to Chrono Harness tool-installation bootstrap scripts before Rust binaries are installed; zero Python or Node.js). When two rules disagree, the documents under [guidelines/](guidelines/) take precedence.
+
+- **Responsibilities & layout**: `crates/openchrono` owns the `openchrono` binary (`gates`, `logs`, `plan`, `check`, `verus`, `rehearse`, `kit`) and its strict-Verus decision core; `crates/openchrono-tests` owns integration, counterexample and single-field mutation tests; `guidelines/` and `skills/` own the standalone cross-platform agent plugin bundle.
+- **Verification**: Develop in isolated `chrono-worktree` checkouts while keeping the primary checkout clean on `main`. Run `.chrono-harness/bin/chrono-harness check` (or `openchrono check --json`) and `openchrono kit check`, and run `gitleaks` before pushing.
+
 

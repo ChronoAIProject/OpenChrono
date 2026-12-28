@@ -15,8 +15,10 @@ use openchrono::verified_mutants::{
 use openchrono::verified_paths::{is_valid_relative_path, is_valid_safe_id};
 use openchrono::verified_platform::{CommandRoute, classify_top_command, is_supported_platform};
 use openchrono::verified_receipts::{
-    LocalCheckVerdict, adjudicate_local_check, is_git_commit_oid, is_process_receipt_passing,
-    is_untracked_artifact_allowed, is_valid_ghcr_digest_image, is_verus_run_verified,
+    HarnessReportFacts, HarnessReportVerdict, OperationReceiptFacts, TerminalExecutionFacts,
+    admit_harness_report, is_admitted_profile_rel_path, is_git_commit_oid, is_loopback_host_port,
+    is_operation_result_path, is_process_receipt_passing, is_untracked_artifact_allowed,
+    is_valid_ghcr_digest_image, is_verus_run_verified,
 };
 use openchrono::verified_selection::{decide_boundary_function, decide_gate_coverage};
 use std::process::Command;
@@ -222,22 +224,153 @@ fn mutant_and_proof_control_verdicts_require_exact_target_failures() {
 
 #[test]
 fn local_check_receipt_adjudication_distinguishes_passed_unverified_and_failed() {
+    let valid_report = HarnessReportFacts {
+        report_schema_is_v1: true,
+        no_transport_failure: true,
+        pub_schema_is_v1: true,
+        pub_exit_code_zero: true,
+        pub_no_snapshot_failure: true,
+        pub_slot_matches_report_path: true,
+        request_ids_match: true,
+        request_id_is_hex64: true,
+        req_protocol_is_judge_v1: true,
+        res_protocol_is_judge_v1: true,
+        req_scope_is_none: true,
+        req_candidate_matches_head: true,
+        entry_cwd_matches_root: true,
+        req_host_root_matches_root: true,
+        entry_argv_matches: true,
+        req_config_path_matches_host: true,
+        req_config_sha_matches_profile: true,
+        prep_host_sha_matches: true,
+        prep_profile_sha_matches: true,
+        prep_selection_is_all: true,
+        prep_res_scope_is_null: true,
+        prep_req_source_is_local: true,
+        prep_res_source_is_local: true,
+        prep_candidate_matches_head: true,
+        prep_base_matches_req_base: true,
+        prep_initial_matches_req_initial: true,
+        response_status_is_passed: true,
+        judge_process_passed: true,
+        is_initial: false,
+        caller_supplied_base: true,
+        req_base_is_null: false,
+        initial_commit_has_tree_header: false,
+        initial_commit_has_no_parent: false,
+        delta_base_is_valid_oid: true,
+        delta_base_differs_from_head: true,
+        delta_base_matches_caller: true,
+        changed_paths_nonempty: true,
+        empty_delta_trees_valid_and_equal: false,
+        evidence_base_matches_req: true,
+        evidence_candidate_matches_head: true,
+        evidence_mode_matches_initial: true,
+        execution_evidence_schema_is_v2: true,
+        evidence_scope_matches_profile_schema: true,
+        no_test_is_blocked: true,
+        policy_has_units: true,
+        units_object_nonempty: true,
+        grouped_acceptance_is_global: true,
+        grouped_assigned_elsewhere_empty: true,
+        grouped_execution_scope_is_null: true,
+        grouped_selected_matches_global: true,
+        ungrouped_schema_is_v2: false,
+        ungrouped_has_no_unit_fields: false,
+        plan_schema_is_v2: true,
+        plan_id_is_hex64: true,
+        plan_binding_base_matches: true,
+        plan_binding_candidate_matches: true,
+        plan_binding_run_matches: true,
+        plan_binding_config_matches: true,
+        plan_binding_entry_matches: true,
+        plan_root_matches: true,
+        plan_selected_matches_selected: true,
+        plan_operations_match_operations: true,
+        selected_tests_covered_by_operations: true,
+        results_ids_unique: true,
+        ci_inventory_passed: true,
+        every_result_passed_or_not_required: true,
+        executed_ops_unique: true,
+        executed_matches_operations: true,
+        executed_results_and_receipts_valid: true,
+        selected_count: 1,
+        operations_count: 2,
+    };
+    let valid_term = TerminalExecutionFacts {
+        op_state_path_matches: true,
+        schema_is_v1: true,
+        is_terminal: true,
+        state_is_returned: true,
+        plan_id_matches: true,
+        plan_orig_path_matches: true,
+        stored_plan_matches_embedded: true,
+        tests_count_matches_selected: true,
+        all_selected_tests_passed: true,
+        operations_count_matches_executed: true,
+    };
+    let valid_op = OperationReceiptFacts {
+        path_valid: true,
+        unique_operation: true,
+        in_executed_set: true,
+        schema_is_v1: true,
+        state_is_completed: true,
+        status_is_passed: true,
+        has_no_error: true,
+        receipt_fields_match_executed: true,
+        process_receipt_passed: true,
+    };
+
+    let mut empty_rep = valid_report;
+    empty_rep.selected_count = 0;
+    empty_rep.operations_count = 0;
     assert_eq!(
-        adjudicate_local_check(0, &[]),
-        LocalCheckVerdict::UnverifiedEmptySelection
+        admit_harness_report(&empty_rep, &valid_term, &[]),
+        HarnessReportVerdict::UnverifiedEmptySelection
+    );
+    let mut same_commit_rep = empty_rep;
+    same_commit_rep.delta_base_differs_from_head = false;
+    same_commit_rep.changed_paths_nonempty = false;
+    same_commit_rep.empty_delta_trees_valid_and_equal = true;
+    assert_eq!(
+        admit_harness_report(&same_commit_rep, &valid_term, &[]),
+        HarnessReportVerdict::UnverifiedNoChanges
     );
     assert_eq!(
-        adjudicate_local_check(2, &[true, true]),
-        LocalCheckVerdict::Passed
+        admit_harness_report(&valid_report, &valid_term, &[valid_op, valid_op]),
+        HarnessReportVerdict::Passed
+    );
+    let mut failed_op = valid_op;
+    failed_op.status_is_passed = false;
+    assert_eq!(
+        admit_harness_report(&valid_report, &valid_term, &[valid_op, failed_op]),
+        HarnessReportVerdict::InvalidReport
     );
     assert_eq!(
-        adjudicate_local_check(2, &[true, false]),
-        LocalCheckVerdict::Failed
+        admit_harness_report(&valid_report, &valid_term, &[valid_op]),
+        HarnessReportVerdict::InvalidReport
     );
-    assert_eq!(
-        adjudicate_local_check(2, &[true]),
-        LocalCheckVerdict::Failed
-    );
+
+    assert!(is_admitted_profile_rel_path(
+        ".chrono-harness/ci/check.json"
+    ));
+    assert!(!is_admitted_profile_rel_path(
+        ".chrono-harness/state/check.json"
+    ));
+    assert!(!is_admitted_profile_rel_path(
+        ".chrono-harness/STATE/check.json"
+    ));
+    assert!(!is_admitted_profile_rel_path(".chrono-harness/config.json"));
+    assert!(is_operation_result_path(
+        ".chrono-harness/state/run.operation-0/result.json",
+        ".chrono-harness/state/run"
+    ));
+    assert!(!is_operation_result_path(
+        ".chrono-harness/state/run.operation-x/result.json",
+        ".chrono-harness/state/run"
+    ));
+    assert!(is_loopback_host_port("127.0.0.1:8080"));
+    assert!(!is_loopback_host_port("0.0.0.0:8080"));
 
     assert!(is_process_receipt_passing(
         true, true, true, true, true, true, true

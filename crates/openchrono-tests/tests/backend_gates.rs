@@ -989,3 +989,110 @@ fn background_pipe_holder_preserves_stdout_and_sigint_sigterm_stop_child_group_i
         );
     }
 }
+
+#[test]
+fn nested_bounded_gate_cleans_up_inner_cargo_test_and_tempdir_on_outer_timeout_issue_29() {
+    use openchrono::process_runner::run_bounded_process;
+    use std::time::Duration;
+
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let build_st = Command::new("cargo")
+        .args([
+            "build",
+            "--quiet",
+            "--locked",
+            "--manifest-path",
+            "crates/openchrono/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/openchrono-cargo",
+        ])
+        .current_dir(&workspace_root)
+        .status()
+        .unwrap();
+    assert!(build_st.success());
+    let bin = workspace_root.join(".chrono-harness/state/openchrono-cargo/debug/openchrono");
+
+    let sample = setup_sample();
+    let isolated_tmp = tempfile::tempdir().unwrap();
+    let pid_marker = isolated_tmp.path().join("adapter_test.pid");
+    let cfg_path = sample.path().join(".chrono-harness/backend-gates.json");
+    let replacement = format!(
+        "std::fs::write({:?}, std::process::id().to_string()).unwrap(); while account != \"never\" {{ std::thread::sleep(std::time::Duration::from_millis(100)); }}",
+        pid_marker.to_str().unwrap()
+    );
+    fs::write(
+        &cfg_path,
+        json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "nested-outer-timeout-mutant",
+                "source": "crates/adapter/src/lib.rs",
+                "find": "store.write_balance(account, remaining)?;",
+                "replace": replacement,
+                "test_argv": ["cargo", "test", "--locked", "--manifest-path", "Cargo.toml", "-p", "sample-adapter"],
+                "expect_test": "persists_verified_remainder_and_preserves_balance_on_refusal",
+                "timeout_seconds": 60
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let argv = vec![
+        bin.to_string_lossy().into_owned(),
+        "gates".to_owned(),
+        "unit-mutants".to_owned(),
+        "--root".to_owned(),
+        sample.path().to_string_lossy().into_owned(),
+        "--config".to_owned(),
+        ".chrono-harness/backend-gates.json".to_owned(),
+    ];
+    let tmp_env = isolated_tmp.path().to_string_lossy().into_owned();
+    let out = run_bounded_process(
+        &argv,
+        Some(&workspace_root),
+        &[("TMPDIR", tmp_env.as_str())],
+        Duration::from_secs(12),
+        1024 * 1024,
+        1024 * 1024,
+    )
+    .expect("outer run_bounded_process should return cleanly on timeout");
+    assert!(out.timed_out, "expected outer step to time out");
+
+    let adapter_test_pid: i32 = fs::read_to_string(&pid_marker)
+        .expect("mutated adapter_test binary must have started before outer timeout")
+        .trim()
+        .parse()
+        .unwrap();
+
+    std::thread::sleep(Duration::from_millis(100));
+    let test_still_alive = Command::new("/bin/kill")
+        .args(["-0", &adapter_test_pid.to_string()])
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(
+        !test_still_alive,
+        "inner cargo/adapter_test process {adapter_test_pid} leaked after outer timeout"
+    );
+
+    let leftover_mutant_dirs: Vec<_> = fs::read_dir(isolated_tmp.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("openchrono-unit-mutants-")
+        })
+        .collect();
+    assert!(
+        leftover_mutant_dirs.is_empty(),
+        "inner temporary workspace leaked after outer timeout: {leftover_mutant_dirs:?}"
+    );
+}

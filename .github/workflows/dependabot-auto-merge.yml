@@ -45,18 +45,23 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - name: Check out workflow revision
+      - name: Check out base commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.workflow_sha }}
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
-      - name: Enable auto-merge and dispatch landed check if merged immediately
+      - name: Build openchrono without token
         env:
-          GH_TOKEN: ${{ github.token }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/target
         shell: bash
         run: |
-          cargo run --quiet --locked --manifest-path crates/openchrono/Cargo.toml -- ci auto-merge --repo "${GITHUB_REPOSITORY}" --pr-id "${{ github.event.pull_request.node_id }}" --pr-number "${{ github.event.pull_request.number }}" --head-sha "${{ github.event.pull_request.head.sha }}"
+          cargo build --quiet --locked --manifest-path crates/openchrono/Cargo.toml
+      - name: Enable auto-merge and dispatch landed check if merged immediately
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          "${RUNNER_TEMP}/target/debug/openchrono" ci auto-merge --repo "${GITHUB_REPOSITORY}" --pr-id "${{ github.event.pull_request.node_id }}" --pr-number "${{ github.event.pull_request.number }}" --head-sha "${{ github.event.pull_request.head.sha }}"
   check-landed-merge:
     if: >-
       github.event_name == 'workflow_run' &&
@@ -75,10 +80,15 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
-      - name: Dispatch check.yml for GITHUB_TOKEN-merged commit on main
+      - name: Build openchrono without token
         env:
-          GH_TOKEN: ${{ github.token }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/target
         shell: bash
         run: |
-          cargo run --quiet --locked --manifest-path crates/openchrono/Cargo.toml -- ci landed-check --repo "${GITHUB_REPOSITORY}" --head-sha "${{ github.event.workflow_run.head_sha }}"
+          cargo build --quiet --locked --manifest-path crates/openchrono/Cargo.toml
+      - name: Dispatch check.yml for GITHUB_TOKEN-merged commit on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          "${RUNNER_TEMP}/target/debug/openchrono" ci landed-check --repo "${GITHUB_REPOSITORY}" --head-sha "${{ github.event.workflow_run.head_sha }}"

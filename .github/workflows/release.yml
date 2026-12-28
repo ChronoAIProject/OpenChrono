@@ -25,14 +25,19 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Build openchrono without token
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+        shell: bash
+        run: |
+          cargo build --quiet --locked --manifest-path crates/openchrono/Cargo.toml
       - name: Verify annotated tag object, main lineage and passing check run
         id: tag
         env:
           GH_TOKEN: ${{ github.token }}
-          CARGO_TARGET_DIR: ${{ runner.temp }}/target
         shell: bash
         run: |
-          cargo run --quiet --locked --manifest-path crates/openchrono/Cargo.toml -- ci release-tag "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --github-output "${GITHUB_OUTPUT}"
+          "${RUNNER_TEMP}/target/debug/openchrono" ci release-tag "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --github-output "${GITHUB_OUTPUT}"
   build:
     strategy:
       fail-fast: false
@@ -88,10 +93,15 @@ jobs:
         with:
           path: ${{ runner.temp }}/dist
           merge-multiple: true
-      - name: Verify checksums and publish GitHub Release
+      - name: Build openchrono without token
         env:
-          GH_TOKEN: ${{ github.token }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/target
         shell: bash
         run: |
-          cargo run --quiet --locked --manifest-path crates/openchrono/Cargo.toml -- ci publish-release "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --prerelease "${{ needs.verify-tag.outputs.prerelease }}" --dist-dir "${RUNNER_TEMP}/dist"
+          cargo build --quiet --locked --manifest-path crates/openchrono/Cargo.toml
+      - name: Verify checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          "${RUNNER_TEMP}/target/debug/openchrono" ci publish-release "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --prerelease "${{ needs.verify-tag.outputs.prerelease }}" --dist-dir "${RUNNER_TEMP}/dist"

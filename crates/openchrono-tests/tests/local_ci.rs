@@ -1880,10 +1880,22 @@ fn interrupt_message_and_unchanged_checkout_exit_3_issue_29() {
     .unwrap();
     fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
 
+    let ci_src_out = Command::new(&bin)
+        .args(["check", "--json"])
+        .current_dir(&repo_root)
+        .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+        .env("CHRONO_CHECK_SOURCE", "ci")
+        .output()
+        .unwrap();
+    assert_eq!(ci_src_out.status.code(), Some(1));
+    let ci_src_json: Value = serde_json::from_slice(&ci_src_out.stdout).unwrap();
+    assert_eq!(ci_src_json["error"], "Use the local Harness input source.");
+
     let no_change_out = Command::new(&bin)
         .args(["check", "--json"])
         .current_dir(&repo_root)
         .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+        .env_remove("CHRONO_CHECK_SOURCE")
         .output()
         .unwrap();
     assert_eq!(
@@ -1916,6 +1928,7 @@ fn interrupt_message_and_unchanged_checkout_exit_3_issue_29() {
         .args(["check", "--json"])
         .current_dir(&repo_root)
         .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+        .env_remove("CHRONO_CHECK_SOURCE")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()

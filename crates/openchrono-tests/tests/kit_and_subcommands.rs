@@ -2,8 +2,10 @@
 //! and `openchrono rehearse`.
 
 use openchrono::kit::{
-    FORBIDDEN_HOST_PATHS, GUIDELINES, SKILLS, check_checkout, export_plugin, load_plugin_sources,
-    parse_zip_archive, validate_plugin,
+    FORBIDDEN_HOST_PATHS, GUIDELINES, SKILLS, check_checkout, export_plugin,
+    format_third_party_licenses_markdown, load_plugin_sources, parse_zip_archive,
+    resolve_locked_third_party_licenses, validate_plugin, verify_checkout_licenses,
+    verify_third_party_licenses_markdown,
 };
 use openchrono::rehearse::{
     RehearseMode, is_integrated_docker_builder, is_loopback_port_binding, parse_rehearse_args,
@@ -1068,4 +1070,121 @@ esac
             .contains("volume in use")
     );
     let _ = fs::remove_dir_all(&stage2);
+}
+
+#[test]
+fn third_party_licenses_match_lockfiles_for_both_platforms_and_refuse_drift_issue_31() {
+    let ws = workspace_root();
+    let expected = resolve_locked_third_party_licenses(&ws).expect("resolve locked packages");
+    assert!(
+        expected.contains_key(&("sha2".to_owned(), "0.11.3".to_owned())),
+        "expected sha2 0.11.3 in resolved lockfiles"
+    );
+    assert!(
+        expected.contains_key(&("syn".to_owned(), "2.0.119".to_owned()))
+            && expected.contains_key(&("syn".to_owned(), "3.0.12".to_owned())),
+        "expected both syn 2.0.119 and syn 3.0.12 as distinct entries"
+    );
+    assert!(
+        expected.contains_key(&("tree-sitter-rust".to_owned(), "0.23.2".to_owned()))
+            && expected.contains_key(&("tree-sitter-rust".to_owned(), "0.24.2".to_owned())),
+        "expected both tree-sitter-rust 0.23.2 and 0.24.2 as distinct entries"
+    );
+
+    // 1. Committed THIRD_PARTY_LICENSES.md must match lockfiles across linux-x86_64 and macos-aarch64
+    let verified_count = verify_checkout_licenses(&ws)
+        .expect("committed THIRD_PARTY_LICENSES.md must match lockfiles");
+    assert_eq!(verified_count, expected.len());
+
+    let committed_md = fs::read_to_string(ws.join("THIRD_PARTY_LICENSES.md")).unwrap();
+    let canonical_md = format_third_party_licenses_markdown(&expected).unwrap();
+    assert_eq!(
+        committed_md, canonical_md,
+        "THIRD_PARTY_LICENSES.md must equal canonical `openchrono kit licenses --write` output"
+    );
+
+    // 2. Missing a used package (or merging two versions onto one row) must fail
+    let missing_sha2 = canonical_md
+        .lines()
+        .filter(|l| !l.starts_with("| `sha2` |"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let err_missing = verify_third_party_licenses_markdown(&expected, &missing_sha2).unwrap_err();
+    assert!(
+        err_missing.contains("used, not listed: sha2 0.11.3"),
+        "got: {err_missing}"
+    );
+
+    // 3. Extra unused package in the table must fail
+    let extra_pkg = format!("{canonical_md}| `generic-array` | `0.14.7` | `MIT` |\n");
+    let err_extra = verify_third_party_licenses_markdown(&expected, &extra_pkg).unwrap_err();
+    assert!(
+        err_extra.contains("listed, not used: generic-array 0.14.7")
+            || err_extra.contains("unsorted"),
+        "got: {err_extra}"
+    );
+    let extra_sorted = format!("{canonical_md}| `zzz-unused` | `0.1.0` | `MIT` |\n");
+    let err_extra_sorted =
+        verify_third_party_licenses_markdown(&expected, &extra_sorted).unwrap_err();
+    assert!(
+        err_extra_sorted.contains("listed, not used: zzz-unused 0.1.0"),
+        "got: {err_extra_sorted}"
+    );
+
+    // 4. Stale version or mismatched license must fail
+    let stale_sha2 = canonical_md.replace("| `sha2` | `0.11.3` |", "| `sha2` | `0.10.9` |");
+    let err_stale = verify_third_party_licenses_markdown(&expected, &stale_sha2).unwrap_err();
+    assert!(
+        err_stale.contains("used, not listed: sha2 0.11.3")
+            && err_stale.contains("listed, not used: sha2 0.10.9"),
+        "got: {err_stale}"
+    );
+
+    let bad_lic = canonical_md.replace(
+        "| `sha2` | `0.11.3` | `Apache-2.0 OR MIT` |",
+        "| `sha2` | `0.11.3` | `GPL-3.0-only` |",
+    );
+    let err_lic = verify_third_party_licenses_markdown(&expected, &bad_lic).unwrap_err();
+    assert!(
+        err_lic.contains("license mismatch: sha2 0.11.3"),
+        "got: {err_lic}"
+    );
+
+    // 5. Malformed or duplicate rows must fail
+    let merged_row = canonical_md.replace(
+        "| `syn` | `2.0.119` | `Apache-2.0 OR MIT` |",
+        "| `syn` | `2.0.119`, `3.0.12` | `Apache-2.0 OR MIT` |",
+    );
+    assert!(
+        verify_third_party_licenses_markdown(&expected, &merged_row)
+            .unwrap_err()
+            .contains("malformed table row")
+    );
+
+    // 6. CLI `openchrono kit licenses --root <ws>` exits 0
+    let cli_ok = Command::new("cargo")
+        .args([
+            "run",
+            "--quiet",
+            "--locked",
+            "--manifest-path",
+            ws.join("crates/openchrono/Cargo.toml").to_str().unwrap(),
+            "--target-dir",
+            ws.join(".chrono-harness/state/openchrono-cargo")
+                .to_str()
+                .unwrap(),
+            "--",
+            "kit",
+            "licenses",
+            "--root",
+            ws.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cli_ok.status.success(),
+        "CLI kit licenses failed: {}",
+        String::from_utf8_lossy(&cli_ok.stderr)
+    );
 }

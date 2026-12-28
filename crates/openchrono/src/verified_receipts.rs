@@ -1705,4 +1705,85 @@ pub fn admit_skill_roster(unmatched_skill_dirs: usize) -> (ok: bool)
     unmatched_skill_dirs == 0
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LicenseInventoryFacts {
+    pub resolved_packages_nonempty: bool,
+    pub table_header_present: bool,
+    pub unlicensed_packages: usize,
+    pub malformed_table_rows: usize,
+    pub duplicate_table_rows: usize,
+    pub unsorted_table_rows: usize,
+    pub missing_packages: usize,
+    pub extra_packages: usize,
+    pub mismatched_licenses: usize,
+}
+
+pub open spec fn valid_backtick_cell_bytes_spec(b: Seq<u8>) -> bool {
+    b.len() >= 3
+        && b[0] == 96u8
+        && b[b.len() - 1] == 96u8
+        && (forall|i: int| 1 <= i < b.len() - 1 ==> b[i] != 96u8)
+}
+
+pub fn is_valid_backtick_cell_bytes(bytes: &[u8]) -> (ok: bool)
+    ensures
+        ok == valid_backtick_cell_bytes_spec(bytes@),
+{
+    if bytes.len() < 3 {
+        return false;
+    }
+    if bytes[0] != 96u8 || bytes[bytes.len() - 1] != 96u8 {
+        return false;
+    }
+    let end: usize = bytes.len() - 1;
+    let mut i: usize = 1;
+    while i < end
+        invariant
+            1 <= i <= end,
+            end == bytes.len() - 1,
+            bytes.len() >= 3,
+            bytes@[0] == 96u8,
+            bytes@[bytes@.len() - 1] == 96u8,
+            forall|j: int| 1 <= j < i ==> bytes@[j] != 96u8,
+        decreases end - i,
+    {
+        if bytes[i] == 96u8 {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn is_valid_backtick_cell(trimmed: &str) -> (ok: bool)
+    ensures
+        ok == valid_backtick_cell_bytes_spec(vstd::utf8::encode_utf8(trimmed@)),
+{
+    is_valid_backtick_cell_bytes(trimmed.as_bytes())
+}
+
+pub fn admit_license_inventory(f: &LicenseInventoryFacts) -> (ok: bool)
+    ensures
+        ok
+            == (f.resolved_packages_nonempty
+                && f.table_header_present
+                && f.unlicensed_packages == 0
+                && f.malformed_table_rows == 0
+                && f.duplicate_table_rows == 0
+                && f.unsorted_table_rows == 0
+                && f.missing_packages == 0
+                && f.extra_packages == 0
+                && f.mismatched_licenses == 0),
+{
+    f.resolved_packages_nonempty
+        && f.table_header_present
+        && f.unlicensed_packages == 0
+        && f.malformed_table_rows == 0
+        && f.duplicate_table_rows == 0
+        && f.unsorted_table_rows == 0
+        && f.missing_packages == 0
+        && f.extra_packages == 0
+        && f.mismatched_licenses == 0
+}
+
 } // verus!

@@ -1,11 +1,12 @@
-//! Standalone OpenChrono multi-client plugin validator and reproducible ZIP exporter
-//! (`openchrono kit check | export | plugin`).
+//! Standalone OpenChrono multi-client plugin validator, lockfile license verifier
+//! and reproducible ZIP exporter (`openchrono kit check | licenses | export | plugin`).
 
 use crate::json_strict::parse_json_strict;
 use crate::process_runner::run_bounded_process;
 use crate::verified_receipts::{
-    PluginManifestFacts, PluginSkillFacts, admit_markdown_links, admit_plugin_manifests,
-    admit_plugin_skills, admit_skill_roster, is_git_commit_oid,
+    LicenseInventoryFacts, PluginManifestFacts, PluginSkillFacts, admit_license_inventory,
+    admit_markdown_links, admit_plugin_manifests, admit_plugin_skills, admit_skill_roster,
+    is_git_commit_oid, is_valid_backtick_cell,
 };
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
@@ -824,10 +825,376 @@ pub fn export_plugin(root: &Path, output: &Path) -> Result<usize, String> {
     Ok(files.len())
 }
 
-// verus-boundary bb314787070af0d6111a17b4cf6b2eef5d15c0c1f28f1d10f1c714539011fd1e mechanical: parses `openchrono kit <check | export OUTPUT | plugin OUTPUT> [--root DIR]` arguments and dispatches validation or export.
+pub const THIRD_PARTY_LICENSES_FILE: &str = "THIRD_PARTY_LICENSES.md";
+
+pub const LICENSE_PLATFORMS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"];
+
+pub const LICENSE_MANIFESTS: [&str; 2] = [
+    "crates/openchrono/Cargo.toml",
+    "crates/openchrono-tests/Cargo.toml",
+];
+
+// verus-boundary 55f5bfaea196fbd542a790f42dfa59dc6a851a8443ac24ba97bf6d2d41a4c081 mechanical: normalizes top-level disjunctive SPDX license clauses into sorted `OR`-joined canonical order while preserving parenthesized compound expressions verbatim.
+pub fn normalize_spdx_expression(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('(')
+        || trimmed.contains(')')
+        || trimmed.contains(" AND ")
+    {
+        return trimmed.to_owned();
+    }
+    let clauses: BTreeSet<&str> = if trimmed.contains(" OR ") {
+        trimmed
+            .split(" OR ")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else if trimmed.contains('/') && !trimmed.contains(' ') {
+        trimmed
+            .split('/')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else {
+        return trimmed.to_owned();
+    };
+    clauses.into_iter().collect::<Vec<&str>>().join(" OR ")
+}
+
+// verus-boundary eb92827a3717b0ff23c0a5c74e4735809ce8317cbe9e28f45da4a5777e31e0fb mechanical: runs `cargo metadata --locked --format-version 1 --filter-platform` across registered manifests and target triples to collect resolved external `(crate, version) -> license` entries.
+pub fn resolve_locked_third_party_licenses(
+    root: &Path,
+) -> Result<BTreeMap<(String, String), Option<String>>, String> {
+    let root_canon = root
+        .canonicalize()
+        .map_err(|e| format!("Cannot resolve checkout root {}: {e}", root.display()))?;
+    let mut resolved: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+
+    for manifest_rel in LICENSE_MANIFESTS {
+        for platform in LICENSE_PLATFORMS {
+            let argv = vec![
+                "cargo".to_owned(),
+                "metadata".to_owned(),
+                "--locked".to_owned(),
+                "--format-version".to_owned(),
+                "1".to_owned(),
+                "--filter-platform".to_owned(),
+                platform.to_owned(),
+                "--manifest-path".to_owned(),
+                manifest_rel.to_owned(),
+            ];
+            let out = run_bounded_process(
+                &argv,
+                Some(&root_canon),
+                &[],
+                Duration::from_secs(120),
+                64 * 1024 * 1024,
+                4 * 1024 * 1024,
+            )?;
+            if out.timed_out || out.output_exceeded || out.exit_code != Some(0) {
+                return Err(format!(
+                    "cargo metadata failed for {manifest_rel} ({platform}): {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            let meta_str = std::str::from_utf8(&out.stdout)
+                .map_err(|_| format!("Non-UTF-8 cargo metadata output for {manifest_rel}"))?;
+            let meta: Value = serde_json::from_str(meta_str)
+                .map_err(|e| format!("Invalid cargo metadata JSON for {manifest_rel}: {e}"))?;
+
+            let node_ids: BTreeSet<&str> = meta
+                .get("resolve")
+                .and_then(|r| r.get("nodes"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    format!("Missing resolve.nodes in cargo metadata for {manifest_rel}")
+                })?
+                .iter()
+                .filter_map(|n| n.get("id").and_then(Value::as_str))
+                .collect();
+
+            let packages = meta
+                .get("packages")
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("Missing packages in cargo metadata for {manifest_rel}"))?;
+
+            for pkg in packages {
+                if pkg.get("source").is_none_or(Value::is_null) {
+                    continue;
+                }
+                let Some(id) = pkg.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                if !node_ids.contains(id) {
+                    continue;
+                }
+                let name = pkg
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("Package missing name in {manifest_rel}"))?
+                    .to_owned();
+                let version = pkg
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("Package {name} missing version in {manifest_rel}"))?
+                    .to_owned();
+                let lic_opt = pkg
+                    .get("license")
+                    .and_then(Value::as_str)
+                    .map(normalize_spdx_expression)
+                    .filter(|s| !s.is_empty());
+
+                let key = (name, version);
+                if let Some(existing) = resolved.get(&key) {
+                    if existing != &lic_opt {
+                        return Err(format!(
+                            "Conflicting license declarations for {} {}: {:?} vs {:?}",
+                            key.0, key.1, existing, lic_opt
+                        ));
+                    }
+                } else {
+                    resolved.insert(key, lic_opt);
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+// verus-boundary 0a6cc419fe3ea5b06879a06ae33bbcbd330426f6fb495e1cdcadb904c29e604a mechanical: formats the deterministic `THIRD_PARTY_LICENSES.md` document and sorted `(Crate, Version, License(s))` Markdown table from resolved lockfile packages.
+pub fn format_third_party_licenses_markdown(
+    packages: &BTreeMap<(String, String), Option<String>>,
+) -> Result<String, String> {
+    let mut out = String::from(
+        "# Third-Party Licenses\n\
+\n\
+Verified by `openchrono kit licenses` and `cargo-deny --locked --config deny.toml check licenses bans sources` against the locked dependency graphs in `crates/openchrono/Cargo.lock` and `crates/openchrono-tests/Cargo.lock` for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`.\n\
+\n\
+> **Vulnerability advisories scope**: `chrono-harness check` runs `cargo-deny check licenses bans sources` offline against committed lockfiles so fixed-commit CI receipts never flip on a time-varying external advisory database fetch. Security advisories for `crates/openchrono` and `crates/openchrono-tests` are covered continuously by GitHub Dependabot security alerts and daily `cargo` updates in `.github/dependabot.yml`.\n\
+\n\
+| Crate | Version | License(s) |\n\
+| --- | --- | --- |\n",
+    );
+
+    for ((name, version), lic_opt) in packages {
+        let Some(lic) = lic_opt.as_deref().filter(|s| !s.is_empty()) else {
+            return Err(format!(
+                "Resolved crate {name} {version} has no SPDX license expression"
+            ));
+        };
+        out.push_str(&format!("| `{name}` | `{version}` | `{lic}` |\n"));
+    }
+    Ok(out)
+}
+
+// verus-boundary 57fcbbf75bf637b3cff8e8eae4fa73582bb6f88fc0712ce02c2c16e444fbaa7d Validates backtick-delimited `THIRD_PARTY_LICENSES.md` cells via verified_receipts::is_valid_backtick_cell, compares parsed rows against resolved lockfile packages, and delegates admission to verified_receipts::admit_license_inventory.
+pub fn verify_third_party_licenses_markdown(
+    expected: &BTreeMap<(String, String), Option<String>>,
+    markdown: &str,
+) -> Result<usize, String> {
+    let unlicensed: Vec<String> = expected
+        .iter()
+        .filter(|(_, lic)| lic.as_deref().is_none_or(str::is_empty))
+        .map(|((n, v), _)| format!("{n} {v}"))
+        .collect();
+
+    let mut saw_header = false;
+    let mut saw_separator = false;
+    let mut malformed_rows = 0usize;
+    let mut duplicate_rows = 0usize;
+    let mut unsorted_rows = 0usize;
+    let mut prev_key: Option<(String, String)> = None;
+    let mut listed: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut first_row_err: Option<String> = None;
+
+    for raw_line in markdown.lines() {
+        let line = raw_line.trim();
+        if !saw_header {
+            if line == "| Crate | Version | License(s) |" {
+                saw_header = true;
+            } else if line.starts_with('|') {
+                malformed_rows += 1;
+                if first_row_err.is_none() {
+                    first_row_err = Some(format!(
+                        "{THIRD_PARTY_LICENSES_FILE}: unexpected table row before header: {line}"
+                    ));
+                }
+            }
+            continue;
+        }
+        if !saw_separator {
+            if line == "| --- | --- | --- |" {
+                saw_separator = true;
+            } else {
+                malformed_rows += 1;
+                if first_row_err.is_none() {
+                    first_row_err = Some(format!(
+                        "{THIRD_PARTY_LICENSES_FILE}: missing separator row after header"
+                    ));
+                }
+            }
+            continue;
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let inner_opt = line
+            .strip_prefix('|')
+            .and_then(|s| s.strip_suffix('|'))
+            .and_then(|s| {
+                let cols: Vec<&str> = s.split('|').collect();
+                if cols.len() == 3 {
+                    let c0 = cols[0].trim();
+                    let c1 = cols[1].trim();
+                    let c2 = cols[2].trim();
+                    if is_valid_backtick_cell(c0)
+                        && is_valid_backtick_cell(c1)
+                        && is_valid_backtick_cell(c2)
+                    {
+                        Some((
+                            &c0[1..c0.len() - 1],
+                            &c1[1..c1.len() - 1],
+                            &c2[1..c2.len() - 1],
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            });
+        let Some((name, ver, lic)) = inner_opt else {
+            malformed_rows += 1;
+            if first_row_err.is_none() {
+                first_row_err = Some(format!(
+                    "{THIRD_PARTY_LICENSES_FILE}: malformed table row: {line}"
+                ));
+            }
+            continue;
+        };
+        let key = (name.to_owned(), ver.to_owned());
+        if let Some(prev) = &prev_key {
+            if &key < prev {
+                unsorted_rows += 1;
+                if first_row_err.is_none() {
+                    first_row_err = Some(format!(
+                        "{THIRD_PARTY_LICENSES_FILE}: unsorted row `{} {}` after `{} {}`",
+                        key.0, key.1, prev.0, prev.1
+                    ));
+                }
+            }
+        }
+        prev_key = Some(key.clone());
+        if listed.insert(key.clone(), lic.to_owned()).is_some() {
+            duplicate_rows += 1;
+            if first_row_err.is_none() {
+                first_row_err = Some(format!(
+                    "{THIRD_PARTY_LICENSES_FILE}: duplicate crate row `{} {}`",
+                    key.0, key.1
+                ));
+            }
+        }
+    }
+
+    let missing: Vec<String> = expected
+        .keys()
+        .filter(|k| !listed.contains_key(*k))
+        .map(|(n, v)| format!("{n} {v}"))
+        .collect();
+    let extra: Vec<String> = listed
+        .keys()
+        .filter(|k| !expected.contains_key(*k))
+        .map(|(n, v)| format!("{n} {v}"))
+        .collect();
+    let mismatched: Vec<String> = listed
+        .iter()
+        .filter_map(|(k, actual_lic)| {
+            let exp_lic = expected.get(k)?.as_deref()?;
+            if actual_lic != exp_lic {
+                Some(format!(
+                    "{} {} (listed `{actual_lic}`, expected `{exp_lic}`)",
+                    k.0, k.1
+                ))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let facts = LicenseInventoryFacts {
+        resolved_packages_nonempty: !expected.is_empty(),
+        table_header_present: saw_header && saw_separator,
+        unlicensed_packages: unlicensed.len(),
+        malformed_table_rows: malformed_rows,
+        duplicate_table_rows: duplicate_rows,
+        unsorted_table_rows: unsorted_rows,
+        missing_packages: missing.len(),
+        extra_packages: extra.len(),
+        mismatched_licenses: mismatched.len(),
+    };
+
+    if !admit_license_inventory(&facts) {
+        if !facts.resolved_packages_nonempty {
+            return Err("No third-party packages resolved from lockfiles".to_owned());
+        }
+        if facts.unlicensed_packages > 0 {
+            return Err(format!(
+                "Packages without SPDX license expressions: {}",
+                unlicensed.join(", ")
+            ));
+        }
+        if !facts.table_header_present || facts.malformed_table_rows > 0 {
+            return Err(first_row_err.unwrap_or_else(|| {
+                format!("{THIRD_PARTY_LICENSES_FILE}: missing or malformed license table")
+            }));
+        }
+        if facts.duplicate_table_rows > 0 || facts.unsorted_table_rows > 0 {
+            return Err(first_row_err.unwrap_or_else(|| {
+                format!("{THIRD_PARTY_LICENSES_FILE}: duplicate or unsorted license rows")
+            }));
+        }
+        let mut details = Vec::new();
+        if !missing.is_empty() {
+            details.push(format!("used, not listed: {}", missing.join(", ")));
+        }
+        if !extra.is_empty() {
+            details.push(format!("listed, not used: {}", extra.join(", ")));
+        }
+        if !mismatched.is_empty() {
+            details.push(format!("license mismatch: {}", mismatched.join(", ")));
+        }
+        return Err(format!(
+            "{THIRD_PARTY_LICENSES_FILE} is out of sync with lockfiles ({}); run `openchrono kit licenses --write`",
+            details.join("; ")
+        ));
+    }
+    Ok(expected.len())
+}
+
+// verus-boundary 4b1a390309e4519e29efa47739965bdacbd15fd1c20fe436518fb66ca26b44d6 mechanical: reads `THIRD_PARTY_LICENSES.md` from `root` and verifies it against the locked Cargo dependency graphs for both supported platforms.
+pub fn verify_checkout_licenses(root: &Path) -> Result<usize, String> {
+    let expected = resolve_locked_third_party_licenses(root)?;
+    let path = root.join(THIRD_PARTY_LICENSES_FILE);
+    let markdown =
+        fs::read_to_string(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    verify_third_party_licenses_markdown(&expected, &markdown)
+}
+
+// verus-boundary 8730738d93ee131479bd528a3fb1e62b59f55f3117710f4908c6f3c76ffa9698 mechanical: regenerates `THIRD_PARTY_LICENSES.md` from the locked Cargo dependency graphs for both supported platforms and re-verifies the written file.
+pub fn write_checkout_licenses(root: &Path) -> Result<usize, String> {
+    let expected = resolve_locked_third_party_licenses(root)?;
+    let rendered = format_third_party_licenses_markdown(&expected)?;
+    verify_third_party_licenses_markdown(&expected, &rendered)?;
+    let path = root.join(THIRD_PARTY_LICENSES_FILE);
+    fs::write(&path, rendered.as_bytes())
+        .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
+    verify_checkout_licenses(root)
+}
+
+// verus-boundary 922d26de601722d22d30ce6c107594cb63a0ae1af33a7bb7c29c2049b2f7590e mechanical: parses `openchrono kit <check | licenses [--write] | export OUTPUT | plugin OUTPUT> [--root DIR]` arguments and dispatches validation, license verification or export.
 pub fn cli_main(args: &[String]) -> ExitCode {
-    let usage =
-        "Usage: openchrono kit <check | export OUTPUT.zip | plugin OUTPUT.zip> [--root DIR]";
+    let usage = "Usage: openchrono kit <check | licenses [--write] | export OUTPUT.zip | plugin OUTPUT.zip> [--root DIR]";
     if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{usage}");
         return if args.is_empty() {
@@ -839,6 +1206,7 @@ pub fn cli_main(args: &[String]) -> ExitCode {
 
     let sub = args[0].as_str();
     let mut root_opt: Option<PathBuf> = None;
+    let mut write_flag = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 1usize;
     while i < args.len() {
@@ -851,6 +1219,9 @@ pub fn cli_main(args: &[String]) -> ExitCode {
             i += 2;
         } else if let Some(val) = args[i].strip_prefix("--root=") {
             root_opt = Some(PathBuf::from(val));
+            i += 1;
+        } else if args[i] == "--write" && sub == "licenses" {
+            write_flag = true;
             i += 1;
         } else if args[i].starts_with('-') {
             eprintln!("kit: {usage}");
@@ -881,6 +1252,22 @@ pub fn cli_main(args: &[String]) -> ExitCode {
                 files.len()
             );
         }),
+        ("licenses", []) => {
+            if write_flag {
+                write_checkout_licenses(&root).map(|count| {
+                    println!(
+                        "Wrote {count} third-party crate licenses to {THIRD_PARTY_LICENSES_FILE}"
+                    );
+                })
+            } else {
+                verify_checkout_licenses(&root).map(|count| {
+                    println!(
+                        "Verified {count} third-party crate licenses across {}",
+                        LICENSE_PLATFORMS.join(" and ")
+                    );
+                })
+            }
+        }
         ("export" | "plugin", [out_str]) => export_plugin(&root, Path::new(out_str)).map(|_| ()),
         _ => {
             eprintln!("kit: {usage}");

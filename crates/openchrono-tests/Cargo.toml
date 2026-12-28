@@ -22,3 +22,11 @@ path = "tests/backend_gates.rs"
 [[test]]
 name = "chrono_logs"
 path = "tests/chrono_logs.rs"
+
+[[test]]
+name = "local_ci"
+path = "tests/local_ci.rs"
+
+[[test]]
+name = "kit_and_subcommands"
+path = "tests/kit_and_subcommands.rs"

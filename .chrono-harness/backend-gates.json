@@ -9,9 +9,12 @@
       "openchrono": {
         "allowed_dependencies": [],
         "allowed_external_dependencies": [
+          "crc32fast",
+          "flate2",
           "libc",
           "serde",
           "serde_json",
+          "sha2",
           "tempfile",
           "tree-sitter",
           "tree-sitter-rust",
@@ -62,10 +65,14 @@
     "sources": [
       "crates/openchrono/src/gates.rs",
       "crates/openchrono/src/json_strict.rs",
+      "crates/openchrono/src/kit.rs",
+      "crates/openchrono/src/local_ci.rs",
       "crates/openchrono/src/logs.rs",
       "crates/openchrono/src/main.rs",
       "crates/openchrono/src/process_runner.rs",
-      "crates/openchrono/src/rust_ast.rs"
+      "crates/openchrono/src/rehearse.rs",
+      "crates/openchrono/src/rust_ast.rs",
+      "crates/openchrono/src/verus_cmd.rs"
     ]
   },
   "proof_controls": [
@@ -94,6 +101,15 @@
       "function": "check_route_segment",
       "find": "    if !has_alpha {\n        return false;\n    }",
       "replace": "    if !has_alpha && false {\n        return false;\n    }",
+      "expect_output": "postcondition not satisfied"
+    },
+    {
+      "id": "harness-registration-v3-units-control",
+      "source": "crates/openchrono/src/verified_receipts.rs",
+      "root": "crates/openchrono/src/lib.rs",
+      "function": "admit_harness_registration",
+      "find": "        && (!(f.profile_schema_is_v3 || f.has_units_key) || f.units_nonempty_and_objects)\n}",
+      "replace": "        && true\n}",
       "expect_output": "postcondition not satisfied"
     }
   ],

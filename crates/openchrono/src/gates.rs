@@ -551,7 +551,7 @@ fn collect_rust_files_under(
     Ok(files)
 }
 
-// verus-boundary 72006b3274d20e5c2e4ae7e521826a4b0d0123a1d8f07f24783e96ea7101f411 Scans all workspace `.rs` syntax trees for proven functions and unlisted `// verus-boundary` markers, inspects configured boundary sources, records `mechanical_only_functions`, and adjudicates non-empty coverage via verified_selection::decide_gate_coverage.
+// verus-boundary a682895bcf961023262dd9741eb9d525fe0ad6caf0d8ab70ff2f1d654afed1ae Scans all workspace `.rs` syntax trees for proven functions and unlisted `// verus-boundary` markers, inspects configured boundary sources, records `mechanical_only_functions`, and adjudicates non-empty coverage via verified_selection::decide_gate_coverage.
 pub fn check_boundary_flow(root: &Path, section: &BoundaryFlowConfig) -> Result<Value, String> {
     if section.sources.is_empty() {
         return Err("'boundary_flow.sources' must list Rust production files.".to_owned());
@@ -620,6 +620,12 @@ pub fn check_boundary_flow(root: &Path, section: &BoundaryFlowConfig) -> Result<
                     ));
                 }
                 if rep.uncalled_proven_fns.is_empty() {
+                    if rep.returns_bool && rep.control_flow.is_empty() {
+                        violations.push(format!(
+                            "{rel}:{}: boundary function '{}' returns 'bool' (making a decision) without a reason explaining the step and either naming a called Verus-proved decision function or declaring 'mechanical:'",
+                            rep.marker_line, rep.fn_name
+                        ));
+                    }
                     for hit in &rep.control_flow {
                         violations.push(format!(
                             "{rel}:{}: boundary function '{}' contains '{}' without a reason explaining the mechanical step and either naming a called Verus-proved decision function or declaring 'mechanical:'",

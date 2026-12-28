@@ -2,9 +2,10 @@
 
 [English](README.md) · **简体中文**
 
-**OpenChrono** 是面向 **Codex**、**Claude Code**、**Antigravity (`agy`)** 等主流插件客户端的 ChronoAI 跨平台工程插件，围绕 **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)**、ChronoAI 共享基础设施（`NyxID`、`chrono-cd`）与标准 Rust/Verus/Web 技术栈构建。
+**OpenChrono** 是面向 **Codex**、**Claude Code**、**Antigravity (`agy`)** 等主流插件客户端的 ChronoAI 跨平台工程插件与形式化验证配套 CLI（`openchrono`），围绕 **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)**、ChronoAI 共享基础设施（`NyxID`、`chrono-cd`）与标准 Rust/Verus/Web 技术栈构建。
 
-本仓库仅包含纯粹的跨平台插件清单、4 份共享工程规范与 8 个零重叠生命周期技能，不含宿主 `.agents`、`.claude`、`AGENTS.md` 或 `CLAUDE.md`。
+- **仓库职责边界**：跨语言通用的变更图选测、工作树生命周期、PR 策略与进程回执执行由上游 **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)** 负责；`OpenChrono` 承载 ChronoAI 专属基础设施规范（`NyxID`、`chrono-cd`、Rust + 严格 Verus + Web 架构约束）、8 个生命周期技能插件，以及 `openchrono` 二进制工具（`gates`、`logs`、`plan`、`check`、`verus`、`rehearse`、`kit`）。
+- **支持平台与语言约束**：`openchrono` 全部使用 Rust 编写并用严格 Verus 证明核心决策（仅 `.chrono-harness/ci/bootstrap.sh` 使用 `sh` 安装工具，零 Python 代码）。预编译二进制仅支持 **`linux-x86_64`** 与 **`macos-aarch64`**；若未安装 `openchrono` 或当前平台不受支持，技能会明确报告并停止，绝不将未执行的门禁视为通过。
 
 ## “安装插件”与“仓库接入”分别带来什么
 
@@ -12,9 +13,9 @@
 
 1. **安装插件后立即可用（零仓库改动）：**
    - Agent 立即获得 4 份共享[工程规范](#共享工程规范guidelines)与 8 个[生命周期技能](#8-个核心生命周期技能skills)。
-   - 在**尚未接入 `.chrono-harness/`** 的仓库中，各技能会直接在现有检出、分支与原生构建/测试命令上工作（`local_ci.py` 仅做只读常规探测），如实列出未执行的 Chrono Harness 与 Verus 门禁，**绝不会**在用户未要求时擅自启动仓库接入。
+   - 在**尚未接入 `.chrono-harness/`** 的仓库中，`openchrono plan` 与 `openchrono check` 会返回 `[INPUT-MISSING]` 并停止；各技能直接在现有检出、分支与仓库原生 `--locked` 构建/测试命令上工作，如实列出未执行的 Chrono Harness 与 Verus 门禁，**绝不会**在用户未要求时擅自启动仓库接入。
 2. **显式通过 [project-setup](skills/project-setup/SKILL.md) 完成仓库接入后启用：**
-   - **Chrono Harness 本地与 GitHub 同源 CI**（[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)）：提交 `.chrono-harness/` 下的 `FILEMAP.json` 与 `projects.json` 依赖图选测、SHA-256 进程回执核验、干净快照门禁、`contract_freeze` 两步解冻、Rust 生产函数契约盘点（`rust-contracts`）、严格 Verus 形式化证明、`chrono-worktree` 隔离与 `chrono-pr` 交付。
+   - **Chrono Harness 本地与 GitHub 同源 CI**（[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)）：提交 `.chrono-harness/` 下的 `FILEMAP.json` 与 `projects.json` 依赖图选测、SHA-256 进程回执核验（`openchrono check`）、干净快照门禁、`contract_freeze` 两步解冻、Rust 生产函数契约盘点（`rust-contracts`）、严格 Verus 形式化证明（`openchrono verus`）、`chrono-worktree` 隔离与 `chrono-pr` 交付。
    - **ChronoAI 后端扩展门禁**（[样板工程](skills/verify/examples/chrono-harness-backend/README.md) · [后端门禁规范](guidelines/chrono-harness-ci.md#complete-backend-ci-gate-suite)）：通过经过严格 Verus 证明的 `openchrono gates`（`crates/openchrono`）执行 Crate 内外部依赖边界检查（`boundaries`；`cargo-deny` 与 `cargo-semver-checks` 通过 `external_checks` 按需选装）、基于 `tree-sitter-verus` 语法树的 `verus-boundary` 控制流检查（`boundary-flow`）、绑定目标函数的证明改错门禁（`proof-controls`）以及指定单测名称的变异门禁（`unit-mutants`）。
    - **服务端强制作业门禁**：需由仓库管理员在 GitHub 分支保护/Ruleset 中将 `check` 设为必需状态检查，并在使用 Dependabot 自动合并前开启仓库的 **Allow auto-merge** 选项。
 
@@ -48,9 +49,9 @@
 | **2. 架构设计** | [architect](skills/architect/SKILL.md) | 编码前设计模块边界、鉴权、状态与运行库选型、多副本协调与零停机迁移方案 |
 | **3. 挑刺评审** | [interrogate](skills/interrogate/SKILL.md) | 基于最小反例对设计方案、PR Diff、依赖升级与权限/密钥/隐私边界做只读红队审查 |
 | **4. 编码实现** | [implement](skills/implement/SKILL.md) | 在 ChronoAI 仓库中完成功能开发、重构或经用户确认的缺陷修复，完成后自动触发 `verify` |
-| **5. 验证门禁** | [verify](skills/verify/SKILL.md) | 执行 Chrono Harness 本地 CI（未接入仓走只读常规探测）、严格 Verus 验证与真实调用方验收 |
-| **6. 故障排查** | [whythishappened](skills/whythishappened/SKILL.md) | 本地复现排障、Harness 回执诊断或显式授权的 `chrono-cd` 线上日志只读排查；先讲清根因并请示确认后再进 `implement` |
-| **7. 本地运行** | [deploy-local](skills/deploy-local/SKILL.md) | 本地开发启动（`mise run app-dev`）、三副本故障接管验收（`mise run app-dev check`）及本地 `chrono-cd` 演练 |
+| **5. 验证门禁** | [verify](skills/verify/SKILL.md) | 执行 Chrono Harness 本地 CI（`openchrono check`）、严格 Verus 验证（`openchrono verus`）与真实调用方验收 |
+| **6. 故障排查** | [whythishappened](skills/whythishappened/SKILL.md) | 本地复现排障、Harness 回执诊断或显式授权的 `chrono-cd` 线上日志只读排查（`openchrono logs`）；先讲清根因并请示确认后再进 `implement` |
+| **7. 本地运行** | [deploy-local](skills/deploy-local/SKILL.md) | 本地开发启动（`mise run app-dev`）、三副本故障接管验收（`mise run app-dev check`）及本地 `chrono-cd` 演练（`openchrono rehearse`） |
 | **8. 协同交付** | [ship-change](skills/ship-change/SKILL.md) | 多 Agent `chrono-worktree` 并行协同、PR 准备、预发布验收与 `@sha256` 摘要晋级 |
 
 ## 后端 CI 样板工程
@@ -59,13 +60,13 @@
 
 ## 自举治理与校验本插件仓库
 
-OpenChrono 对本仓库自身执行同一套工程规范（唯一的架构例外是：作为纯粹的跨客户端插件包，本仓库不包含宿主 `.agents`、`.claude`、`AGENTS.md` 或 `CLAUDE.md`，避免加载插件时污染宿主工作区配置）：
+OpenChrono 对本仓库自身执行同一套工程规范：
 
-- `.chrono-harness/` 与 `.github/workflows/check.yml` 执行 Chrono Harness 检查（根插件清单在 `.chrono-harness/FILEMAP.json` 中受 `contract_freeze` 冻结保护）。
+- `.chrono-harness/` 与 `.github/workflows/check.yml` 执行 Chrono Harness 检查（根插件清单在 `.chrono-harness/FILEMAP.json` 中受 `contract_freeze` 冻结保护，`crates/openchrono` 通过严格 Verus、`rust-contracts`、`rustfmt`、`clippy -D warnings`、`cargo-deny` 与 `openchrono gates` 自检）。
 - GitHub `main` 分支已启用 Ruleset 强制保护：所有变更须经 Pull Request、通过必需状态检查 `check` 并以合并提交（`--no-ff`）合入，禁止强推与删分支，并已开启 **Allow auto-merge** 支持 Dependabot 自动合并。
 - 日常开发保持主检出干净停留在 `main`，统一在独立的 `chrono-worktree` 工作树中修改与验证。
 
 ```sh
 mise trust && mise run harness-setup
-python3 -B skills/verify/scripts/local_ci.py check --json
+mise exec -- cargo run --quiet --locked --manifest-path crates/openchrono/Cargo.toml --target-dir .chrono-harness/state/openchrono-cargo -- check --json
 ```

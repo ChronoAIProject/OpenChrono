@@ -23,13 +23,15 @@ pub fn decide_gate_coverage(
 /// A `// verus-boundary <sha256> <reason>` function is accepted iff:
 /// 1. `<reason>` never names a known Verus-proved function that its body does not call
 ///    (`!names_uncalled_proven_fn`), and
-/// 2. Either the body contains zero deciding constructs (`control_flow_count == 0`), or
-///    `<reason>` explains the mechanical step (`reason_explains_flow`) and either names
-///    a Verus-proved decision function that the body actually calls (`names_called_proven_fn`)
-///    or explicitly declares `mechanical:` (`is_declared_mechanical`, causing the gate to
-///    surface the function in `mechanical_only_functions` for review).
+/// 2. Either the body contains zero deciding constructs AND does not return `bool`
+///    (`control_flow_count == 0 && !returns_bool`), or `<reason>` explains the step
+///    (`reason_explains_flow`) and either names a Verus-proved decision function that
+///    the body actually calls (`names_called_proven_fn`) or explicitly declares
+///    `mechanical:` (`is_declared_mechanical`, surfacing the function in
+///    `mechanical_only_functions` for review).
 pub fn decide_boundary_function(
     control_flow_count: usize,
+    returns_bool: bool,
     reason_explains_flow: bool,
     names_called_proven_fn: bool,
     names_uncalled_proven_fn: bool,
@@ -38,13 +40,14 @@ pub fn decide_boundary_function(
     ensures
         accepted
             == (!names_uncalled_proven_fn
-                && (control_flow_count == 0
+                && ((control_flow_count == 0 && !returns_bool)
                     || (reason_explains_flow
                         && (names_called_proven_fn || is_declared_mechanical)))),
         names_uncalled_proven_fn ==> !accepted,
+        (returns_bool && !names_called_proven_fn && !is_declared_mechanical) ==> !accepted,
 {
     !names_uncalled_proven_fn
-        && (control_flow_count == 0
+        && ((control_flow_count == 0 && !returns_bool)
             || (reason_explains_flow && (names_called_proven_fn || is_declared_mechanical)))
 }
 
@@ -146,12 +149,12 @@ pub fn is_deciding_binary_op(op: &str) -> (deciding: bool)
 }
 
 /// Classifies whether a macro invocation name inside a `// verus-boundary`
-/// function body encodes a pattern-match or branching decision.
+/// function body encodes a pattern-match or branch-selection decision.
 pub fn is_deciding_macro_name(name: &str) -> (deciding: bool)
     ensures
-        deciding == (name@ == "matches"@),
+        deciding == (name@ == "matches"@ || name@ == "select"@),
 {
-    name == "matches"
+    name == "matches" || name == "select"
 }
 
 /// Classifies whether a non-string, non-comment token inside a `macro_invocation`

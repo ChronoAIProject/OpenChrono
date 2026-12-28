@@ -6,15 +6,23 @@ Verified by `cargo-deny --locked --config deny.toml check licenses bans sources`
 
 | Crate | Version | License(s) |
 | --- | --- | --- |
+| `adler2` | `2.0.1` | `0BSD OR Apache-2.0 OR MIT` |
 | `aho-corasick` | `1.1.5` | `MIT OR Unlicense` |
 | `bitflags` | `2.13.2` | `Apache-2.0 OR MIT` |
+| `block-buffer` | `0.10.4` | `Apache-2.0 OR MIT` |
 | `cc` | `1.16.0` | `Apache-2.0 OR MIT` |
 | `cfg-if` | `1.0.5` | `Apache-2.0 OR MIT` |
 | `convert_case` | `0.4.0` | `MIT` |
+| `cpufeatures` | `0.2.17` | `Apache-2.0 OR MIT` |
+| `crc32fast` | `1.5.6` | `Apache-2.0 OR MIT` |
+| `crypto-common` | `0.1.7` | `Apache-2.0 OR MIT` |
+| `digest` | `0.10.7` | `Apache-2.0 OR MIT` |
 | `equivalent` | `1.0.3` | `Apache-2.0 OR MIT` |
 | `errno` | `0.3.15` | `Apache-2.0 OR MIT` |
 | `fastrand` | `2.5.0` | `Apache-2.0 OR MIT` |
 | `find-msvc-tools` | `0.1.18` | `Apache-2.0 OR MIT` |
+| `flate2` | `1.2.0` | `Apache-2.0 OR MIT` |
+| `generic-array` | `0.14.7` | `MIT` |
 | `getrandom` | `0.4.4` | `Apache-2.0 OR MIT` |
 | `hashbrown` | `0.17.2` | `Apache-2.0 OR MIT` |
 | `indexmap` | `2.15.0` | `Apache-2.0 OR MIT` |
@@ -22,6 +30,7 @@ Verified by `cargo-deny --locked --config deny.toml check licenses bans sources`
 | `libc` | `0.2.192` | `Apache-2.0 OR MIT` |
 | `linux-raw-sys` | `0.12.1` | `Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT` |
 | `memchr` | `2.8.4` | `MIT OR Unlicense` |
+| `miniz_oxide` | `0.9.1` | `Apache-2.0 OR MIT OR Zlib` |
 | `once_cell` | `1.21.4` | `Apache-2.0 OR MIT` |
 | `proc-macro2` | `1.0.113` | `Apache-2.0 OR MIT` |
 | `quote` | `1.0.47` | `Apache-2.0 OR MIT` |
@@ -33,7 +42,9 @@ Verified by `cargo-deny --locked --config deny.toml check licenses bans sources`
 | `serde_core` | `1.0.230` | `Apache-2.0 OR MIT` |
 | `serde_derive` | `1.0.230` | `Apache-2.0 OR MIT` |
 | `serde_json` | `1.0.157` | `Apache-2.0 OR MIT` |
+| `sha2` | `0.10.9` | `Apache-2.0 OR MIT` |
 | `shlex` | `2.0.1` | `Apache-2.0 OR MIT` |
+| `simd-adler32` | `0.3.10` | `MIT` |
 | `streaming-iterator` | `0.1.9` | `Apache-2.0 OR MIT` |
 | `syn` | `2.0.119`, `3.0.12` | `Apache-2.0 OR MIT` |
 | `synstructure` | `0.13.2` | `MIT` |
@@ -42,7 +53,9 @@ Verified by `cargo-deny --locked --config deny.toml check licenses bans sources`
 | `tree-sitter-language` | `0.1.9` | `MIT` |
 | `tree-sitter-rust` | `0.24.2` | `MIT` |
 | `tree-sitter-rust` (`tree-sitter-verus`) | `0.23.2` (`0c939ef2`) | `MIT` |
+| `typenum` | `1.20.1` | `Apache-2.0 OR MIT` |
 | `unicode-ident` | `1.0.27` | `(MIT OR Apache-2.0) AND Unicode-3.0` |
+| `version_check` | `0.9.5` | `Apache-2.0 OR MIT` |
 | `verus_builtin` | `0.0.0-2026-11-22-0344` | `MIT` |
 | `verus_builtin_macros` | `0.0.0-2026-12-06-0432` | `MIT` |
 | `verus_prettyplease` | `0.0.0-2026-12-06-0432` | `Apache-2.0 OR MIT` |

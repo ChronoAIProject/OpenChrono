@@ -10,7 +10,7 @@ pub const MAX_METHOD_LEN: usize = 7;
 pub const MAX_ROUTE_LEN: usize = 96;
 pub const MAX_ROUTE_SEGMENT_LEN: usize = 32;
 pub const MAX_LOG_GROUPS: usize = 32;
-pub const MAX_DECLARED_ALLOWLIST: usize = 256;
+pub const MAX_DECLARED_ALLOWLIST: usize = 4096;
 
 pub open spec fn safe_http_method_bytes_spec(m: Seq<u8>) -> bool {
     m == seq![71u8, 69u8, 84u8]
@@ -276,6 +276,11 @@ pub open spec fn safe_route_char_spec(b: u8) -> bool {
         || b == 58u8
         || b == 123u8
         || b == 125u8
+        || b == 42u8
+}
+
+pub open spec fn is_route_param_byte_spec(b: u8) -> bool {
+    is_ident_byte_spec(b) || b == 45u8
 }
 
 pub open spec fn is_literal_route_byte_spec(b: u8) -> bool {
@@ -315,12 +320,20 @@ pub open spec fn safe_route_segment_spec(s: Seq<u8>, start: int, end: int) -> bo
         && if s[start] == 123u8 {
             len >= 3
                 && s[end - 1] == 125u8
-                && (is_ascii_alpha(s[start + 1]) || s[start + 1] == 95u8)
-                && (forall|k: int| start + 1 <= k < end - 1 ==> is_ident_byte_spec(#[trigger] s[k]))
+                && if s[start + 1] == 42u8 {
+                    len >= 4
+                        && (is_ascii_alpha(s[start + 2]) || s[start + 2] == 95u8)
+                        && (forall|k: int|
+                            start + 2 <= k < end - 1 ==> is_route_param_byte_spec(#[trigger] s[k]))
+                } else {
+                    (is_ascii_alpha(s[start + 1]) || s[start + 1] == 95u8)
+                        && (forall|k: int|
+                            start + 1 <= k < end - 1 ==> is_route_param_byte_spec(#[trigger] s[k]))
+                }
         } else if s[start] == 58u8 {
             len >= 2
                 && (is_ascii_alpha(s[start + 1]) || s[start + 1] == 95u8)
-                && (forall|k: int| start + 1 <= k < end ==> is_ident_byte_spec(#[trigger] s[k]))
+                && (forall|k: int| start + 1 <= k < end ==> is_route_param_byte_spec(#[trigger] s[k]))
         } else {
             (forall|k: int| start <= k < end ==> is_literal_route_byte_spec(#[trigger] s[k]))
                 && (exists|k: int| start <= k < end && is_ascii_alpha(#[trigger] s[k]))
@@ -373,34 +386,45 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
     if len == 2 && bytes[start] == 46u8 && bytes[start + 1] == 46u8 {
         return false;
     }
-    // Case A: `{param}` placeholder
+    // Case A: `{param}`, `{user-id}` or `{*path}` placeholder
     if bytes[start] == 123u8 {
         if len < 3 || bytes[end - 1] != 125u8 {
             return false;
         }
-        let first = bytes[start + 1];
+        let name_start: usize = if bytes[start + 1] == 42u8 {
+            if len < 4 {
+                return false;
+            }
+            start + 2
+        } else {
+            start + 1
+        };
+        let first = bytes[name_start];
         if !((65u8 <= first && first <= 90u8) || (97u8 <= first && first <= 122u8) || first == 95u8)
         {
             return false;
         }
-        let mut p: usize = start + 1;
+        let mut p: usize = name_start;
         while p < end - 1
             invariant
-                start + 1 <= p <= end - 1,
+                name_start <= p <= end - 1,
                 end <= bytes.len(),
                 bytes@[start as int] == 123u8,
                 bytes@[(end - 1) as int] == 125u8,
-                forall|k: int| (start + 1) <= k < p ==> is_ident_byte_spec(#[trigger] bytes@[k]),
+                (name_start == start + 1 && bytes@[(start + 1) as int] != 42u8)
+                    || (name_start == start + 2 && bytes@[(start + 1) as int] == 42u8),
+                forall|k: int| (name_start as int) <= k < p ==> is_route_param_byte_spec(#[trigger] bytes@[k]),
             decreases (end - 1) - p,
         {
             let b = bytes[p];
             let ok_ch = (65u8 <= b && b <= 90u8)
                 || (97u8 <= b && b <= 122u8)
                 || (48u8 <= b && b <= 57u8)
-                || b == 95u8;
+                || b == 95u8
+                || b == 45u8;
             if !ok_ch {
                 proof {
-                    assert(!is_ident_byte_spec(bytes@[p as int]));
+                    assert(!is_route_param_byte_spec(bytes@[p as int]));
                 }
                 return false;
             }
@@ -414,14 +438,16 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
                     assert(safe_route_char_spec(123u8));
                 } else if k == (end - 1) as int {
                     assert(safe_route_char_spec(125u8));
+                } else if name_start == start + 2 && k == (start + 1) as int {
+                    assert(safe_route_char_spec(42u8));
                 } else {
-                    assert(is_ident_byte_spec(bytes@[k]));
+                    assert(is_route_param_byte_spec(bytes@[k]));
                 }
             }
         }
         return true;
     }
-    // Case B: `:param` placeholder
+    // Case B: `:param` or `:user-id` placeholder
     if bytes[start] == 58u8 {
         if len < 2 {
             return false;
@@ -437,17 +463,18 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
                 start + 1 <= p <= end,
                 end <= bytes.len(),
                 bytes@[start as int] == 58u8,
-                forall|k: int| (start + 1) <= k < p ==> is_ident_byte_spec(#[trigger] bytes@[k]),
+                forall|k: int| (start + 1) <= k < p ==> is_route_param_byte_spec(#[trigger] bytes@[k]),
             decreases end - p,
         {
             let b = bytes[p];
             let ok_ch = (65u8 <= b && b <= 90u8)
                 || (97u8 <= b && b <= 122u8)
                 || (48u8 <= b && b <= 57u8)
-                || b == 95u8;
+                || b == 95u8
+                || b == 45u8;
             if !ok_ch {
                 proof {
-                    assert(!is_ident_byte_spec(bytes@[p as int]));
+                    assert(!is_route_param_byte_spec(bytes@[p as int]));
                 }
                 return false;
             }
@@ -460,7 +487,7 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
                 if k == (start as int) {
                     assert(safe_route_char_spec(58u8));
                 } else {
-                    assert(is_ident_byte_spec(bytes@[k]));
+                    assert(is_route_param_byte_spec(bytes@[k]));
                 }
             }
         }
@@ -1077,6 +1104,398 @@ pub fn is_projected_severity(level: &str) -> (ok: bool)
         || level == "ERROR"
         || level == "FATAL"
         || level == "UNKNOWN"
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmbientEnvFacts {
+    pub any_non_utf8_nyxid_var: bool,
+    pub url_matches_production: bool,
+    pub has_access_token_override: bool,
+    pub has_api_key_override: bool,
+    pub env_profile_conflicts: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmbientEnvVerdict {
+    Admitted,
+    NonUtf8Var,
+    OriginMismatch,
+    CredentialOverride,
+    ProfileConflict,
+}
+
+pub open spec fn decide_ambient_env_spec(f: AmbientEnvFacts) -> AmbientEnvVerdict {
+    if f.any_non_utf8_nyxid_var {
+        AmbientEnvVerdict::NonUtf8Var
+    } else if !f.url_matches_production {
+        AmbientEnvVerdict::OriginMismatch
+    } else if f.has_access_token_override || f.has_api_key_override {
+        AmbientEnvVerdict::CredentialOverride
+    } else if f.env_profile_conflicts {
+        AmbientEnvVerdict::ProfileConflict
+    } else {
+        AmbientEnvVerdict::Admitted
+    }
+}
+
+pub fn decide_ambient_env(f: &AmbientEnvFacts) -> (v: AmbientEnvVerdict)
+    ensures
+        v == decide_ambient_env_spec(*f),
+        (v == AmbientEnvVerdict::Admitted)
+            == (!f.any_non_utf8_nyxid_var
+                && f.url_matches_production
+                && !f.has_access_token_override
+                && !f.has_api_key_override
+                && !f.env_profile_conflicts),
+{
+    if f.any_non_utf8_nyxid_var {
+        AmbientEnvVerdict::NonUtf8Var
+    } else if !f.url_matches_production {
+        AmbientEnvVerdict::OriginMismatch
+    } else if f.has_access_token_override || f.has_api_key_override {
+        AmbientEnvVerdict::CredentialOverride
+    } else if f.env_profile_conflicts {
+        AmbientEnvVerdict::ProfileConflict
+    } else {
+        AmbientEnvVerdict::Admitted
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentIdentityFacts {
+    pub matches_previous_snapshot: bool,
+    pub subject_matches: bool,
+    pub is_agent_key_credential: bool,
+    pub agent_key_id_matches: bool,
+    pub status_is_active: bool,
+    pub has_grant_fields: bool,
+    pub has_proxy_scope: bool,
+    pub allow_all_services: bool,
+    pub allowed_service_count: usize,
+    pub all_service_ids_valid: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentIdentityVerdict {
+    Admitted,
+    ProfileChanged,
+    SubjectMismatch,
+    InvalidInventory,
+    MissingProxyOrServiceGrant,
+}
+
+pub fn decide_agent_identity(f: &AgentIdentityFacts) -> (v: AgentIdentityVerdict)
+    ensures
+        (v == AgentIdentityVerdict::Admitted)
+            == (f.matches_previous_snapshot
+                && f.subject_matches
+                && f.is_agent_key_credential
+                && f.agent_key_id_matches
+                && f.status_is_active
+                && f.has_grant_fields
+                && f.has_proxy_scope
+                && f.all_service_ids_valid
+                && (f.allow_all_services != (f.allowed_service_count > 0))),
+{
+    if !f.matches_previous_snapshot {
+        AgentIdentityVerdict::ProfileChanged
+    } else if !f.subject_matches {
+        AgentIdentityVerdict::SubjectMismatch
+    } else if !f.is_agent_key_credential || !f.agent_key_id_matches || !f.status_is_active {
+        AgentIdentityVerdict::InvalidInventory
+    } else if !f.has_grant_fields
+        || !f.has_proxy_scope
+        || !f.all_service_ids_valid
+        || f.allow_all_services == (f.allowed_service_count > 0)
+    {
+        AgentIdentityVerdict::MissingProxyOrServiceGrant
+    } else {
+        AgentIdentityVerdict::Admitted
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionFacts {
+    pub matched_count: usize,
+    pub id_valid: bool,
+    pub key_authorized_for_agent: bool,
+    pub is_http_service: bool,
+    pub is_active_flag: bool,
+    pub status_active: bool,
+    pub credential_not_missing: bool,
+    pub is_connected: bool,
+    pub connection_status_ok: bool,
+    pub execution_reason_empty: bool,
+    pub has_credential_source: bool,
+    pub source_allowed_default_true: bool,
+    pub source_is_personal: bool,
+    pub source_is_explicitly_allowed_org: bool,
+    pub has_node_binding: bool,
+    pub node_is_online: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionVerdict {
+    Admitted,
+    NoneVisible,
+    MultipleVisible,
+    UnverifiedGrantOrType,
+    NotReady,
+    AccessUnavailable,
+    NodeUnavailable,
+}
+
+pub fn decide_service_connection(f: &ConnectionFacts) -> (v: ConnectionVerdict)
+    ensures
+        (v == ConnectionVerdict::Admitted)
+            == (f.matched_count == 1
+                && f.id_valid
+                && f.key_authorized_for_agent
+                && f.is_http_service
+                && f.is_active_flag
+                && f.status_active
+                && f.credential_not_missing
+                && f.is_connected
+                && f.connection_status_ok
+                && f.execution_reason_empty
+                && f.has_credential_source
+                && f.source_allowed_default_true
+                && (f.source_is_personal || f.source_is_explicitly_allowed_org)
+                && (!f.has_node_binding || f.node_is_online)),
+{
+    if f.matched_count == 0 {
+        ConnectionVerdict::NoneVisible
+    } else if f.matched_count > 1 {
+        ConnectionVerdict::MultipleVisible
+    } else if !f.id_valid || !f.key_authorized_for_agent || !f.is_http_service {
+        ConnectionVerdict::UnverifiedGrantOrType
+    } else if !f.is_active_flag
+        || !f.status_active
+        || !f.credential_not_missing
+        || !f.is_connected
+        || !f.connection_status_ok
+        || !f.execution_reason_empty
+    {
+        ConnectionVerdict::NotReady
+    } else if !f.has_credential_source
+        || !f.source_allowed_default_true
+        || !(f.source_is_personal || f.source_is_explicitly_allowed_org)
+    {
+        ConnectionVerdict::AccessUnavailable
+    } else if f.has_node_binding && !f.node_is_online {
+        ConnectionVerdict::NodeUnavailable
+    } else {
+        ConnectionVerdict::Admitted
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantRole {
+    Viewer,
+    Operator,
+    Uploader,
+    Editor,
+    Deployer,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantExpiry {
+    Absent,
+    Timestamp { sec: i64, nanos: u32 },
+    Malformed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PersonGrantFacts {
+    pub is_object_with_target_app: bool,
+    pub app_id_matches: bool,
+    pub is_person_principal: bool,
+    pub principal_matches_subject: bool,
+    pub grant_id_valid: bool,
+    pub version_positive: bool,
+    pub schema_is_v2: bool,
+    pub role: GrantRole,
+    pub expired_flag_false: bool,
+    pub expiry: GrantExpiry,
+}
+
+pub open spec fn grant_role_admitted_spec(role: GrantRole) -> bool {
+    role == GrantRole::Viewer
+        || role == GrantRole::Operator
+        || role == GrantRole::Uploader
+        || role == GrantRole::Editor
+        || role == GrantRole::Deployer
+}
+
+pub open spec fn grant_expiry_future_spec(expiry: GrantExpiry, now_sec: i64, now_nanos: u32) -> bool {
+    match expiry {
+        GrantExpiry::Absent => true,
+        GrantExpiry::Timestamp { sec, nanos } => {
+            sec > now_sec || (sec == now_sec && nanos > now_nanos)
+        }
+        GrantExpiry::Malformed => false,
+    }
+}
+
+pub fn admit_person_grant(f: &PersonGrantFacts, now_sec: i64, now_nanos: u32) -> (ok: bool)
+    ensures
+        ok
+            == (f.is_object_with_target_app
+                && f.app_id_matches
+                && f.is_person_principal
+                && f.principal_matches_subject
+                && f.grant_id_valid
+                && f.version_positive
+                && f.schema_is_v2
+                && grant_role_admitted_spec(f.role)
+                && f.expired_flag_false
+                && grant_expiry_future_spec(f.expiry, now_sec, now_nanos)),
+{
+    let role_ok = matches!(
+        f.role,
+        GrantRole::Viewer
+            | GrantRole::Operator
+            | GrantRole::Uploader
+            | GrantRole::Editor
+            | GrantRole::Deployer
+    );
+    let expiry_ok = match f.expiry {
+        GrantExpiry::Absent => true,
+        GrantExpiry::Timestamp { sec, nanos } => {
+            sec > now_sec || (sec == now_sec && nanos > now_nanos)
+        }
+        GrantExpiry::Malformed => false,
+    };
+    f.is_object_with_target_app
+        && f.app_id_matches
+        && f.is_person_principal
+        && f.principal_matches_subject
+        && f.grant_id_valid
+        && f.version_positive
+        && f.schema_is_v2
+        && role_ok
+        && f.expired_flag_false
+        && expiry_ok
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewerAccountFacts {
+    pub exact_four_keys: bool,
+    pub org_id_matches: bool,
+    pub app_id_matches: bool,
+    pub permissions_are_strings: bool,
+    pub has_account_self_perm: bool,
+    pub has_app_view_perm: bool,
+    pub has_logs_read_perm: bool,
+    pub grants_is_array: bool,
+    pub all_grants_current_and_unique: bool,
+    pub has_viewer_or_operator_role: bool,
+}
+
+pub fn admit_viewer_account(f: &ViewerAccountFacts) -> (ok: bool)
+    ensures
+        ok
+            == (f.exact_four_keys
+                && f.org_id_matches
+                && f.app_id_matches
+                && f.permissions_are_strings
+                && f.has_account_self_perm
+                && f.has_app_view_perm
+                && f.has_logs_read_perm
+                && f.grants_is_array
+                && f.all_grants_current_and_unique
+                && f.has_viewer_or_operator_role),
+{
+    f.exact_four_keys
+        && f.org_id_matches
+        && f.app_id_matches
+        && f.permissions_are_strings
+        && f.has_account_self_perm
+        && f.has_app_view_perm
+        && f.has_logs_read_perm
+        && f.grants_is_array
+        && f.all_grants_current_and_unique
+        && f.has_viewer_or_operator_role
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppIdentityFacts {
+    pub is_viewer: bool,
+    pub app_id_valid: bool,
+    pub app_id_matches_expected: bool,
+    pub project_matches: bool,
+    pub app_name_matches: bool,
+    pub viewer_exact_six_keys: bool,
+    pub viewer_generation_positive: bool,
+    pub viewer_revision_positive: bool,
+    pub viewer_services_valid_unique_with_target: bool,
+    pub full_only_allowed_keys: bool,
+    pub full_cluster_valid_or_absent: bool,
+    pub full_owner_matches: bool,
+    pub full_namespace_valid: bool,
+    pub full_namespace_matches_access: bool,
+    pub is_internal_scope: bool,
+    pub internal_bound_namespace_matches: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppIdentityVerdict {
+    Admitted,
+    IdentityMismatch,
+    InvalidViewerProjection,
+    OwnerOrNamespaceMismatch,
+}
+
+pub fn decide_app_identity(f: &AppIdentityFacts) -> (v: AppIdentityVerdict)
+    ensures
+        (v == AppIdentityVerdict::Admitted)
+            == (f.app_id_valid
+                && f.app_id_matches_expected
+                && f.project_matches
+                && f.app_name_matches
+                && if f.is_viewer {
+                    f.viewer_exact_six_keys
+                        && f.viewer_generation_positive
+                        && f.viewer_revision_positive
+                        && f.viewer_services_valid_unique_with_target
+                } else {
+                    f.full_only_allowed_keys
+                        && f.full_cluster_valid_or_absent
+                        && f.full_owner_matches
+                        && f.full_namespace_valid
+                        && f.full_namespace_matches_access
+                        && (!f.is_internal_scope || f.internal_bound_namespace_matches)
+                }),
+{
+    if !f.app_id_valid
+        || !f.app_id_matches_expected
+        || !f.project_matches
+        || !f.app_name_matches
+    {
+        return AppIdentityVerdict::IdentityMismatch;
+    }
+    if f.is_viewer {
+        if f.viewer_exact_six_keys
+            && f.viewer_generation_positive
+            && f.viewer_revision_positive
+            && f.viewer_services_valid_unique_with_target
+        {
+            AppIdentityVerdict::Admitted
+        } else {
+            AppIdentityVerdict::InvalidViewerProjection
+        }
+    } else if f.full_only_allowed_keys
+        && f.full_cluster_valid_or_absent
+        && f.full_owner_matches
+        && f.full_namespace_valid
+        && f.full_namespace_matches_access
+        && (!f.is_internal_scope || f.internal_bound_namespace_matches)
+    {
+        AppIdentityVerdict::Admitted
+    } else {
+        AppIdentityVerdict::OwnerOrNamespaceMismatch
+    }
 }
 
 } // verus!

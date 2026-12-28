@@ -1,22 +1,21 @@
 # Execute direct Verus operations
 
-Start in a trusted checkout and follow [Chrono Harness CI](../../../guidelines/chrono-harness-ci.md). Use the project-provided Verus executable on `PATH` (for `mise`-managed repositories, prefix commands with `mise exec --`). Focused runs via [verus.sh](../scripts/verus.sh) accelerate proof authoring and debugging; run `local_ci.py check` for governed CI receipts.
+Start in a trusted checkout and follow [Chrono Harness CI](../../../guidelines/chrono-harness-ci.md). Ensure `openchrono` and the project-provided `verus` executable are on `PATH` (for `mise`-managed repositories, prefix commands with `mise exec --`). Focused runs via `openchrono verus` accelerate proof authoring and debugging; run `openchrono check` for governed CI receipts. If `openchrono` or `verus` is unavailable or the host platform is unsupported (`linux-x86_64` and `macos-aarch64` only), stop and report the proof as unverified.
 
-Set `verify_dir` to the absolute `skills/verify` directory inside your installed OpenChrono plugin and keep the working directory at the client repository root:
+From the client repository root:
 
 ```sh
-runner="$verify_dir/scripts/verus.sh"
-sh "$runner" --list
-sh "$runner" --operation "$operation"
-sh "$runner" --all
+openchrono verus --list
+openchrono verus --operation "$operation"
+openchrono verus --all
 ```
 
-The runner inspects `.chrono-harness/projects.json` and `.chrono-harness/FILEMAP.json` without evaluating shell strings from registry data, verifies `--no-cheating` and `--no-external-by-default`, writes temporary compiler outputs into a private `TMPDIR` directory, and validates the pinned Verus version and commit SHA against `.output_contract`.
+`openchrono verus` parses `.chrono-harness/projects.json` and `.chrono-harness/FILEMAP.json` directly in Rust without evaluating shell strings, verifies `--no-cheating` and `--no-external-by-default`, writes temporary compiler outputs into a private `TMPDIR` directory, and validates the pinned Verus version and commit SHA against `.output_contract` via `verified_receipts::is_verus_run_verified`.
 
-For standalone proof experiments without a `.chrono-harness/` registry (such as [remaining.rs](../examples/verus/remaining.rs) or [reservation.rs](../examples/verus/reservation.rs)):
+For standalone proof experiments without a `.chrono-harness/` registry (such as [remaining.rs](../examples/verus/remaining.rs) or [reservation.rs](../examples/verus/reservation.rs)), set `verify_dir` to the absolute `skills/verify` directory inside your installed OpenChrono plugin:
 
 ```sh
-sh "$verify_dir/scripts/verus.sh" --source "$verify_dir/examples/verus/remaining.rs"
+openchrono verus --source "$verify_dir/examples/verus/remaining.rs"
 ```
 
 ## Read the result

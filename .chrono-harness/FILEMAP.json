@@ -224,18 +224,6 @@
       }
     },
     {
-      "path": ".chrono-harness/verification/verify_examples.sh",
-      "owner": "host",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:sample-backend-tests"
-        }
-      ]
-    },
-    {
       "path": ".chrono-harness/workflow.json",
       "owner": "host",
       "surface": "judge-policy",
@@ -290,10 +278,6 @@
       "cost": "unmeasured",
       "edges": [
         {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
           "kind": "test-execution",
           "to": "test:plugin-tests"
         }
@@ -305,10 +289,6 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
         {
           "kind": "test-execution",
           "to": "test:plugin-tests"
@@ -418,10 +398,6 @@
       "cost": "unmeasured",
       "edges": [
         {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
           "kind": "test-execution",
           "to": "test:plugin-tests"
         }
@@ -433,10 +409,6 @@
       "surface": "documentation",
       "cost": "unmeasured",
       "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
         {
           "kind": "test-execution",
           "to": "test:plugin-tests"
@@ -453,10 +425,6 @@
       "surface": "documentation",
       "cost": "unmeasured",
       "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
         {
           "kind": "test-execution",
           "to": "test:plugin-tests"
@@ -521,6 +489,34 @@
     },
     {
       "path": "crates/openchrono-tests/tests/chrono_logs.rs",
+      "owner": "openchrono-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono-tests/tests/kit_and_subcommands.rs",
+      "owner": "openchrono-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono-tests/tests/local_ci.rs",
       "owner": "openchrono-tests",
       "surface": "test",
       "cost": "unmeasured",
@@ -608,6 +604,26 @@
       ]
     },
     {
+      "path": "crates/openchrono/src/kit.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
       "path": "crates/openchrono/src/lib.rs",
       "owner": "openchrono",
       "surface": "product",
@@ -631,6 +647,22 @@
           }
         ]
       }
+    },
+    {
+      "path": "crates/openchrono/src/local_ci.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
     },
     {
       "path": "crates/openchrono/src/logs.rs",
@@ -666,6 +698,22 @@
     },
     {
       "path": "crates/openchrono/src/process_runner.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono/src/rehearse.rs",
       "owner": "openchrono",
       "surface": "product",
       "cost": "unmeasured",
@@ -872,6 +920,22 @@
       }
     },
     {
+      "path": "crates/openchrono/src/verus_cmd.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
       "path": "deny.toml",
       "owner": "host",
       "surface": "product",
@@ -894,10 +958,6 @@
       "cost": "unmeasured",
       "edges": [
         {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
           "kind": "test-execution",
           "to": "test:plugin-tests"
         }
@@ -913,10 +973,6 @@
       "surface": "documentation",
       "cost": "unmeasured",
       "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
         {
           "kind": "test-execution",
           "to": "test:plugin-tests"
@@ -934,10 +990,6 @@
       "cost": "unmeasured",
       "edges": [
         {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
           "kind": "test-execution",
           "to": "test:plugin-tests"
         }
@@ -953,10 +1005,6 @@
       "surface": "documentation",
       "cost": "unmeasured",
       "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
         {
           "kind": "test-execution",
           "to": "test:plugin-tests"
@@ -974,10 +1022,6 @@
       "cost": "unmeasured",
       "edges": [
         {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
           "kind": "test-execution",
           "to": "test:plugin-tests"
         }
@@ -989,10 +1033,6 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
         {
           "kind": "test-execution",
           "to": "test:plugin-tests"
@@ -1022,10 +1062,6 @@
       "cost": "unmeasured",
       "edges": [
         {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
           "kind": "test-execution",
           "to": "test:plugin-tests"
         }
@@ -1037,10 +1073,6 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
         {
           "kind": "test-execution",
           "to": "test:plugin-tests"
@@ -1054,26 +1086,6 @@
       "cost": "unmeasured",
       "edges": [
         {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "skills/deploy-local/scripts/rehearse.sh",
-      "owner": "plugin",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
           "kind": "test-execution",
           "to": "test:plugin-tests"
         }
@@ -1085,26 +1097,6 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "skills/implement/scripts/check.sh",
-      "owner": "plugin",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
         {
           "kind": "test-execution",
           "to": "test:plugin-tests"
@@ -1118,10 +1110,6 @@
       "cost": "unmeasured",
       "edges": [
         {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
           "kind": "test-execution",
           "to": "test:plugin-tests"
         }
@@ -1133,10 +1121,6 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
         {
           "kind": "test-execution",
           "to": "test:plugin-tests"
@@ -1150,10 +1134,6 @@
       "cost": "unmeasured",
       "edges": [
         {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
           "kind": "test-execution",
           "to": "test:plugin-tests"
         }
@@ -1166,10 +1146,6 @@
       "cost": "unmeasured",
       "edges": [
         {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
           "kind": "test-execution",
           "to": "test:plugin-tests"
         }
@@ -1181,10 +1157,6 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
         {
           "kind": "test-execution",
           "to": "test:plugin-tests"
@@ -1746,10 +1718,6 @@
       "cost": "unmeasured",
       "edges": [
         {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
           "kind": "test-execution",
           "to": "test:plugin-tests"
         }
@@ -1762,144 +1730,8 @@
       "cost": "unmeasured",
       "edges": [
         {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
           "kind": "test-execution",
           "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "skills/verify/scripts/ci_plan.py",
-      "owner": "plugin",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "skills/verify/scripts/ci_process.py",
-      "owner": "plugin",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "skills/verify/scripts/discover.py",
-      "owner": "plugin",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "skills/verify/scripts/harness.py",
-      "owner": "plugin",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "skills/verify/scripts/local_ci.py",
-      "owner": "plugin",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "skills/verify/scripts/outcomes.py",
-      "owner": "plugin",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "skills/verify/scripts/project.sh",
-      "owner": "plugin",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "skills/verify/scripts/verus.sh",
-      "owner": "plugin",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:sample-backend-tests"
         }
       ]
     },
@@ -1910,10 +1742,6 @@
       "cost": "unmeasured",
       "edges": [
         {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
           "kind": "test-execution",
           "to": "test:plugin-tests"
         }
@@ -1923,86 +1751,6 @@
       "path": "skills/whythishappened/references/online.md",
       "owner": "plugin",
       "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "tools/kit.py",
-      "owner": "plugin",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "tools/test_discover.py",
-      "owner": "plugin-tests",
-      "surface": "test",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "tools/test_harness.py",
-      "owner": "plugin-tests",
-      "surface": "test",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "tools/test_kit.py",
-      "owner": "plugin-tests",
-      "surface": "test",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "tools/test_local_ci.py",
-      "owner": "plugin-tests",
-      "surface": "test",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "tools/test_outcomes.py",
-      "owner": "plugin-tests",
-      "surface": "test",
       "cost": "unmeasured",
       "edges": [
         {

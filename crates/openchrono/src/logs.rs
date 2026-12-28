@@ -7,9 +7,14 @@
 use crate::json_strict::parse_json_strict;
 use crate::process_runner::run_bounded_process;
 use crate::verified_logs::{
-    MAX_LOG_GROUPS, admit_declared_event, admit_declared_route, is_dns_label, is_nyxid_identifier,
-    is_nyxid_profile_name, is_projected_severity, is_safe_http_method, is_safe_http_status,
-    is_valid_declared_event_list, is_valid_declared_route_list, verify_log_accounting,
+    AgentIdentityFacts, AgentIdentityVerdict, AmbientEnvFacts, AmbientEnvVerdict, AppIdentityFacts,
+    AppIdentityVerdict, ConnectionFacts, ConnectionVerdict, GrantExpiry, GrantRole,
+    MAX_DECLARED_ALLOWLIST, MAX_LOG_GROUPS, PersonGrantFacts, ViewerAccountFacts,
+    admit_declared_event, admit_declared_route, admit_person_grant, admit_viewer_account,
+    decide_agent_identity, decide_ambient_env, decide_app_identity, decide_service_connection,
+    is_dns_label, is_nyxid_identifier, is_nyxid_profile_name, is_projected_severity, is_safe_event,
+    is_safe_http_method, is_safe_http_status, is_safe_route_template, is_valid_declared_event_list,
+    is_valid_declared_route_list, verify_log_accounting,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,6 +83,7 @@ pub struct TargetRecord {
     pub jobs: Vec<String>,
     pub declared_routes: Vec<String>,
     pub declared_events: Vec<String>,
+    pub declared_entries_ignored: usize,
 }
 
 pub type SubprocessResult = Result<(i32, Vec<u8>, Vec<u8>), Stop>;
@@ -169,9 +175,12 @@ fn civil_to_epoch_seconds(
     Some(days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))
 }
 
-// verus-boundary 4b41dc0d68a23471bbe42d63908d78674904d106db588cf7a5bfb7bc92cea366 mechanical: parses `YYYY-MM-DDTHH:MM:SS[.fffffffff]Z` timestamps into UTC `(epoch_secs, nanos)`.
+// verus-boundary 0428a6f040cf205982750d8be128af9ccfe3c08b1e41882b3e2e4785e892064a mechanical: parses `YYYY-MM-DDTHH:MM:SS[.fffffffff]Z` timestamps into UTC `(epoch_secs, nanos)`, rejecting non-ASCII input before byte slicing.
 pub fn parse_utc_z(value: &str) -> Result<(i64, u32), Stop> {
     let err = || Stop("expected a UTC timestamp ending in Z".to_owned());
+    if !value.is_ascii() {
+        return Err(err());
+    }
     let Some(without_z) = value.strip_suffix('Z') else {
         return Err(err());
     };
@@ -216,8 +225,11 @@ pub fn parse_utc_z(value: &str) -> Result<(i64, u32), Stop> {
     Ok((secs, nanos))
 }
 
-// verus-boundary b6105023ba3347ec959c2d7ad0237013596afe44c88afa7dc2e66f850b50f834 mechanical: parses ISO-8601 viewer grant `expires_at` timestamps with `Z` or `[+-]HH:MM` offsets into UTC `(epoch_secs, nanos)`.
+// verus-boundary 41096aa0886a417b020f7bc0bf2065645dcda1ecc7d1442fc9f2cbe99f0be107 mechanical: parses ISO-8601 viewer grant `expires_at` timestamps with `Z` or `[+-]HH:MM` offsets into UTC `(epoch_secs, nanos)`, rejecting non-ASCII input before byte slicing.
 fn parse_grant_expiry(value: &str) -> Option<(i64, u32)> {
+    if !value.is_ascii() {
+        return None;
+    }
     let (before_tz, offset_secs) = if let Some(prefix) = value.strip_suffix('Z') {
         (prefix, 0i64)
     } else if value.len() >= 25 {
@@ -504,7 +516,7 @@ fn parse_strict_json_object(input: &str) -> Result<Map<String, Value>, Stop> {
     }
 }
 
-// verus-boundary c198ab3c4f5ee4757f858459d45c456b3d8b694f61a4b8c97dd1fbf8f0777b31 Validates the bounded stdin target record, identifiers, profile, scope bindings, scheduled job roster, and declared allowlists via verified_logs::is_dns_label, verified_logs::is_nyxid_identifier, verified_logs::is_nyxid_profile_name, verified_logs::is_valid_declared_route_list and verified_logs::is_valid_declared_event_list.
+// verus-boundary af39f7c04736aa28235d03a81a4fb854dfcee13f84448f93d1f17164590cbbac Validates the bounded stdin target record, identifiers, profile, scope bindings, scheduled job roster, and declared allowlists via verified_logs::is_dns_label, verified_logs::is_nyxid_identifier, verified_logs::is_nyxid_profile_name, verified_logs::is_safe_route_template, verified_logs::is_valid_declared_route_list, verified_logs::is_safe_event and verified_logs::is_valid_declared_event_list.
 pub fn parse_target(args: &LogsArgs, stdin_bytes: &[u8]) -> Result<TargetRecord, Stop> {
     if stdin_bytes.is_empty() || stdin_bytes.len() > MAX_STDIN_BYTES {
         return Err(Stop("supply one small target record on stdin".to_owned()));
@@ -744,6 +756,7 @@ pub fn parse_target(args: &LogsArgs, stdin_bytes: &[u8]) -> Result<TargetRecord,
         ));
     }
 
+    let mut declared_entries_ignored = 0usize;
     let mut route_set = BTreeSet::new();
     if let Some(kr) = data.get("known_routes") {
         let Some(arr) = kr.as_array() else {
@@ -761,7 +774,14 @@ pub fn parse_target(args: &LogsArgs, stdin_bytes: &[u8]) -> Result<TargetRecord,
             route_set.insert(r);
         }
     }
-    let declared_routes: Vec<String> = route_set.into_iter().collect();
+    let mut declared_routes: Vec<String> = Vec::new();
+    for r in route_set {
+        if declared_routes.len() < MAX_DECLARED_ALLOWLIST && is_safe_route_template(&r) {
+            declared_routes.push(r);
+        } else {
+            declared_entries_ignored += 1;
+        }
+    }
     let route_refs: Vec<&str> = declared_routes.iter().map(String::as_str).collect();
     if !is_valid_declared_route_list(&route_refs) {
         return Err(Stop("invalid declared route or event allowlist".to_owned()));
@@ -784,7 +804,14 @@ pub fn parse_target(args: &LogsArgs, stdin_bytes: &[u8]) -> Result<TargetRecord,
             event_set.insert(ev);
         }
     }
-    let declared_events: Vec<String> = event_set.into_iter().collect();
+    let mut declared_events: Vec<String> = Vec::new();
+    for ev in event_set {
+        if declared_events.len() < MAX_DECLARED_ALLOWLIST && is_safe_event(&ev) {
+            declared_events.push(ev);
+        } else {
+            declared_entries_ignored += 1;
+        }
+    }
     let event_refs: Vec<&str> = declared_events.iter().map(String::as_str).collect();
     if !is_valid_declared_event_list(&event_refs) {
         return Err(Stop("invalid declared route or event allowlist".to_owned()));
@@ -809,6 +836,7 @@ pub fn parse_target(args: &LogsArgs, stdin_bytes: &[u8]) -> Result<TargetRecord,
         jobs,
         declared_routes,
         declared_events,
+        declared_entries_ignored,
     })
 }
 
@@ -966,31 +994,49 @@ where
     Ok(map)
 }
 
-// verus-boundary 568cffd3488c0958ba07a8b32015b77a9deba0bc44a5b22b2655e992393e2651 mechanical: checks ambient `NYXID_*` environment variables against the selected production profile.
-fn check_ambient_env(t: &TargetRecord, env_map: &BTreeMap<String, String>) -> Result<(), Stop> {
+// verus-boundary abd4ceb5ac6d8b0e7d7cb9a526ea956652f6a0487aa6c5e4050606374eb643c9 Checks ambient `NYXID_*` environment variables against the selected production profile and delegates the admission decision to verified_logs::decide_ambient_env.
+fn check_ambient_env(
+    t: &TargetRecord,
+    env_map: &BTreeMap<String, String>,
+    any_non_utf8_nyxid_var: bool,
+) -> Result<(), Stop> {
     let url = env_map
         .get("NYXID_URL")
         .map_or(PRODUCTION, String::as_str)
         .trim_end_matches('/');
-    if url != PRODUCTION {
-        return Err(Stop("resolve the NyxID production origin first".to_owned()));
-    }
-    for key in ["NYXID_ACCESS_TOKEN", "NYXID_API_KEY"] {
-        if env_map.get(key).is_some_and(|v| !v.is_empty()) {
-            return Err(Stop(
-                "an environment credential overrides the selected profile".to_owned(),
-            ));
+    let env_profile_conflicts = env_map
+        .get("NYXID_PROFILE")
+        .filter(|v| !v.is_empty())
+        .is_some_and(|env_prof| t.profile.as_deref() != Some(env_prof.as_str()));
+
+    let facts = AmbientEnvFacts {
+        any_non_utf8_nyxid_var,
+        url_matches_production: url == PRODUCTION,
+        has_access_token_override: env_map
+            .get("NYXID_ACCESS_TOKEN")
+            .is_some_and(|v| !v.is_empty()),
+        has_api_key_override: env_map.get("NYXID_API_KEY").is_some_and(|v| !v.is_empty()),
+        env_profile_conflicts,
+    };
+
+    match decide_ambient_env(&facts) {
+        AmbientEnvVerdict::Admitted => Ok(()),
+        AmbientEnvVerdict::NonUtf8Var => Err(Stop(
+            "invalid UTF-8 in NYXID environment variable".to_owned(),
+        )),
+        AmbientEnvVerdict::OriginMismatch => {
+            Err(Stop("resolve the NyxID production origin first".to_owned()))
+        }
+        AmbientEnvVerdict::CredentialOverride => Err(Stop(
+            "an environment credential overrides the selected profile".to_owned(),
+        )),
+        AmbientEnvVerdict::ProfileConflict => {
+            Err(Stop("resolve the NyxID profile selection first".to_owned()))
         }
     }
-    if let Some(env_prof) = env_map.get("NYXID_PROFILE").filter(|v| !v.is_empty()) {
-        if t.profile.as_deref() != Some(env_prof.as_str()) {
-            return Err(Stop("resolve the NyxID profile selection first".to_owned()));
-        }
-    }
-    Ok(())
 }
 
-// verus-boundary 94a14ff1798baa0c7cf228f73d0760e9ba128c1b9516b44e9dcad39e0a6cafa5 Verifies `nyxid whoami` returns an active non-provisioning Agent Key with `proxy` scope and service IDs validated via verified_logs::is_nyxid_identifier.
+// verus-boundary cde678b5b0bee9a02dd9039ed78900a4708a737448b37d10129327e2288298b6 Extracts `nyxid whoami` fields, checks service ID formats via verified_logs::is_nyxid_identifier, and delegates Agent Key admission to verified_logs::decide_agent_identity.
 fn verify_agent_identity<F>(
     t: &TargetRecord,
     previous: Option<&Map<String, Value>>,
@@ -1000,47 +1046,57 @@ where
     F: FnMut(&[String]) -> SubprocessResult,
 {
     let user = call_nyxid(t, &["whoami"], None, invoker)?;
-    if let Some(prev) = previous {
-        if &user != prev {
-            return Err(Stop(
-                "profile changed during the read, evidence withheld".to_owned(),
-            ));
-        }
-    }
-    if user.get("id").and_then(Value::as_str) != Some(t.subject.as_str()) {
-        return Err(Stop("unexpected production NyxID subject".to_owned()));
-    }
-    if user.get("credential_type").and_then(Value::as_str) != Some("agent_key")
-        || user.get("agent_key_id").and_then(Value::as_str) != Some(t.agent_key_id.as_str())
-        || user.get("status").and_then(Value::as_str) != Some("active")
-    {
-        return Err(Stop(
-            "use an existing non-provisioning inventory".to_owned(),
-        ));
-    }
-    let scopes_ok = user
+    let matches_previous_snapshot = match previous {
+        Some(prev) => &user == prev,
+        None => true,
+    };
+    let has_proxy_scope = user
         .get("scopes")
         .and_then(Value::as_array)
         .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("proxy")));
-    let unrestricted = user.get("allow_all_services").and_then(Value::as_bool);
-    let allowed = user.get("allowed_service_ids").and_then(Value::as_array);
-    let (Some(unres), Some(allow_arr)) = (unrestricted, allowed) else {
-        return Err(Stop(
-            "Agent Key lacks an applicable proxy or service grant".to_owned(),
-        ));
+    let unrestricted_opt = user.get("allow_all_services").and_then(Value::as_bool);
+    let allowed_opt = user.get("allowed_service_ids").and_then(Value::as_array);
+    let has_grant_fields = unrestricted_opt.is_some() && allowed_opt.is_some();
+    let allow_all_services = unrestricted_opt.unwrap_or(false);
+    let allowed_service_count = allowed_opt.map_or(0, Vec::len);
+    let all_service_ids_valid = allowed_opt.is_some_and(|arr| {
+        arr.iter()
+            .all(|v| v.as_str().is_some_and(is_nyxid_identifier))
+    });
+
+    let facts = AgentIdentityFacts {
+        matches_previous_snapshot,
+        subject_matches: user.get("id").and_then(Value::as_str) == Some(t.subject.as_str()),
+        is_agent_key_credential: user.get("credential_type").and_then(Value::as_str)
+            == Some("agent_key"),
+        agent_key_id_matches: user.get("agent_key_id").and_then(Value::as_str)
+            == Some(t.agent_key_id.as_str()),
+        status_is_active: user.get("status").and_then(Value::as_str) == Some("active"),
+        has_grant_fields,
+        has_proxy_scope,
+        allow_all_services,
+        allowed_service_count,
+        all_service_ids_valid,
     };
-    let all_valid_ids = allow_arr
-        .iter()
-        .all(|v| v.as_str().is_some_and(is_nyxid_identifier));
-    if !scopes_ok || !all_valid_ids || unres == (!allow_arr.is_empty()) {
-        return Err(Stop(
+
+    match decide_agent_identity(&facts) {
+        AgentIdentityVerdict::Admitted => Ok(user),
+        AgentIdentityVerdict::ProfileChanged => Err(Stop(
+            "profile changed during the read, evidence withheld".to_owned(),
+        )),
+        AgentIdentityVerdict::SubjectMismatch => {
+            Err(Stop("unexpected production NyxID subject".to_owned()))
+        }
+        AgentIdentityVerdict::InvalidInventory => Err(Stop(
+            "use an existing non-provisioning inventory".to_owned(),
+        )),
+        AgentIdentityVerdict::MissingProxyOrServiceGrant => Err(Stop(
             "Agent Key lacks an applicable proxy or service grant".to_owned(),
-        ));
+        )),
     }
-    Ok(user)
 }
 
-// verus-boundary 068b48039f46bab2c6c61f1a18340a21fee6e72e457da5a1882b4e00c4ca8959 Verifies `nyxid service list` exposes one ready `chrono-cd` HTTP connection with an ID validated via verified_logs::is_nyxid_identifier.
+// verus-boundary 7d63c3d29d81fa5ef66a28b98356eb4901b8d03618fdd7ccbcb01f7558d904a2 Extracts `nyxid service list` connection fields, checks ID format via verified_logs::is_nyxid_identifier, and delegates connection readiness/grant admission to verified_logs::decide_service_connection.
 fn verify_connection<F>(
     t: &TargetRecord,
     user: &Map<String, Value>,
@@ -1075,182 +1131,231 @@ where
     if let Some(conn_id) = &t.connection {
         matched.retain(|r| r.get("id").and_then(Value::as_str) == Some(conn_id.as_str()));
     }
-    if matched.is_empty() {
-        return Err(Stop(
+
+    let mut key_out = String::new();
+    let facts = if matched.len() == 1 {
+        let row = matched[0];
+        let key = row.get("id").and_then(Value::as_str).unwrap_or("");
+        key_out = key.to_owned();
+        let connection_status_ok = match row.get("connection_status") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(s)) => s == "active" || s == "connected",
+            Some(_) => false,
+        };
+        let execution_reason_empty = match row.get("execution_unavailable_reason") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(s)) => s.is_empty(),
+            Some(_) => false,
+        };
+        let source_opt = row.get("credential_source").and_then(Value::as_object);
+        let source_allowed_default_true = match source_opt.and_then(|s| s.get("allowed")) {
+            None => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => false,
+        };
+        let source_type = source_opt
+            .and_then(|s| s.get("type"))
+            .and_then(Value::as_str);
+        let source_is_explicitly_allowed_org = source_type == Some("org")
+            && source_opt.and_then(|s| s.get("allowed")) == Some(&Value::Bool(true));
+
+        let is_truthy = |v: Option<&Value>| match v {
+            None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+            Some(Value::String(s)) => !s.is_empty(),
+            Some(Value::Number(n)) => n.as_i64() != Some(0) && n.as_f64() != Some(0.0),
+            Some(Value::Array(a)) => !a.is_empty(),
+            Some(Value::Object(o)) => !o.is_empty(),
+            Some(Value::Bool(true)) => true,
+        };
+
+        ConnectionFacts {
+            matched_count: 1,
+            id_valid: is_nyxid_identifier(key),
+            key_authorized_for_agent: unrestricted || allowed_ids.contains(key),
+            is_http_service: row.get("service_type").and_then(Value::as_str) == Some("http"),
+            is_active_flag: row.get("is_active") == Some(&Value::Bool(true)),
+            status_active: row.get("status").and_then(Value::as_str) == Some("active"),
+            credential_not_missing: row.get("credential_missing") == Some(&Value::Bool(false)),
+            is_connected: row.get("connected") == Some(&Value::Bool(true)),
+            connection_status_ok,
+            execution_reason_empty,
+            has_credential_source: source_opt.is_some(),
+            source_allowed_default_true,
+            source_is_personal: source_type == Some("personal"),
+            source_is_explicitly_allowed_org,
+            has_node_binding: is_truthy(row.get("node_id"))
+                || is_truthy(row.get("has_node_binding")),
+            node_is_online: row.get("node_status").and_then(Value::as_str) == Some("online"),
+        }
+    } else {
+        ConnectionFacts {
+            matched_count: matched.len(),
+            id_valid: false,
+            key_authorized_for_agent: false,
+            is_http_service: false,
+            is_active_flag: false,
+            status_active: false,
+            credential_not_missing: false,
+            is_connected: false,
+            connection_status_ok: false,
+            execution_reason_empty: false,
+            has_credential_source: false,
+            source_allowed_default_true: false,
+            source_is_personal: false,
+            source_is_explicitly_allowed_org: false,
+            has_node_binding: false,
+            node_is_online: false,
+        }
+    };
+
+    match decide_service_connection(&facts) {
+        ConnectionVerdict::Admitted => Ok(key_out),
+        ConnectionVerdict::NoneVisible => Err(Stop(
             "no matching chrono-cd connection visible in production NyxID".to_owned(),
-        ));
-    }
-    if matched.len() > 1 {
-        return Err(Stop(
+        )),
+        ConnectionVerdict::MultipleVisible => Err(Stop(
             "multiple chrono-cd connections, ask which one to use".to_owned(),
-        ));
-    }
-
-    let row = matched[0];
-    let key = row.get("id").and_then(Value::as_str).unwrap_or("");
-    if !is_nyxid_identifier(key)
-        || !(unrestricted || allowed_ids.contains(key))
-        || row.get("service_type").and_then(Value::as_str) != Some("http")
-    {
-        return Err(Stop(
+        )),
+        ConnectionVerdict::UnverifiedGrantOrType => Err(Stop(
             "cannot verify the selected chrono-cd connection or grant".to_owned(),
-        ));
-    }
-
-    let conn_status_ok = match row.get("connection_status") {
-        None | Some(Value::Null) => true,
-        Some(Value::String(s)) => s == "active" || s == "connected",
-        Some(_) => false,
-    };
-    let exec_reason_ok = match row.get("execution_unavailable_reason") {
-        None | Some(Value::Null) => true,
-        Some(Value::String(s)) => s.is_empty(),
-        Some(_) => false,
-    };
-    if row.get("is_active") != Some(&Value::Bool(true))
-        || row.get("status").and_then(Value::as_str) != Some("active")
-        || row.get("credential_missing") != Some(&Value::Bool(false))
-        || row.get("connected") != Some(&Value::Bool(true))
-        || !conn_status_ok
-        || !exec_reason_ok
-    {
-        return Err(Stop("chrono-cd connection is not ready".to_owned()));
-    }
-
-    let Some(source) = row.get("credential_source").and_then(Value::as_object) else {
-        return Err(Stop("connection access is unavailable".to_owned()));
-    };
-    let source_allowed_default_true = match source.get("allowed") {
-        None => true,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => false,
-    };
-    let source_type = source.get("type").and_then(Value::as_str);
-    let source_ok = source_allowed_default_true
-        && (source_type == Some("personal")
-            || (source_type == Some("org") && source.get("allowed") == Some(&Value::Bool(true))));
-    if !source_ok {
-        return Err(Stop("connection access is unavailable".to_owned()));
-    }
-
-    let is_truthy = |v: Option<&Value>| match v {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Number(n)) => n.as_i64() != Some(0) && n.as_f64() != Some(0.0),
-        Some(Value::Array(a)) => !a.is_empty(),
-        Some(Value::Object(o)) => !o.is_empty(),
-        Some(Value::Bool(true)) => true,
-    };
-    if is_truthy(row.get("node_id")) || is_truthy(row.get("has_node_binding")) {
-        if row.get("node_status").and_then(Value::as_str) != Some("online") {
-            return Err(Stop("connection node is unavailable".to_owned()));
+        )),
+        ConnectionVerdict::NotReady => Err(Stop("chrono-cd connection is not ready".to_owned())),
+        ConnectionVerdict::AccessUnavailable => {
+            Err(Stop("connection access is unavailable".to_owned()))
+        }
+        ConnectionVerdict::NodeUnavailable => {
+            Err(Stop("connection node is unavailable".to_owned()))
         }
     }
-
-    Ok(key.to_owned())
 }
 
-// verus-boundary c46640e234de447570d8ccb4a790a7cea2b52cb04acfbedbbd6139e635b511fb Checks one active v2 person grant record, grant ID via verified_logs::is_nyxid_identifier, and optional ISO-8601 expiry.
+// verus-boundary 0ca366188c562e3fee6bbf7a7b4eb077bf84dc2c44a5b8ab8bd803b88bc97b8e Extracts one v2 person grant record, checks ID format via verified_logs::is_nyxid_identifier, and delegates grant validity and expiry comparison to verified_logs::admit_person_grant.
 fn is_current_person_grant(grant_val: &Value, t: &TargetRecord, now: (i64, u32)) -> bool {
-    let Some(grant) = grant_val.as_object() else {
-        return false;
+    let (Some(grant), Some(app_id)) = (grant_val.as_object(), t.app_id.as_deref()) else {
+        return admit_person_grant(
+            &PersonGrantFacts {
+                is_object_with_target_app: false,
+                app_id_matches: false,
+                is_person_principal: false,
+                principal_matches_subject: false,
+                grant_id_valid: false,
+                version_positive: false,
+                schema_is_v2: false,
+                role: GrantRole::Other,
+                expired_flag_false: false,
+                expiry: GrantExpiry::Malformed,
+            },
+            now.0,
+            now.1,
+        );
     };
-    let Some(app_id) = t.app_id.as_deref() else {
-        return false;
+
+    let role = match grant.get("role").and_then(Value::as_str).unwrap_or("") {
+        "viewer" => GrantRole::Viewer,
+        "operator" => GrantRole::Operator,
+        "uploader" => GrantRole::Uploader,
+        "editor" => GrantRole::Editor,
+        "deployer" => GrantRole::Deployer,
+        _ => GrantRole::Other,
     };
-    let valid_version = grant
-        .get("version")
-        .and_then(Value::as_i64)
-        .is_some_and(|v| v > 0);
-    let valid_schema = grant.get("schema_version").and_then(Value::as_i64) == Some(2);
-    let role = grant.get("role").and_then(Value::as_str).unwrap_or("");
-    let role_ok = matches!(
-        role,
-        "viewer" | "operator" | "uploader" | "editor" | "deployer"
-    );
-    if grant.get("app_id").and_then(Value::as_str) != Some(app_id)
-        || grant.get("principal_type").and_then(Value::as_str) != Some("person")
-        || grant.get("principal_id").and_then(Value::as_str) != Some(t.subject.as_str())
-        || !grant
+    let expiry = match grant.get("expires_at") {
+        None => GrantExpiry::Absent,
+        Some(Value::String(exp_str)) => match parse_grant_expiry(exp_str) {
+            Some((sec, nanos)) => GrantExpiry::Timestamp { sec, nanos },
+            None => GrantExpiry::Malformed,
+        },
+        Some(_) => GrantExpiry::Malformed,
+    };
+
+    let facts = PersonGrantFacts {
+        is_object_with_target_app: true,
+        app_id_matches: grant.get("app_id").and_then(Value::as_str) == Some(app_id),
+        is_person_principal: grant.get("principal_type").and_then(Value::as_str) == Some("person"),
+        principal_matches_subject: grant.get("principal_id").and_then(Value::as_str)
+            == Some(t.subject.as_str()),
+        grant_id_valid: grant
             .get("id")
             .and_then(Value::as_str)
-            .is_some_and(is_nyxid_identifier)
-        || !valid_version
-        || !valid_schema
-        || !role_ok
-        || grant.get("expired") != Some(&Value::Bool(false))
-    {
-        return false;
-    }
-    match grant.get("expires_at") {
-        None => true,
-        Some(Value::String(exp_str)) => {
-            let Some(exp) = parse_grant_expiry(exp_str) else {
-                return false;
-            };
-            exp > now
-        }
-        Some(_) => false,
-    }
+            .is_some_and(is_nyxid_identifier),
+        version_positive: grant
+            .get("version")
+            .and_then(Value::as_i64)
+            .is_some_and(|v| v > 0),
+        schema_is_v2: grant.get("schema_version").and_then(Value::as_i64) == Some(2),
+        role,
+        expired_flag_false: grant.get("expired") == Some(&Value::Bool(false)),
+        expiry,
+    };
+    admit_person_grant(&facts, now.0, now.1)
 }
 
-// verus-boundary ec2ec4de207bf6a739dc1b4b9a49b852d9910adab5cbaf32d6af51c5c6e59398 mechanical: validates restricted viewer `/account` permissions and active v2 person grants.
+// verus-boundary bae017a0c4b43471be68c3da18c8bd678eca3959b6c7428659dd01a51019ae59 Extracts restricted viewer `/account` permissions and grant summaries and delegates viewer authorization to verified_logs::admit_viewer_account.
 fn verify_viewer_account(
     access: &Map<String, Value>,
     t: &TargetRecord,
     now: (i64, u32),
 ) -> Result<(), Stop> {
-    let err = || Stop("no matching app viewer grant for logs".to_owned());
     let expected_keys = ["org_id", "app_id", "permissions", "grants"];
-    if access.len() != 4 || !expected_keys.iter().all(|k| access.contains_key(*k)) {
-        return Err(err());
-    }
-    if access.get("org_id").and_then(Value::as_str) != Some(t.owner.as_str())
-        || access.get("app_id").and_then(Value::as_str) != t.app_id.as_deref()
-    {
-        return Err(err());
-    }
-    let Some(perms_arr) = access.get("permissions").and_then(Value::as_array) else {
-        return Err(err());
-    };
+    let exact_four_keys =
+        access.len() == 4 && expected_keys.iter().all(|k| access.contains_key(*k));
+
+    let mut permissions_are_strings = false;
     let mut perm_set = BTreeSet::new();
-    for p in perms_arr {
-        let Some(ps) = p.as_str() else {
-            return Err(err());
-        };
-        perm_set.insert(ps);
+    if let Some(perms_arr) = access.get("permissions").and_then(Value::as_array) {
+        permissions_are_strings = true;
+        for p in perms_arr {
+            if let Some(ps) = p.as_str() {
+                perm_set.insert(ps);
+            } else {
+                permissions_are_strings = false;
+            }
+        }
     }
-    if !["account.self", "app.view", "logs.read"]
-        .iter()
-        .all(|req| perm_set.contains(req))
-    {
-        return Err(err());
+
+    let mut grants_is_array = false;
+    let mut all_grants_current_and_unique = true;
+    let mut has_viewer_or_operator_role = false;
+    if let Some(grants_arr) = access.get("grants").and_then(Value::as_array) {
+        grants_is_array = true;
+        let mut grant_ids = BTreeSet::new();
+        for g in grants_arr {
+            if !is_current_person_grant(g, t, now) {
+                all_grants_current_and_unique = false;
+                break;
+            }
+            let gid = g["id"].as_str().unwrap_or("");
+            if !grant_ids.insert(gid.to_owned()) {
+                all_grants_current_and_unique = false;
+                break;
+            }
+            let role = g["role"].as_str().unwrap_or("");
+            if role == "viewer" || role == "operator" {
+                has_viewer_or_operator_role = true;
+            }
+        }
     }
-    let Some(grants_arr) = access.get("grants").and_then(Value::as_array) else {
-        return Err(err());
+
+    let facts = ViewerAccountFacts {
+        exact_four_keys,
+        org_id_matches: access.get("org_id").and_then(Value::as_str) == Some(t.owner.as_str()),
+        app_id_matches: access.get("app_id").and_then(Value::as_str) == t.app_id.as_deref(),
+        permissions_are_strings,
+        has_account_self_perm: perm_set.contains("account.self"),
+        has_app_view_perm: perm_set.contains("app.view"),
+        has_logs_read_perm: perm_set.contains("logs.read"),
+        grants_is_array,
+        all_grants_current_and_unique,
+        has_viewer_or_operator_role,
     };
-    let mut grant_ids = BTreeSet::new();
-    let mut has_log_role = false;
-    for g in grants_arr {
-        if !is_current_person_grant(g, t, now) {
-            return Err(err());
-        }
-        let gid = g["id"].as_str().unwrap_or("");
-        if !grant_ids.insert(gid.to_owned()) {
-            return Err(err());
-        }
-        let role = g["role"].as_str().unwrap_or("");
-        if role == "viewer" || role == "operator" {
-            has_log_role = true;
-        }
+
+    if admit_viewer_account(&facts) {
+        Ok(())
+    } else {
+        Err(Stop("no matching app viewer grant for logs".to_owned()))
     }
-    if !has_log_role {
-        return Err(err());
-    }
-    Ok(())
 }
 
-// verus-boundary 9436caa7dba7fc3eb267317dbbdd37bc88452a97c3b7f61cbf84be608edf1454 Executes a pinned read-only `GET` validated via verified_logs::is_safe_http_method through `nyxid proxy request chrono-cd` without exposing HTTP status codes or raw bodies.
+// verus-boundary d124b0a9c1feed9bca28079f9b8dd55f073a9cc02f3775ae51a5b106c4e3a579 mechanical: invokes `nyxid proxy request chrono-cd` with fixed read-only GET arguments, parses the JSON envelope, and maps non-200 or error payloads to redacted stage diagnostics.
 fn proxy_get<F>(
     t: &TargetRecord,
     connection_key: &str,
@@ -1261,9 +1366,6 @@ fn proxy_get<F>(
 where
     F: FnMut(&[String]) -> SubprocessResult,
 {
-    if !is_safe_http_method("GET") {
-        return Err(Stop("unexpected HTTP method".to_owned()));
-    }
     let res = call_nyxid(
         t,
         &[
@@ -1294,7 +1396,7 @@ where
     Ok(body.clone())
 }
 
-// verus-boundary d3383dbf7debfc2940752953e85c4f84198b382585f6b4a9cfd93aa6002b58ea Fetches and validates app identity, cluster IDs via verified_logs::is_nyxid_identifier, and service/namespace labels via verified_logs::is_dns_label.
+// verus-boundary 75aa27063da3091d9df1e216e84bd209d7fa05375870f897b5c7555822039024 Fetches app identity, checks IDs via verified_logs::is_nyxid_identifier and labels via verified_logs::is_dns_label, and delegates app/owner/namespace admission to verified_logs::decide_app_identity.
 fn verify_app_identity<F>(
     t: &TargetRecord,
     connection_key: &str,
@@ -1320,75 +1422,83 @@ where
     let app = proxy_get(t, connection_key, &url, stage, invoker)?;
     let app_id = app.get("app_id").and_then(Value::as_str).unwrap_or("");
     let expected_app_id = t.app_id.as_deref().unwrap_or(app_id);
-    if !is_nyxid_identifier(app_id)
-        || app_id != expected_app_id
-        || app.get("project").and_then(Value::as_str) != Some(t.project.as_str())
-        || app.get("name").and_then(Value::as_str) != Some(t.app.as_str())
-    {
-        return Err(Stop("app identity mismatch".to_owned()));
-    }
 
-    if t.viewer {
-        let req_keys = [
-            "app_id",
-            "name",
-            "project",
-            "generation",
-            "revision",
-            "services",
-        ];
-        if app.len() != 6 || !req_keys.iter().all(|k| app.contains_key(*k)) {
-            return Err(Stop("expected a restricted app view".to_owned()));
-        }
-        let gen_ok = app
-            .get("generation")
-            .and_then(Value::as_i64)
-            .is_some_and(|v| v > 0);
-        let rev_ok = app
-            .get("revision")
-            .and_then(Value::as_i64)
-            .is_some_and(|v| v > 0);
-        let Some(services_arr) = app.get("services").and_then(Value::as_array) else {
-            return Err(Stop("expected a restricted app view".to_owned()));
-        };
+    let req_viewer_keys = [
+        "app_id",
+        "name",
+        "project",
+        "generation",
+        "revision",
+        "services",
+    ];
+    let viewer_exact_six_keys =
+        app.len() == 6 && req_viewer_keys.iter().all(|k| app.contains_key(*k));
+    let mut viewer_services_ok = false;
+    if let Some(services_arr) = app.get("services").and_then(Value::as_array) {
         let mut seen_svc = BTreeSet::new();
         let mut has_target_svc = false;
+        let mut all_valid = true;
         for s in services_arr {
-            let Some(name) = s.as_str() else {
-                return Err(Stop("expected a restricted app view".to_owned()));
-            };
-            if !is_dns_label(name) || !seen_svc.insert(name.to_owned()) {
-                return Err(Stop("expected a restricted app view".to_owned()));
-            }
-            if name == t.service {
-                has_target_svc = true;
-            }
-        }
-        if !gen_ok || !rev_ok || !has_target_svc {
-            return Err(Stop("expected a restricted app view".to_owned()));
-        }
-    } else {
-        let allowed_keys = ["app_id", "owner", "namespace", "project", "name", "cluster"];
-        if app.keys().any(|k| !allowed_keys.contains(&k.as_str())) {
-            return Err(Stop("app owner or namespace mismatch".to_owned()));
-        }
-        if let Some(cluster_val) = app.get("cluster") {
-            if !cluster_val.as_str().is_some_and(is_nyxid_identifier) {
-                return Err(Stop("app owner or namespace mismatch".to_owned()));
+            if let Some(name) = s.as_str() {
+                if !is_dns_label(name) || !seen_svc.insert(name.to_owned()) {
+                    all_valid = false;
+                    break;
+                }
+                if name == t.service {
+                    has_target_svc = true;
+                }
+            } else {
+                all_valid = false;
+                break;
             }
         }
-        let ns = app.get("namespace").and_then(Value::as_str).unwrap_or("");
-        let access_ns = access.get("namespace").and_then(Value::as_str);
-        if app.get("owner").and_then(Value::as_str) != Some(t.owner.as_str())
-            || !is_dns_label(ns)
-            || Some(ns) != access_ns
-            || (t.kind == "internal" && t.bound_namespace.as_deref() != Some(ns))
-        {
-            return Err(Stop("app owner or namespace mismatch".to_owned()));
-        }
+        viewer_services_ok = all_valid && has_target_svc;
     }
 
-    Ok(app)
+    let allowed_full_keys = ["app_id", "owner", "namespace", "project", "name", "cluster"];
+    let full_only_allowed_keys = app.keys().all(|k| allowed_full_keys.contains(&k.as_str()));
+    let full_cluster_valid_or_absent = match app.get("cluster") {
+        None => true,
+        Some(v) => v.as_str().is_some_and(is_nyxid_identifier),
+    };
+    let ns = app.get("namespace").and_then(Value::as_str).unwrap_or("");
+    let access_ns = access.get("namespace").and_then(Value::as_str);
+
+    let facts = AppIdentityFacts {
+        is_viewer: t.viewer,
+        app_id_valid: is_nyxid_identifier(app_id),
+        app_id_matches_expected: app_id == expected_app_id,
+        project_matches: app.get("project").and_then(Value::as_str) == Some(t.project.as_str()),
+        app_name_matches: app.get("name").and_then(Value::as_str) == Some(t.app.as_str()),
+        viewer_exact_six_keys,
+        viewer_generation_positive: app
+            .get("generation")
+            .and_then(Value::as_i64)
+            .is_some_and(|v| v > 0),
+        viewer_revision_positive: app
+            .get("revision")
+            .and_then(Value::as_i64)
+            .is_some_and(|v| v > 0),
+        viewer_services_valid_unique_with_target: viewer_services_ok,
+        full_only_allowed_keys,
+        full_cluster_valid_or_absent,
+        full_owner_matches: app.get("owner").and_then(Value::as_str) == Some(t.owner.as_str()),
+        full_namespace_valid: is_dns_label(ns),
+        full_namespace_matches_access: Some(ns) == access_ns,
+        is_internal_scope: t.kind == "internal",
+        internal_bound_namespace_matches: t.bound_namespace.as_deref() == Some(ns),
+    };
+
+    match decide_app_identity(&facts) {
+        AppIdentityVerdict::Admitted => Ok(app),
+        AppIdentityVerdict::IdentityMismatch => Err(Stop("app identity mismatch".to_owned())),
+        AppIdentityVerdict::InvalidViewerProjection => {
+            Err(Stop("expected a restricted app view".to_owned()))
+        }
+        AppIdentityVerdict::OwnerOrNamespaceMismatch => {
+            Err(Stop("app owner or namespace mismatch".to_owned()))
+        }
+    }
 }
 
 // verus-boundary 2e4efd90b5e7d983b891050f10da2c7e88b453cff0a31448c3445f9a03a8e252 mechanical: normalizes string or numeric log severity values into the fixed 7-level taxonomy.
@@ -1802,7 +1912,7 @@ fn extract_record_utc_timestamp(
     None
 }
 
-// verus-boundary 7dbe5bc4069a59c0de4c9fa595bcaec5d5dd7e925d1d5fe85ae21bc252bd87a4 Summarizes log rows into fixed counters, metric ranges, gaps, and (for non-viewer reads) allowlisted `(event, method, route, status)` groups admitted solely by verified_logs::admit_declared_event, verified_logs::is_safe_http_method, verified_logs::admit_declared_route, verified_logs::is_safe_http_status and verified_logs::verify_log_accounting.
+// verus-boundary 43be8cb27dc3cd7b255f4673a6310b5e387072e8ff13e529dbdae8456ee36351 Summarizes log rows into fixed counters, metric ranges, gaps, and (for non-viewer reads) allowlisted `(event, method, route, status)` groups admitted solely by verified_logs::admit_declared_event, verified_logs::is_safe_http_method, verified_logs::admit_declared_route, verified_logs::is_safe_http_status and verified_logs::verify_log_accounting.
 fn summarize(
     body: &Map<String, Value>,
     args: &LogsArgs,
@@ -2113,6 +2223,10 @@ fn summarize(
         for (fk, fv) in withheld_fields {
             wf_json.insert(fk.to_owned(), json!(fv));
         }
+        out.insert(
+            "declared_entries_ignored".to_owned(),
+            json!(t.declared_entries_ignored),
+        );
         out.insert("groups".to_owned(), Value::Array(groups_json));
         out.insert("withheld_fields".to_owned(), Value::Object(wf_json));
         out.insert("withheld_records".to_owned(), json!(withheld_records));
@@ -2129,7 +2243,7 @@ fn summarize(
     Ok(Value::Object(out))
 }
 
-// verus-boundary b7dc88645374b8287e2575476514959f5b9e994020488e99237b183ed6caffc7 mechanical: runs the complete preflight, account/app checks, optional log GET, identity rechecks and summary pipeline.
+// verus-boundary d431b49c5875f7caf1beedce062ce3a7f8f42435c1e063f3a1b2029532113dd9 mechanical: delegates `execute_with_io` to `execute_with_checked_env` when ambient environment strings are already validated UTF-8.
 pub fn execute_with_io<F>(
     args: &LogsArgs,
     stdin_bytes: &[u8],
@@ -2140,9 +2254,24 @@ pub fn execute_with_io<F>(
 where
     F: FnMut(&[String]) -> SubprocessResult,
 {
+    execute_with_checked_env(args, stdin_bytes, env_map, false, now_utc, invoker)
+}
+
+// verus-boundary 62f9e451ee32ef71eda74bae275b70e6b8034a8d2ffc27f7a0e4b0ac2c1ea097 mechanical: runs the complete preflight, account/app checks, optional log GET, identity rechecks and summary pipeline.
+pub fn execute_with_checked_env<F>(
+    args: &LogsArgs,
+    stdin_bytes: &[u8],
+    env_map: &BTreeMap<String, String>,
+    any_non_utf8_nyxid_var: bool,
+    now_utc: (i64, u32),
+    invoker: &mut F,
+) -> Result<Value, Stop>
+where
+    F: FnMut(&[String]) -> SubprocessResult,
+{
     let t = parse_target(args, stdin_bytes)?;
     let (scope, root, path) = plan_read(args, &t)?;
-    check_ambient_env(&t, env_map)?;
+    check_ambient_env(&t, env_map, any_non_utf8_nyxid_var)?;
     let user = verify_agent_identity(&t, None, invoker)?;
     let key = verify_connection(&t, &user, invoker)?;
 
@@ -2186,13 +2315,22 @@ where
     verify_agent_identity(&t, Some(&user), invoker)?;
 
     if args.action == "check" {
-        return Ok(json!({
+        let mut chk = json!({
             "account": "matched",
             "app": "matched",
             "connection": "present",
             "logs": "not read",
             "service": if t.viewer { "listed" } else { "checked on log read" },
-        }));
+        });
+        if !t.viewer && t.declared_entries_ignored > 0 {
+            if let Some(obj) = chk.as_object_mut() {
+                obj.insert(
+                    "declared_entries_ignored".to_owned(),
+                    json!(t.declared_entries_ignored),
+                );
+            }
+        }
+        return Ok(chk);
     }
 
     summarize(
@@ -2203,7 +2341,31 @@ where
     )
 }
 
-// verus-boundary 7bd7d721741c162c9d51bb5b150ab83617a540ad49f041fdfa520fab671d9d47 mechanical: reads bounded stdin, collects ambient environment and wall clock, and dispatches `openchrono logs`.
+// verus-boundary 71c3f309fa71db0c7cdae350649b9e6b812a3b888e3a0b503cd0e831beedf630 mechanical: reads only the four `NYXID_*` environment variables via `var_os` without touching or printing unrelated variables.
+pub fn collect_nyxid_env_os() -> (BTreeMap<String, String>, bool) {
+    let mut env_map = BTreeMap::new();
+    let mut any_non_utf8 = false;
+    for key in [
+        "NYXID_URL",
+        "NYXID_ACCESS_TOKEN",
+        "NYXID_API_KEY",
+        "NYXID_PROFILE",
+    ] {
+        if let Some(os_val) = std::env::var_os(key) {
+            match os_val.into_string() {
+                Ok(s) => {
+                    env_map.insert(key.to_owned(), s);
+                }
+                Err(_) => {
+                    any_non_utf8 = true;
+                }
+            }
+        }
+    }
+    (env_map, any_non_utf8)
+}
+
+// verus-boundary c284eec238e544f4c9f5a0a66dedb06ece8908e5212aefdd3ac51ee0d3bae346 mechanical: reads bounded stdin, collects the four `NYXID_*` variables via `var_os` and wall clock, and dispatches `openchrono logs`.
 pub fn cli_main(args: &[String]) -> ExitCode {
     let parsed = match parse_cli_args(args) {
         CliOutcome::Help(text) => {
@@ -2226,14 +2388,21 @@ pub fn cli_main(args: &[String]) -> ExitCode {
         eprintln!("Stopped: unrecognized input or response shape");
         return ExitCode::from(1);
     }
-    let env_map: BTreeMap<String, String> = std::env::vars().collect();
+    let (env_map, any_non_utf8) = collect_nyxid_env_os();
     let now_utc = match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),
         Err(_) => (0, 0),
     };
 
     let mut real_invoker = |cmd: &[String]| invoke_subprocess(cmd);
-    match execute_with_io(&parsed, &stdin_buf, &env_map, now_utc, &mut real_invoker) {
+    match execute_with_checked_env(
+        &parsed,
+        &stdin_buf,
+        &env_map,
+        any_non_utf8,
+        now_utc,
+        &mut real_invoker,
+    ) {
         Ok(val) => {
             println!(
                 "{}",

@@ -15,7 +15,8 @@ use openchrono::verified_mutants::{
 use openchrono::verified_paths::{is_valid_relative_path, is_valid_safe_id};
 use openchrono::verified_platform::{CommandRoute, classify_top_command, is_supported_platform};
 use openchrono::verified_receipts::{
-    LocalCheckVerdict, adjudicate_local_check, is_process_receipt_passing,
+    LocalCheckVerdict, adjudicate_local_check, is_git_commit_oid, is_process_receipt_passing,
+    is_untracked_artifact_allowed, is_valid_ghcr_digest_image, is_verus_run_verified,
 };
 use openchrono::verified_selection::{decide_boundary_function, decide_gate_coverage};
 use std::process::Command;
@@ -144,15 +145,31 @@ fn selection_and_boundary_decisions_reject_empty_checks_unlisted_files_and_unexp
     assert!(!decide_gate_coverage(3, 1, 0));
     assert!(!decide_gate_coverage(3, 0, 1));
 
-    assert!(decide_boundary_function(0, false, false, false, false));
+    assert!(decide_boundary_function(
+        0, false, false, false, false, false
+    ));
+    // Returning `bool` makes a decision even with zero control-flow tokens (#3)
+    assert!(!decide_boundary_function(
+        0, true, false, false, false, false
+    ));
+    assert!(decide_boundary_function(0, true, true, true, false, false));
+    assert!(decide_boundary_function(0, true, true, false, false, true));
     // Naming an uncalled proven function fails even when control_flow_count == 0
-    assert!(!decide_boundary_function(0, false, false, true, false));
-    assert!(!decide_boundary_function(1, false, false, false, false));
-    assert!(!decide_boundary_function(1, true, false, false, false));
-    assert!(!decide_boundary_function(1, false, true, false, false));
-    assert!(decide_boundary_function(2, true, true, false, false));
-    assert!(decide_boundary_function(2, true, false, false, true));
-    assert!(!decide_boundary_function(2, true, false, true, true));
+    assert!(!decide_boundary_function(
+        0, false, false, false, true, false
+    ));
+    assert!(!decide_boundary_function(
+        1, false, false, false, false, false
+    ));
+    assert!(!decide_boundary_function(
+        1, false, true, false, false, false
+    ));
+    assert!(!decide_boundary_function(
+        1, false, false, true, false, false
+    ));
+    assert!(decide_boundary_function(2, false, true, true, false, false));
+    assert!(decide_boundary_function(2, false, true, false, false, true));
+    assert!(!decide_boundary_function(2, false, true, false, true, true));
 }
 
 #[test]
@@ -228,6 +245,38 @@ fn local_check_receipt_adjudication_distinguishes_passed_unverified_and_failed()
     assert!(!is_process_receipt_passing(
         true, true, true, true, true, true, false
     ));
+
+    assert!(is_git_commit_oid(&"a".repeat(40)));
+    assert!(is_git_commit_oid(&"f".repeat(64)));
+    assert!(!is_git_commit_oid(&"A".repeat(40)));
+    assert!(!is_git_commit_oid(&"a".repeat(41)));
+
+    assert!(is_untracked_artifact_allowed(
+        "?? .chrono-harness/pr.json",
+        &[".chrono-harness/pr.json"],
+        &[".chrono-harness/state/"]
+    ));
+    assert!(is_untracked_artifact_allowed(
+        "?? .chrono-harness/state/check.json",
+        &[".chrono-harness/pr.json"],
+        &[".chrono-harness/state/"]
+    ));
+    assert!(!is_untracked_artifact_allowed(
+        " M .chrono-harness/pr.json",
+        &[".chrono-harness/pr.json"],
+        &[".chrono-harness/state/"]
+    ));
+
+    assert!(is_verus_run_verified(
+        true, true, true, true, true, true, true, true, true, 1
+    ));
+    assert!(!is_verus_run_verified(
+        true, true, true, true, true, true, true, true, true, 0
+    ));
+
+    let good_ghcr = format!("ghcr.io/chronoai/app@sha256:{}", "0".repeat(64));
+    assert!(is_valid_ghcr_digest_image(&good_ghcr));
+    assert!(!is_valid_ghcr_digest_image("ghcr.io/chronoai/app:v1"));
 }
 
 #[test]
@@ -270,6 +319,8 @@ fn log_allowlist_and_accounting_block_urls_tokens_pii_and_preserve_totals() {
         "/api/v1/projects/{project}/apps/{app}"
     ));
     assert!(is_safe_route_template("/api/v1/items/:item_id/status"));
+    assert!(is_safe_route_template("/files/{*path}"));
+    assert!(is_safe_route_template("/users/{user-id}"));
     let fake_hook_route = format!("/hooks/{fake_sk}");
     let fake_token_route = format!("/t/{fake_ghp}");
     for bad_route in [

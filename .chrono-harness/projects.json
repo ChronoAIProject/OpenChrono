@@ -6,7 +6,6 @@
     "openchrono",
     "openchrono-tests",
     "plugin",
-    "plugin-tests",
     "sample-backend",
     "sample-backend-tests"
   ],
@@ -185,7 +184,52 @@
             "--target-dir",
             ".chrono-harness/state/openchrono-tests-cargo"
           ]
+        },
+        "validate_bundle": {
+          "operation": "validate.plugin-bundle",
+          "tool": "cargo",
+          "argv": [
+            "run",
+            "--quiet",
+            "--locked",
+            "--manifest-path",
+            "crates/openchrono/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/openchrono-cargo",
+            "--",
+            "kit",
+            "check"
+          ]
+        },
+        "validate_ci": {
+          "operation": "validate.github-ci",
+          "tool": "chrono-ci",
+          "argv": [
+            "verify",
+            "--host-root",
+            ".",
+            "--config",
+            ".chrono-harness/ci/github.json"
+          ]
+        },
+        "test_plugin_bundle": {
+          "operation": "test.plugin-suite",
+          "tool": "cargo",
+          "argv": [
+            "test",
+            "--locked",
+            "--manifest-path",
+            "crates/openchrono-tests/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/openchrono-tests-cargo",
+            "--test",
+            "kit_and_subcommands"
+          ]
         }
+      },
+      "test_groups": {
+        "openchrono-tests": "execute",
+        "plugin-tests": "test_plugin_bundle"
       }
     },
     {
@@ -308,9 +352,22 @@
         },
         "verify_examples": {
           "operation": "verify.examples-and-gates",
-          "tool": "sh",
+          "tool": "cargo",
           "argv": [
-            ".chrono-harness/verification/verify_examples.sh"
+            "run",
+            "--quiet",
+            "--locked",
+            "--manifest-path",
+            "crates/openchrono/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/openchrono-cargo",
+            "--",
+            "gates",
+            "all",
+            "--root",
+            "skills/verify/examples/chrono-harness-backend",
+            "--config",
+            ".chrono-harness/backend-gates.json"
           ]
         }
       }
@@ -348,54 +405,5 @@
       }
     }
   ],
-  "scripts": [
-    {
-      "id": "plugin",
-      "language": "python",
-      "path": "tools/kit.py",
-      "test_script": "plugin-tests",
-      "actions": {
-        "validate_bundle": {
-          "operation": "validate.plugin-bundle",
-          "tool": "python3",
-          "argv": [
-            "-B",
-            "tools/kit.py",
-            "check"
-          ]
-        },
-        "validate_ci": {
-          "operation": "validate.github-ci",
-          "tool": "chrono-ci",
-          "argv": [
-            "verify",
-            "--host-root",
-            ".",
-            "--config",
-            ".chrono-harness/ci/github.json"
-          ]
-        }
-      }
-    },
-    {
-      "id": "plugin-tests",
-      "language": "python",
-      "path": "tools/test_kit.py",
-      "tests_for": "plugin",
-      "actions": {
-        "execute": {
-          "operation": "test.plugin-suite",
-          "tool": "python3",
-          "argv": [
-            "-B",
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
-            "tools"
-          ]
-        }
-      }
-    }
-  ]
+  "scripts": []
 }

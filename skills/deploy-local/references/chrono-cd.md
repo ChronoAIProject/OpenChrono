@@ -4,24 +4,21 @@ Decide what the user wants to see. A local app process, an exercise of Chrono CD
 
 ## Exercise the API on a disposable target
 
-Use the [rehearsal script](../scripts/rehearse.sh) with a reviewed [Chrono CD checkout](https://github.com/ChronoAIProject/chrono-cd) and its development Compose definition. The script uses POSIX sh, Docker with Compose supporting `!override` and `!reset`, its integrated Buildx builder, curl, awk and jq. It supports a local Unix socket. Resolve the context first. A socket forwarded to another machine is unsuitable.
+Use `openchrono rehearse` (`linux-x86_64` and `macos-aarch64` only; stop and report if `openchrono` is missing or the platform is unsupported) with a reviewed [Chrono CD checkout](https://github.com/ChronoAIProject/chrono-cd) and its development Compose definition. The subcommand requires Docker with Compose supporting `!override` and `!reset`, its integrated Buildx builder, `curl`, and a confirmed local Unix-socket Docker context (a socket forwarded to another machine is unsuitable).
 
-Set `CD_CHECKOUT` to the trusted development checkout. Inspect the Compose definition, Dockerfiles, seed, effective Docker context and builder. Keep the checkout unchanged during the run. The plan checks the resolved model, including the simulated cluster and database provider, a private MongoDB and dynamic loopback ports. It neither starts services nor submits an app.
-
-Set `skills_dir` to the absolute `skills` directory inside your installed OpenChrono plugin. Keep the working directory at the client repository root.
+Set `CD_CHECKOUT` to the trusted development checkout. Inspect the Compose definition, Dockerfiles, seed, effective Docker context and builder. Keep the checkout unchanged during the run. `--plan` checks the resolved model—including simulated Kubernetes and Atlas backends, a private MongoDB and dynamic loopback ports—without starting services or submitting an app:
 
 ```sh
-rehearsal="$skills_dir/deploy-local/scripts/rehearse.sh"
-sh "$rehearsal" --plan "$CD_CHECKOUT"
+openchrono rehearse --plan "$CD_CHECKOUT"
 ```
 
-For an explicitly requested local rehearsal, choose a public GHCR image by immutable digest for `PUBLIC_IMAGE`. The provider reads the public registry. Building the development containers may also download dependencies. No hosted token, real identity, private registry or existing deployment is needed. For an offline request, use local artifact checks instead.
+For an explicitly requested local rehearsal, choose a public GHCR image by immutable digest (`ghcr.io/<repo>@sha256:<64-lower-hex>`, validated via `verified_receipts::is_valid_ghcr_digest_image`) for `PUBLIC_IMAGE`. No hosted token, real identity, private registry or existing deployment is needed. For an offline request, use local artifact checks instead.
 
 ```sh
-sh "$rehearsal" --run "$CD_CHECKOUT" "$PUBLIC_IMAGE"
+openchrono rehearse --run "$CD_CHECKOUT" "$PUBLIC_IMAGE"
 ```
 
-This runs the upstream development services in a fresh Compose project. It waits for the identity provider and API readiness endpoint, then uses a synthetic personal account and a disposable single-service specification. The control plane must identify the missing app, create generation 1, update the health path at generation 1 and reject another write for generation 1 with `409 stale_generation`. The final read must still identify generation 2 and preserve the route, port and digest. The script reads actual status, then stops its project and removes its temporary volumes and locally named images. Check cleanup on interruption. Keep the private evidence directory outside version control.
+This runs the upstream development services in a fresh Compose project, waits for the identity provider and API readiness endpoint, and exercises a synthetic personal account with a disposable single-service specification. The control plane must identify the missing app (`404 app_not_found`), create generation 1 (`If-Match: 0`), update the health path at generation 1 (`If-Match: 1`), and reject another write for generation 1 with `409 stale_generation`. The final read must report generation 2 and preserve the route, port and digest. `openchrono rehearse` reads `/status`, then tears down the disposable Compose project, temporary volumes and locally named images via its cleanup guard. Keep the private evidence directory outside version control.
 
 Kubernetes and Atlas are simulated. A result of `progressing` with zero pods is possible even after both writes succeed. Report only the control-plane result. To show a user the application, use the project’s local start and acceptance commands, or the real local path below.
 

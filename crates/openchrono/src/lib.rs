@@ -32,8 +32,16 @@ pub mod gates;
 #[cfg(not(verus_keep_ghost))]
 pub mod json_strict;
 #[cfg(not(verus_keep_ghost))]
+pub mod kit;
+#[cfg(not(verus_keep_ghost))]
+pub mod local_ci;
+#[cfg(not(verus_keep_ghost))]
 pub mod logs;
 #[cfg(not(verus_keep_ghost))]
 pub mod process_runner;
 #[cfg(not(verus_keep_ghost))]
+pub mod rehearse;
+#[cfg(not(verus_keep_ghost))]
 pub mod rust_ast;
+#[cfg(not(verus_keep_ghost))]
+pub mod verus_cmd;

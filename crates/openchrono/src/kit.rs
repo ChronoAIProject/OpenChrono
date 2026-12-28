@@ -48,8 +48,9 @@ pub const GUIDELINES: [&str; 4] = [
     "guidelines/chrono-harness-ci.md",
 ];
 
-pub const SAMPLE_BACKEND: [&str; 24] = [
+pub const SAMPLE_BACKEND: [&str; 25] = [
     "skills/verify/examples/chrono-harness-backend/.gitignore",
+    "skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml",
     "skills/verify/examples/chrono-harness-backend/README.md",
     "skills/verify/examples/chrono-harness-backend/Cargo.toml",
     "skills/verify/examples/chrono-harness-backend/Cargo.lock",

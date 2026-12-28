@@ -26,8 +26,8 @@ This repository contains pure plugin manifests, shared guidelines and 8 non-over
 All workflows reference four centralized ChronoAI engineering standards distilled from NyxID, CMA and Lean4Human:
 
 - [guidelines/engineering-guidelines.md](guidelines/engineering-guidelines.md) — Foundational invariants, **crate/package boundary rules**, **package dependency rules**, official ChronoAI crates & SDKs table, and verification evidence matrix
-- [guidelines/standard-patterns.md](guidelines/standard-patterns.md) — "When to use what" recipes: NyxID dual-channel auth, 3 scheduled-job patterns, **4-layer idempotency**, **cross-system atomic long operations**, **high-concurrency backpressure**, multi-replica fencing, Redis/Valkey 5 rules & projections, and 5-step zero-downtime migrations
-- [guidelines/delivery-and-ops.md](guidelines/delivery-and-ops.md) — `dev` + `chrono-worktree` branching, Main Merge Guard staging-to-production `@sha256` promotion, standard library releases & Dependabot upgrades, and `chrono-cd` CD/telemetry setup
+- [guidelines/standard-patterns.md](guidelines/standard-patterns.md) — "When to use what" recipes: NyxID dual-channel auth, 3 scheduled-job patterns, **4-layer idempotency**, **cross-system atomic long operations**, **high-concurrency backpressure**, multi-replica fencing, Redis/Valkey 5 rules & projections, 5-step zero-downtime migrations, **live event streams** and **long-running work with agents and people in the loop**
+- [guidelines/delivery-and-ops.md](guidelines/delivery-and-ops.md) — `dev` + `chrono-worktree` branching, Main Merge Guard staging-to-production `@sha256` promotion, evidence for merging and releasing, standard library releases & Dependabot upgrades, `chrono-cd` CD/telemetry setup, and rollouts with old and new versions side by side
 - [guidelines/chrono-harness-ci.md](guidelines/chrono-harness-ci.md) — Chrono Harness onboarding, `.chrono-harness/` registrations and the 8-gate backend CI suite
 
 ## Lifecycle workflows (`skills/`)

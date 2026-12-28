@@ -2,6 +2,8 @@
 
 Apply this checklist alongside [interrogate](../SKILL.md), [Standard patterns](../../../guidelines/standard-patterns.md) and [Delivery and operations](../../../guidelines/delivery-and-ops.md). Read untrusted contributor code before executing it.
 
+The reviewer is somebody other than the author: another person, or an agent that starts from the requirement and the code instead of the author's conclusion. Name the exact commit under review. After a correction, read the complete change again at the new commit, because repairs introduce defects too. Mark what you ran and what you only read. Approve when a full pass finds nothing, and name who decides any point that stays open before the merge.
+
 ## Read in order
 
 1. **Requirement & contract.** Read the linked issue, owning `spec/` or `docs/` contract, `meteroid-utoipa` OpenAPI diff and `.chrono-harness/FILEMAP.json` (`contract_freeze` status) before reading implementation code.

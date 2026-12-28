@@ -26,8 +26,8 @@
 所有工作流技能统一引用 `guidelines/` 下源自 NyxID、CMA 与 Lean4Human 的 4 份权威规范：
 
 - [guidelines/engineering-guidelines.md](guidelines/engineering-guidelines.md) — 核心架构不变量、**包边界与分层隔离规范**、**包依赖准入与统一规范**、ChronoAI 官方内部库/SDK 清单与变更验收证据矩阵
-- [guidelines/standard-patterns.md](guidelines/standard-patterns.md) — “遇到什么用什么”标准实现手册：NyxID 双通道鉴权、3 类定时任务、**四层端到端幂等**、**长事务跨系统原子操作（All-or-Nothing）**、**高并发背压与过载保护**、多副本 fence 互斥、Redis/Valkey 五铁律与查询投影、五步零停机数据迁移
-- [guidelines/delivery-and-ops.md](guidelines/delivery-and-ops.md) — `dev` + `chrono-worktree` 分支规范、Main Merge Guard 预发布到生产 `@sha256` 摘要免重编晋级、标准库发版与 Dependabot 自动升级、`chrono-cd` 持续部署与日志追踪
+- [guidelines/standard-patterns.md](guidelines/standard-patterns.md) — “遇到什么用什么”标准实现手册：NyxID 双通道鉴权、3 类定时任务、**四层端到端幂等**、**长事务跨系统原子操作（All-or-Nothing）**、**高并发背压与过载保护**、多副本 fence 互斥、Redis/Valkey 五铁律与查询投影、五步零停机数据迁移、**实时事件流**、**有 Agent 与人工参与的长时间任务**
+- [guidelines/delivery-and-ops.md](guidelines/delivery-and-ops.md) — `dev` + `chrono-worktree` 分支规范、Main Merge Guard 预发布到生产 `@sha256` 摘要免重编晋级、合并与发布的证据要求、标准库发版与 Dependabot 自动升级、`chrono-cd` 持续部署与日志追踪、新旧版本并存期间的上线规则
 - [guidelines/chrono-harness-ci.md](guidelines/chrono-harness-ci.md) — Chrono Harness 接入方式、`.chrono-harness/` 必需登记清单与 8 道后端完整 CI 门禁
 
 ## 8 个核心生命周期技能（`skills/`）

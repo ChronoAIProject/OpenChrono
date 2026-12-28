@@ -1088,3 +1088,855 @@ fn cli_plan_check_enforces_git_registrations_overrides_and_driver_passthrough() 
         .unwrap();
     assert_eq!(sym_out.status.code(), Some(1));
 }
+
+#[test]
+fn single_field_report_and_receipt_mutations_are_all_refused_issue_13() {
+    let baseline = SyntheticHarness::new(false, false, true);
+    assert_eq!(
+        baseline.confirm_with_git(Some(BASE), |_| Ok(None)).unwrap(),
+        (Some(BASE.to_owned()), 1, LocalCheckVerdict::Passed)
+    );
+
+    type Mutator = (&'static str, Box<dyn Fn(&mut SyntheticHarness)>);
+    let mutations: Vec<Mutator> = vec![
+        (
+            "report.schema",
+            Box::new(|sh| {
+                sh.report["schema"] = json!("chrono-check-report/v0");
+            }),
+        ),
+        (
+            "report.transport_failure",
+            Box::new(|sh| {
+                sh.report["transport_failure"] = json!("interrupted");
+            }),
+        ),
+        (
+            "publication.schema",
+            Box::new(|sh| {
+                sh.report["publication"]["schema"] = json!("chrono-report-publication/v0");
+            }),
+        ),
+        (
+            "publication.exit_code_nonzero",
+            Box::new(|sh| {
+                sh.report["publication"]["exit_code"] = json!(1);
+            }),
+        ),
+        (
+            "publication.exit_code_bool",
+            Box::new(|sh| {
+                sh.report["publication"]["exit_code"] = json!(false);
+            }),
+        ),
+        (
+            "publication.snapshot_failure",
+            Box::new(|sh| {
+                sh.report["publication"]["snapshot_failure"] = json!("io");
+            }),
+        ),
+        (
+            "publication.slot",
+            Box::new(|sh| {
+                sh.report["publication"]["slot"] = json!(".chrono-harness/state/other.json");
+            }),
+        ),
+        (
+            "response.request_id_mismatch",
+            Box::new(|sh| {
+                sh.report["response"]["request_id"] = json!("0".repeat(64));
+            }),
+        ),
+        (
+            "request_id_not_hex64",
+            Box::new(|sh| {
+                sh.request["request_id"] = json!("not-a-64-char-hex-digest");
+                sh.plan["binding"]["run"] = json!("not-a-64-char-hex-digest");
+                sh.seal();
+                sh.report["response"]["request_id"] = json!("not-a-64-char-hex-digest");
+            }),
+        ),
+        (
+            "request.protocol",
+            Box::new(|sh| {
+                sh.report["request"]["protocol"] = json!("chrono-ci-judge/v0");
+            }),
+        ),
+        (
+            "response.protocol",
+            Box::new(|sh| {
+                sh.report["response"]["protocol"] = json!("chrono-ci-judge/v0");
+            }),
+        ),
+        (
+            "request.scope_non_null",
+            Box::new(|sh| {
+                sh.report["request"]["scope"] = json!("unit");
+            }),
+        ),
+        (
+            "request.candidate",
+            Box::new(|sh| {
+                sh.report["request"]["candidate"] = json!(BASE);
+            }),
+        ),
+        (
+            "entry.cwd",
+            Box::new(|sh| {
+                sh.request["observations"]["entry"]["cwd"] = json!("/outside");
+                sh.plan["binding"]["entry"]["cwd"] = json!("/outside");
+                sh.seal();
+            }),
+        ),
+        (
+            "request.host_root",
+            Box::new(|sh| {
+                sh.report["request"]["host_root"] = json!("/outside");
+            }),
+        ),
+        (
+            "entry.argv",
+            Box::new(|sh| {
+                sh.request["observations"]["entry"]["argv"] = json!([RUNNER, "plan"]);
+                sh.plan["binding"]["entry"]["argv"] = json!([RUNNER, "plan"]);
+                sh.seal();
+            }),
+        ),
+        (
+            "request.config_path",
+            Box::new(|sh| {
+                sh.report["request"]["config_path"] = json!(".chrono-harness/ci/other.json");
+            }),
+        ),
+        (
+            "request.config_sha256",
+            Box::new(|sh| {
+                sh.request["config_sha256"] = json!("0".repeat(64));
+                sh.plan["binding"]["config"] = json!("0".repeat(64));
+                sh.seal();
+            }),
+        ),
+        (
+            "preparation.request.host_config_sha256",
+            Box::new(|sh| {
+                sh.report["request"]["observations"]["preparation"]["request"]["host_config_sha256"] =
+                    json!("0".repeat(64));
+            }),
+        ),
+        (
+            "preparation.request.profile_sha256",
+            Box::new(|sh| {
+                sh.report["request"]["observations"]["preparation"]["request"]["profile_sha256"] =
+                    json!("0".repeat(64));
+            }),
+        ),
+        (
+            "preparation.request.selection_not_all",
+            Box::new(|sh| {
+                sh.report["request"]["observations"]["preparation"]["request"]["selection"] =
+                    json!({"kind": "changed"});
+            }),
+        ),
+        (
+            "preparation.result.scope_non_null",
+            Box::new(|sh| {
+                sh.report["request"]["observations"]["preparation"]["result"]["scope"] =
+                    json!("unit");
+            }),
+        ),
+        (
+            "preparation.request.source_not_local",
+            Box::new(|sh| {
+                sh.report["request"]["observations"]["preparation"]["request"]["source"] =
+                    json!("github");
+            }),
+        ),
+        (
+            "preparation.result.source_not_local",
+            Box::new(|sh| {
+                sh.report["request"]["observations"]["preparation"]["result"]["source"] =
+                    json!("github");
+            }),
+        ),
+        (
+            "preparation.result.candidate_wrong_commit",
+            Box::new(|sh| {
+                sh.report["request"]["observations"]["preparation"]["result"]["candidate"] =
+                    json!(BASE);
+            }),
+        ),
+        (
+            "preparation.result.base_wrong_commit",
+            Box::new(|sh| {
+                sh.report["request"]["observations"]["preparation"]["result"]["base"] =
+                    json!("1".repeat(40));
+            }),
+        ),
+        (
+            "preparation.result.initial_mismatch",
+            Box::new(|sh| {
+                sh.report["request"]["observations"]["preparation"]["result"]["initial"] =
+                    json!(true);
+            }),
+        ),
+        (
+            "response.status_not_passed",
+            Box::new(|sh| {
+                sh.report["response"]["status"] = json!("failed");
+            }),
+        ),
+        (
+            "judge.exit_code_nonzero",
+            Box::new(|sh| {
+                sh.report["judge"]["exit_code"] = json!(1);
+            }),
+        ),
+        (
+            "judge.failure_non_null",
+            Box::new(|sh| {
+                sh.report["judge"]["failure"] = json!("timeout");
+            }),
+        ),
+        (
+            "judge.exit_signal_non_null",
+            Box::new(|sh| {
+                sh.report["judge"]["exit_signal"] = json!(15);
+            }),
+        ),
+        (
+            "judge.owned_work_joined_false",
+            Box::new(|sh| {
+                sh.report["judge"]["owned_work_joined"] = json!(false);
+            }),
+        ),
+        (
+            "judge.stdout_complete_false",
+            Box::new(|sh| {
+                sh.report["judge"]["stdout_complete"] = json!(false);
+            }),
+        ),
+        (
+            "judge.stderr_complete_false",
+            Box::new(|sh| {
+                sh.report["judge"]["stderr_complete"] = json!(false);
+            }),
+        ),
+        (
+            "judge.stdout_sha256_invalid",
+            Box::new(|sh| {
+                sh.report["judge"]["stdout_sha256"] = json!("invalid");
+            }),
+        ),
+        (
+            "evidence.base_mismatch",
+            Box::new(|sh| {
+                sh.evidence["base"] = json!("1".repeat(40));
+                sh.seal();
+            }),
+        ),
+        (
+            "evidence.candidate_mismatch",
+            Box::new(|sh| {
+                sh.evidence["candidate"] = json!(BASE);
+                sh.seal();
+            }),
+        ),
+        (
+            "evidence.mode_mismatch",
+            Box::new(|sh| {
+                sh.evidence["mode"] = json!("initial-inventory");
+                sh.seal();
+            }),
+        ),
+        (
+            "evidence.execution_evidence_schema",
+            Box::new(|sh| {
+                sh.evidence["execution_evidence_schema"] = json!("chrono-ci-executions/v1");
+                sh.seal();
+            }),
+        ),
+        (
+            "evidence.scope_mismatch",
+            Box::new(|sh| {
+                sh.evidence["scope"] = json!("chrono-ci-check/v2");
+                sh.seal();
+            }),
+        ),
+        (
+            "evidence.blocked_nonempty",
+            Box::new(|sh| {
+                sh.evidence["blocked"] = json!(["caller"]);
+                sh.seal();
+            }),
+        ),
+        (
+            "evidence.acceptance_not_global",
+            Box::new(|sh| {
+                sh.evidence["acceptance"] = json!("partial");
+                sh.seal();
+            }),
+        ),
+        (
+            "evidence.assigned_elsewhere_nonempty",
+            Box::new(|sh| {
+                sh.evidence["assigned_elsewhere"] = json!(["other"]);
+                sh.seal();
+            }),
+        ),
+        (
+            "evidence.execution_scope_non_null",
+            Box::new(|sh| {
+                sh.evidence["execution_scope"] = json!("unit");
+                sh.seal();
+            }),
+        ),
+        (
+            "evidence.global_selected_mismatch",
+            Box::new(|sh| {
+                sh.evidence["global_selected"] = json!(["other"]);
+                sh.seal();
+            }),
+        ),
+        (
+            "plan.schema",
+            Box::new(|sh| {
+                sh.plan["schema"] = json!("chrono-execution-plan/v1");
+                sh.seal();
+            }),
+        ),
+        (
+            "plan.binding.base",
+            Box::new(|sh| {
+                sh.plan["binding"]["base"] = json!("1".repeat(40));
+                sh.seal();
+            }),
+        ),
+        (
+            "plan.binding.candidate",
+            Box::new(|sh| {
+                sh.plan["binding"]["candidate"] = json!(BASE);
+                sh.seal();
+            }),
+        ),
+        (
+            "plan.binding.run",
+            Box::new(|sh| {
+                sh.plan["binding"]["run"] = json!("1".repeat(64));
+                sh.seal();
+            }),
+        ),
+        (
+            "plan.binding.config",
+            Box::new(|sh| {
+                sh.plan["binding"]["config"] = json!("1".repeat(64));
+                sh.seal();
+            }),
+        ),
+        (
+            "plan.binding.entry",
+            Box::new(|sh| {
+                sh.plan["binding"]["entry"] = json!({"cwd": "/", "argv": []});
+                sh.seal();
+            }),
+        ),
+        (
+            "plan.root",
+            Box::new(|sh| {
+                sh.plan["root"] = json!("/outside");
+                sh.seal();
+            }),
+        ),
+        (
+            "plan.selected_disagrees_with_selected",
+            Box::new(|sh| {
+                sh.plan["selected"] = json!({"other": {"operations": ["unit"]}});
+                sh.seal();
+            }),
+        ),
+        (
+            "plan.operations_disagrees_with_operations",
+            Box::new(|sh| {
+                sh.plan["operations"] = json!([{"method": {"operation": "other"}}]);
+                sh.seal();
+            }),
+        ),
+        (
+            "plan.selected_test_uncovered_operation",
+            Box::new(|sh| {
+                sh.plan["selected"] = json!({"caller": {"operations": ["unscheduled"]}});
+                sh.seal();
+            }),
+        ),
+        (
+            "plan.selected_test_empty_operations",
+            Box::new(|sh| {
+                sh.plan["selected"] = json!({"caller": {"operations": []}});
+                sh.seal();
+            }),
+        ),
+        (
+            "results.duplicate_id",
+            Box::new(|sh| {
+                sh.results
+                    .push(json!({"id": "ci.inventory", "status": "passed"}));
+                sh.seal();
+            }),
+        ),
+        (
+            "results.ci_inventory_not_passed",
+            Box::new(|sh| {
+                sh.results[0]["status"] = json!("not-required");
+                sh.seal();
+            }),
+        ),
+        (
+            "results.ci_inventory_missing",
+            Box::new(|sh| {
+                sh.results.remove(0);
+                sh.seal();
+            }),
+        ),
+        (
+            "results.extra_failed_entry",
+            Box::new(|sh| {
+                sh.results.push(json!({"id": "extra", "status": "failed"}));
+                sh.seal();
+            }),
+        ),
+        (
+            "results.extra_skipped_entry",
+            Box::new(|sh| {
+                sh.results.push(json!({"id": "extra", "status": "skipped"}));
+                sh.seal();
+            }),
+        ),
+        (
+            "results.executed_op_not_required",
+            Box::new(|sh| {
+                sh.results[1]["status"] = json!("not-required");
+                sh.seal();
+            }),
+        ),
+        (
+            "results.executed_op_nonzero_exit",
+            Box::new(|sh| {
+                sh.results[1]["exit_code"] = json!(1);
+                sh.seal();
+            }),
+        ),
+        (
+            "executed.disagrees_with_plan_operations",
+            Box::new(|sh| {
+                let mut rec = sh.receipt.clone();
+                rec["operation"] = json!("other");
+                sh.evidence["executed"] = json!([{"operation": "other", "receipt": rec}]);
+                sh.seal();
+            }),
+        ),
+        (
+            "state.op_state_path_mismatch",
+            Box::new(|sh| {
+                let wrong_ref =
+                    sh.write_json(&format!("{STATE_PREFIX}other-state-result.json"), &sh.state);
+                sh.report["response"]["evidence"]["operation_state"] = wrong_ref;
+            }),
+        ),
+        (
+            "state.schema",
+            Box::new(|sh| {
+                sh.state["schema"] = json!("chrono-project-execution-result/v0");
+                sh.seal();
+            }),
+        ),
+        (
+            "state.not_terminal",
+            Box::new(|sh| {
+                sh.state["terminal"] = json!(false);
+                sh.seal();
+            }),
+        ),
+        (
+            "state.not_returned",
+            Box::new(|sh| {
+                sh.state["state"] = json!("running");
+                sh.seal();
+            }),
+        ),
+        (
+            "state.plan_id_mismatch",
+            Box::new(|sh| {
+                sh.state["plan"] = json!("1".repeat(64));
+                sh.seal();
+            }),
+        ),
+        (
+            "state.plan_original_wrong_path",
+            Box::new(|sh| {
+                let dir = directory_rel();
+                let wrong_plan_ref = sh.write_json(&format!("{dir}/other-plan.json"), &sh.plan);
+                sh.state["plan_original"] = wrong_plan_ref;
+                let state_ref = sh.write_json(&format!("{dir}/result.json"), &sh.state);
+                sh.report["response"]["evidence"]["operation_state"] = state_ref;
+            }),
+        ),
+        (
+            "state.stored_plan_differs_from_embedded",
+            Box::new(|sh| {
+                let dir = directory_rel();
+                let mut tampered_plan = sh.plan.clone();
+                tampered_plan["root"] = json!("/different");
+                let plan_ref = sh.write_json(&format!("{dir}/plan.json"), &tampered_plan);
+                sh.state["plan_original"] = plan_ref;
+                let state_ref = sh.write_json(&format!("{dir}/result.json"), &sh.state);
+                sh.report["response"]["evidence"]["operation_state"] = state_ref;
+            }),
+        ),
+        (
+            "state.tests_status_failed",
+            Box::new(|sh| {
+                sh.state["tests"] = json!({"caller": "failed"});
+                sh.seal();
+            }),
+        ),
+        (
+            "state.operations_count_mismatch",
+            Box::new(|sh| {
+                let dir = directory_rel();
+                sh.state["operations"] = json!([]);
+                let state_ref = sh.write_json(&format!("{dir}/result.json"), &sh.state);
+                sh.report["response"]["evidence"]["operation_state"] = state_ref;
+            }),
+        ),
+        (
+            "stored_operation.invalid_result_path",
+            Box::new(|sh| {
+                let dir = directory_rel();
+                let bad_op_ref =
+                    sh.write_json(&format!("{dir}.operation-abc/result.json"), &sh.operation);
+                sh.state["operations"] = json!([bad_op_ref]);
+                let state_ref = sh.write_json(&format!("{dir}/result.json"), &sh.state);
+                sh.report["response"]["evidence"]["operation_state"] = state_ref;
+            }),
+        ),
+        (
+            "stored_operation.schema",
+            Box::new(|sh| {
+                sh.operation["schema"] = json!("chrono-project-operation-result/v0");
+                sh.seal();
+            }),
+        ),
+        (
+            "stored_operation.state_not_completed",
+            Box::new(|sh| {
+                sh.operation["state"] = json!("running");
+                sh.seal();
+            }),
+        ),
+        (
+            "stored_operation.status_not_passed",
+            Box::new(|sh| {
+                sh.operation["status"] = json!("failed");
+                sh.seal();
+            }),
+        ),
+        (
+            "stored_operation.error_non_null",
+            Box::new(|sh| {
+                sh.operation["error"] = json!("exit status 1");
+                sh.seal();
+            }),
+        ),
+        (
+            "stored_operation.operation_not_in_executed",
+            Box::new(|sh| {
+                sh.operation["operation"] = json!("other");
+                sh.seal();
+            }),
+        ),
+        (
+            "stored_operation.receipt_digest_mismatch",
+            Box::new(|sh| {
+                sh.operation["receipt"]["digest"] = json!("0".repeat(64));
+                sh.seal();
+            }),
+        ),
+        (
+            "stored_operation.process_failed",
+            Box::new(|sh| {
+                sh.operation["receipt"]["process"]["exit_code"] = json!(1);
+                sh.seal();
+            }),
+        ),
+        (
+            "stored_operation.process_stdout_digest_mismatch",
+            Box::new(|sh| {
+                sh.operation["receipt"]["process"]["stdout_sha256"] = json!("1".repeat(64));
+                sh.seal();
+            }),
+        ),
+    ];
+
+    for (name, mutate_fn) in &mutations {
+        let mut sh = SyntheticHarness::new(false, false, true);
+        mutate_fn(&mut sh);
+        assert!(
+            sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err(),
+            "single-field report mutation '{name}' was NOT refused!"
+        );
+    }
+
+    // Ungrouped v2 report carrying forbidden unit-grouping fields must also be refused
+    for forbidden_key in [
+        "acceptance",
+        "assigned_elsewhere",
+        "execution_scope",
+        "global_selected",
+        "required_units",
+    ] {
+        let mut sh = SyntheticHarness::new(false, false, false);
+        sh.evidence[forbidden_key] = Value::Null;
+        sh.seal();
+        assert!(
+            sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err(),
+            "ungrouped v2 report with '{forbidden_key}' must be refused"
+        );
+    }
+}
+
+#[test]
+fn interrupt_message_and_unchanged_checkout_exit_3_issue_29() {
+    use std::time::{Duration, Instant};
+
+    let bin = ensure_openchrono_built();
+
+    // 1. Point 7: a clean checkout with no changes (`base == candidate == HEAD`, `changed_paths: []`)
+    //    must return `unverified` (exit 3) with "No changes to check between candidate and comparison base."
+    let repo = tempfile::tempdir().unwrap();
+    let repo_root = repo.path().canonicalize().unwrap();
+    git_in(&repo_root, &["init", "-q"]);
+    write_valid_harness_files(&repo_root);
+    fs::write(
+        repo_root.join(".chrono-harness/.gitignore"),
+        "/bin/\n/state/\n",
+    )
+    .unwrap();
+    git_in(
+        &repo_root,
+        &[
+            "add",
+            "--",
+            ".chrono-harness/.gitignore",
+            HOST_CONFIG,
+            HARNESS_PROFILE_DEFAULT,
+        ],
+    );
+    git_in(
+        &repo_root,
+        &[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "--no-gpg-sign",
+            "-m",
+            "Initial main commit",
+        ],
+    );
+    let head_sha = git_in(&repo_root, &["rev-parse", "HEAD"]);
+    let host_bytes = fs::read(repo_root.join(HOST_CONFIG)).unwrap();
+    let prof_bytes = fs::read(repo_root.join(HARNESS_PROFILE_DEFAULT)).unwrap();
+    let host_sha = sha256_hex(&host_bytes);
+    let prof_sha = sha256_hex(&prof_bytes);
+
+    let dir_rel = format!("{STATE_PREFIX}current.operations-{RUN_ID}");
+    let root_str = repo_root.to_string_lossy().into_owned();
+    let entry_val = json!({"cwd": root_str, "argv": [RUNNER, "check"]});
+    let plan_val = json!({
+        "schema": "chrono-execution-plan/v2",
+        "identity": PLAN_ID,
+        "binding": {
+            "base": head_sha,
+            "candidate": head_sha,
+            "run": RUN_ID,
+            "config": prof_sha,
+            "entry": entry_val,
+            "operation_state": dir_rel,
+        },
+        "root": root_str,
+        "selected": {},
+        "operations": [],
+    });
+    let plan_bytes = serde_json::to_vec(&plan_val).unwrap();
+    let plan_rel = format!("{dir_rel}/plan.json");
+    let state_val = json!({
+        "schema": "chrono-project-execution-result/v1",
+        "terminal": true,
+        "state": "returned",
+        "plan": PLAN_ID,
+        "plan_original": {
+            "path": plan_rel,
+            "length": plan_bytes.len(),
+            "sha256": sha256_hex(&plan_bytes),
+        },
+        "tests": {},
+        "operations": [],
+    });
+    let state_bytes = serde_json::to_vec(&state_val).unwrap();
+    let state_rel = format!("{dir_rel}/result.json");
+    let retained_rel = format!("{STATE_PREFIX}retained-no-change.json");
+    let slot_rel = ".chrono-harness/state/collection/check.json";
+    let report_val = json!({
+        "schema": "chrono-check-report/v1",
+        "retained_report": retained_rel,
+        "publication": {
+            "schema": "chrono-report-publication/v1",
+            "slot": slot_rel,
+            "exit_code": 0,
+            "snapshot_failure": null,
+        },
+        "request": {
+            "request_id": RUN_ID,
+            "protocol": "chrono-ci-judge/v1",
+            "candidate": head_sha,
+            "base": head_sha,
+            "host_root": root_str,
+            "initial": false,
+            "config_path": HARNESS_PROFILE_DEFAULT,
+            "config_sha256": prof_sha,
+            "observations": {
+                "entry": entry_val,
+                "preparation": {
+                    "request": {
+                        "host_config_sha256": host_sha,
+                        "profile_sha256": prof_sha,
+                        "source": "local",
+                        "selection": {"kind": "all"},
+                    },
+                    "result": {
+                        "scope": null,
+                        "source": "local",
+                        "candidate": head_sha,
+                        "base": head_sha,
+                        "initial": false,
+                    }
+                }
+            }
+        },
+        "judge": success_proc(),
+        "response": {
+            "request_id": RUN_ID,
+            "protocol": "chrono-ci-judge/v1",
+            "results": [{"id": "ci.inventory", "status": "passed"}],
+            "status": "passed",
+            "evidence": {
+                "plan": plan_val,
+                "operation_state": {
+                    "path": state_rel,
+                    "length": state_bytes.len(),
+                    "sha256": sha256_hex(&state_bytes),
+                },
+                "operations": [],
+                "selected": [],
+                "blocked": [],
+                "scope": "chrono-ci-check/v3",
+                "base": head_sha,
+                "candidate": head_sha,
+                "changed_paths": [],
+                "mode": "delta",
+                "execution_evidence_schema": "chrono-ci-executions/v2",
+                "executed": [],
+                "acceptance": "global",
+                "assigned_elsewhere": [],
+                "execution_scope": null,
+                "global_selected": [],
+            }
+        }
+    });
+    let report_bytes = serde_json::to_vec(&report_val).unwrap();
+
+    let stage_payloads = tempfile::tempdir().unwrap();
+    let p_plan = stage_payloads.path().join("plan.json");
+    let p_state = stage_payloads.path().join("state.json");
+    let p_report = stage_payloads.path().join("report.json");
+    fs::write(&p_plan, &plan_bytes).unwrap();
+    fs::write(&p_state, &state_bytes).unwrap();
+    fs::write(&p_report, &report_bytes).unwrap();
+
+    let runner_bin = repo_root.join(RUNNER);
+    fs::create_dir_all(runner_bin.parent().unwrap()).unwrap();
+    fs::write(
+        &runner_bin,
+        format!(
+            "#!/bin/sh\nmkdir -p {dir_q} .chrono-harness/state/collection\ncp {p_plan:?} {plan_q}\ncp {p_state:?} {state_q}\ncp {p_report:?} {ret_q}\ncp {p_report:?} {slot_q}\necho 'Original report: {retained_rel}'\nexit 0\n",
+            dir_q = dir_rel,
+            plan_q = plan_rel,
+            state_q = state_rel,
+            ret_q = retained_rel,
+            slot_q = slot_rel,
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let no_change_out = Command::new(&bin)
+        .args(["check", "--json"])
+        .current_dir(&repo_root)
+        .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+        .output()
+        .unwrap();
+    assert_eq!(
+        no_change_out.status.code(),
+        Some(3),
+        "unchanged checkout must exit 3, got stdout={}",
+        String::from_utf8_lossy(&no_change_out.stdout)
+    );
+    let no_change_json: Value = serde_json::from_slice(&no_change_out.stdout).unwrap();
+    assert_eq!(no_change_json["status"], "unverified");
+    assert_eq!(
+        no_change_json["error"],
+        "No changes to check between candidate and comparison base."
+    );
+
+    // 2. Point 6: SIGINT while `openchrono check` is running must report
+    //    "Interrupted. Rerun the checks." (never "Cannot start this check...")
+    let ready_marker = stage_payloads.path().join("runner_started");
+    fs::write(
+        &runner_bin,
+        format!(
+            "#!/bin/sh\necho $$ > {:?}\nsleep 30\n",
+            ready_marker.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let int_child = Command::new(&bin)
+        .args(["check", "--json"])
+        .current_dir(&repo_root)
+        .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let int_pid = int_child.id();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready_marker.is_file() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(ready_marker.is_file(), "runner stub should have started");
+
+    let send_int = Command::new("/bin/kill")
+        .args(["-INT", &int_pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(send_int.success());
+
+    let int_out = int_child.wait_with_output().unwrap();
+    assert_eq!(int_out.status.code(), Some(130));
+    let int_json: Value = serde_json::from_slice(&int_out.stdout).unwrap();
+    assert_eq!(int_json["status"], "failed");
+    assert_eq!(int_json["error"], "Interrupted. Rerun the checks.");
+}

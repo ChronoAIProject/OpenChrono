@@ -425,3 +425,647 @@ fn rehearse_subcommand_validates_ghcr_digests_builders_and_isolated_compose_mode
     wildcard_bind["services"]["chrono-cd"]["ports"][0]["host_ip"] = json!("0.0.0.0");
     assert!(!validate_compose_model(&wildcard_bind, project, root));
 }
+
+#[test]
+fn single_field_compose_model_mutations_are_all_refused_issue_13() {
+    let root = "/opt/chrono-cd";
+    let project = "chrono-rehearse-abc";
+    let valid_compose = json!({
+        "name": project,
+        "networks": {
+            "default": {
+                "name": "chrono-rehearse-abc_default",
+                "external": false
+            }
+        },
+        "services": {
+            "chrono-cd": {
+                "build": { "context": root, "dockerfile": "Dockerfile" },
+                "ports": [{ "host_ip": "127.0.0.1", "target": 8080, "published": null }],
+                "environment": {
+                    "CHRONO_CD_KUBE_BACKEND": "fake",
+                    "CHRONO_CD_ATLAS_BACKEND": "fake",
+                    "NYXID_BASE_URL": "http://fake-idp:9000",
+                    "CHRONO_CD_MONGODB_URI": "mongodb://mongo:27017"
+                }
+            },
+            "fake-idp": {
+                "build": { "context": root, "dockerfile": "Dockerfile.fake-idp" },
+                "ports": [{ "host_ip": "127.0.0.1", "target": 9000, "published": null }],
+                "volumes": [{
+                    "type": "bind",
+                    "source": "/opt/chrono-cd/dev",
+                    "target": "/seed",
+                    "read_only": true
+                }]
+            },
+            "mongo": {
+                "image": "mongo:7"
+            }
+        }
+    });
+    assert!(validate_compose_model(&valid_compose, project, root));
+
+    type ComposeMutator = (&'static str, Box<dyn Fn(&mut Value)>);
+    let mutations: Vec<ComposeMutator> = vec![
+        ("top_not_object", Box::new(|m| *m = json!([]))),
+        (
+            "project_name",
+            Box::new(|m| m["name"] = json!("other-project")),
+        ),
+        (
+            "top_volumes_nonempty",
+            Box::new(|m| m["volumes"] = json!({"named": {}})),
+        ),
+        (
+            "top_volumes_non_object",
+            Box::new(|m| m["volumes"] = json!([])),
+        ),
+        ("networks_empty", Box::new(|m| m["networks"] = json!({}))),
+        (
+            "networks_extra",
+            Box::new(|m| {
+                m["networks"]["extra"] = json!({"name": "extra", "external": false});
+            }),
+        ),
+        (
+            "network_external_true",
+            Box::new(|m| m["networks"]["default"]["external"] = json!(true)),
+        ),
+        (
+            "network_external_string",
+            Box::new(|m| m["networks"]["default"]["external"] = json!("true")),
+        ),
+        (
+            "network_name_mismatch",
+            Box::new(|m| m["networks"]["default"]["name"] = json!("bridge")),
+        ),
+        (
+            "services_extra_redis",
+            Box::new(|m| m["services"]["redis"] = json!({"image": "redis:7"})),
+        ),
+        (
+            "services_missing_mongo",
+            Box::new(|m| {
+                m["services"].as_object_mut().unwrap().remove("mongo");
+            }),
+        ),
+        (
+            "cd_build_context",
+            Box::new(|m| m["services"]["chrono-cd"]["build"]["context"] = json!("/tmp/other")),
+        ),
+        (
+            "cd_build_dockerfile",
+            Box::new(|m| {
+                m["services"]["chrono-cd"]["build"]["dockerfile"] = json!("Dockerfile.prod")
+            }),
+        ),
+        (
+            "cd_prebuilt_image",
+            Box::new(|m| m["services"]["chrono-cd"]["image"] = json!("prebuilt:latest")),
+        ),
+        (
+            "idp_build_context",
+            Box::new(|m| m["services"]["fake-idp"]["build"]["context"] = json!("/tmp/other")),
+        ),
+        (
+            "idp_build_dockerfile",
+            Box::new(|m| m["services"]["fake-idp"]["build"]["dockerfile"] = json!("Dockerfile")),
+        ),
+        (
+            "idp_prebuilt_image",
+            Box::new(|m| m["services"]["fake-idp"]["image"] = json!("prebuilt:latest")),
+        ),
+        (
+            "mongo_has_build",
+            Box::new(|m| m["services"]["mongo"]["build"] = json!({"context": "/opt/chrono-cd"})),
+        ),
+        (
+            "mongo_wrong_image",
+            Box::new(|m| m["services"]["mongo"]["image"] = json!("postgres:16")),
+        ),
+        (
+            "cd_privileged_true",
+            Box::new(|m| m["services"]["chrono-cd"]["privileged"] = json!(true)),
+        ),
+        (
+            "idp_privileged_true",
+            Box::new(|m| m["services"]["fake-idp"]["privileged"] = json!(true)),
+        ),
+        (
+            "mongo_privileged_true",
+            Box::new(|m| m["services"]["mongo"]["privileged"] = json!(true)),
+        ),
+        (
+            "cd_network_mode_host",
+            Box::new(|m| m["services"]["chrono-cd"]["network_mode"] = json!("host")),
+        ),
+        (
+            "idp_network_mode_host",
+            Box::new(|m| m["services"]["fake-idp"]["network_mode"] = json!("host")),
+        ),
+        (
+            "mongo_network_mode_bridge",
+            Box::new(|m| m["services"]["mongo"]["network_mode"] = json!("bridge")),
+        ),
+        (
+            "cd_container_name",
+            Box::new(|m| m["services"]["chrono-cd"]["container_name"] = json!("fixed-cd")),
+        ),
+        (
+            "cd_secrets",
+            Box::new(|m| m["services"]["chrono-cd"]["secrets"] = json!(["secret"])),
+        ),
+        (
+            "cd_configs",
+            Box::new(|m| m["services"]["chrono-cd"]["configs"] = json!(["cfg"])),
+        ),
+        (
+            "cd_extra_volume",
+            Box::new(|m| {
+                m["services"]["chrono-cd"]["volumes"] = json!([{
+                    "type": "bind",
+                    "source": "/var/run/docker.sock",
+                    "target": "/var/run/docker.sock",
+                    "read_only": true
+                }]);
+            }),
+        ),
+        (
+            "idp_volumes_not_array",
+            Box::new(|m| m["services"]["fake-idp"]["volumes"] = json!({})),
+        ),
+        (
+            "idp_volumes_empty",
+            Box::new(|m| m["services"]["fake-idp"]["volumes"] = json!([])),
+        ),
+        (
+            "mongo_extra_port",
+            Box::new(|m| {
+                m["services"]["mongo"]["ports"] =
+                    json!([{"host_ip": "127.0.0.1", "target": 27017, "published": null}]);
+            }),
+        ),
+        (
+            "cd_ports_not_array",
+            Box::new(|m| m["services"]["chrono-cd"]["ports"] = json!({})),
+        ),
+        (
+            "cd_port_non_loopback",
+            Box::new(|m| m["services"]["chrono-cd"]["ports"][0]["host_ip"] = json!("0.0.0.0")),
+        ),
+        (
+            "idp_port_non_loopback",
+            Box::new(|m| m["services"]["fake-idp"]["ports"][0]["host_ip"] = json!("::")),
+        ),
+        (
+            "cd_port_fixed_published",
+            Box::new(|m| m["services"]["chrono-cd"]["ports"][0]["published"] = json!("8080")),
+        ),
+        (
+            "idp_port_fixed_published",
+            Box::new(|m| m["services"]["fake-idp"]["ports"][0]["published"] = json!(9000)),
+        ),
+        (
+            "seed_volume_wrong_target",
+            Box::new(|m| m["services"]["fake-idp"]["volumes"][0]["target"] = json!("/data")),
+        ),
+        (
+            "seed_volume_wrong_type",
+            Box::new(|m| m["services"]["fake-idp"]["volumes"][0]["type"] = json!("volume")),
+        ),
+        (
+            "seed_volume_wrong_source",
+            Box::new(|m| m["services"]["fake-idp"]["volumes"][0]["source"] = json!("/etc")),
+        ),
+        (
+            "seed_volume_not_read_only",
+            Box::new(|m| m["services"]["fake-idp"]["volumes"][0]["read_only"] = json!(false)),
+        ),
+        (
+            "seed_volume_read_only_missing",
+            Box::new(|m| {
+                m["services"]["fake-idp"]["volumes"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("read_only");
+            }),
+        ),
+        (
+            "idp_port_wrong_target",
+            Box::new(|m| m["services"]["fake-idp"]["ports"][0]["target"] = json!(9001)),
+        ),
+        (
+            "cd_port_wrong_target",
+            Box::new(|m| m["services"]["chrono-cd"]["ports"][0]["target"] = json!(8081)),
+        ),
+        (
+            "env_kube_backend_not_fake",
+            Box::new(|m| {
+                m["services"]["chrono-cd"]["environment"]["CHRONO_CD_KUBE_BACKEND"] = json!("real")
+            }),
+        ),
+        (
+            "env_atlas_backend_not_fake",
+            Box::new(|m| {
+                m["services"]["chrono-cd"]["environment"]["CHRONO_CD_ATLAS_BACKEND"] = json!("real")
+            }),
+        ),
+        (
+            "env_nyxid_url_not_fake_idp",
+            Box::new(|m| {
+                m["services"]["chrono-cd"]["environment"]["NYXID_BASE_URL"] =
+                    json!("https://api.nyxid.ai")
+            }),
+        ),
+        (
+            "env_mongodb_uri_not_local_mongo",
+            Box::new(|m| {
+                m["services"]["chrono-cd"]["environment"]["CHRONO_CD_MONGODB_URI"] =
+                    json!("mongodb://external:27017")
+            }),
+        ),
+    ];
+
+    for (name, mutate_fn) in &mutations {
+        let mut candidate = valid_compose.clone();
+        mutate_fn(&mut candidate);
+        assert!(
+            !validate_compose_model(&candidate, project, root),
+            "single-field Compose mutation '{name}' was NOT refused!"
+        );
+    }
+}
+
+fn ensure_openchrono_built_for_subcommands() -> PathBuf {
+    let ws = workspace_root();
+    let bin = ws.join(".chrono-harness/state/openchrono-cargo/debug/openchrono");
+    let st = Command::new("cargo")
+        .args([
+            "build",
+            "--quiet",
+            "--locked",
+            "--manifest-path",
+            "crates/openchrono/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/openchrono-cargo",
+        ])
+        .current_dir(&ws)
+        .status()
+        .expect("build openchrono");
+    assert!(st.success());
+    bin
+}
+
+#[test]
+fn verus_all_preserves_each_proofs_evidence_cleans_rlibs_and_uses_0700_mode_issue_29() {
+    use openchrono::gates::copy_workspace;
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = ensure_openchrono_built_for_subcommands();
+    let sample_src = workspace_root().join("skills/verify/examples/chrono-harness-backend");
+    let tmp = tempfile::tempdir().unwrap();
+    let sample_copy = tmp.path().join("sample");
+    copy_workspace(&sample_src, &sample_copy).unwrap();
+
+    let fake_bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&fake_bin_dir).unwrap();
+    let fake_verus = fake_bin_dir.join("verus");
+    fs::write(
+        &fake_verus,
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "Verus 0.2026.12.06.d8ac11a"
+  exit 0
+fi
+out=""
+src=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then
+    out="$arg"
+  else
+    case "$arg" in *.rs) src="$arg" ;; esac
+  fi
+  prev="$arg"
+done
+if [ -n "$out" ]; then
+  printf 'rlib' > "$out"
+  printf 'dep' > "$out.d"
+fi
+case "$src" in
+  *policy/src/lib.rs)
+    echo "error: postcondition not satisfied in reserve_units" >&2
+    printf '{"verus":{"version":"0.2026.12.06.d8ac11a","commit":"d8ac11accc6e2977d3f2b528d81cca437b47f18f"},"verification-results":{"success":false,"errors":1,"verified":0,"is-verifying-entire-crate":true,"encountered-error":false,"encountered-vir-error":false}}\n'
+    exit 1
+    ;;
+  *)
+    printf '{"verus":{"version":"0.2026.12.06.d8ac11a","commit":"d8ac11accc6e2977d3f2b528d81cca437b47f18f"},"verification-results":{"success":true,"errors":0,"verified":3,"is-verifying-entire-crate":true,"encountered-error":false,"encountered-vir-error":false}}\n'
+    exit 0
+    ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_verus, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let new_path = format!("{}:{orig_path}", fake_bin_dir.display());
+    let out = Command::new(&bin)
+        .args(["verus", "--all"])
+        .current_dir(&sample_copy)
+        .env("PATH", new_path)
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(1), "verus --all must exit 1");
+    let stderr_txt = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr_txt.contains("verify.policy.json") && stderr_txt.contains("verify.policy.stderr"),
+        "expected per-operation filenames in stderr, got:\n{stderr_txt}"
+    );
+
+    let stage_line = stderr_txt
+        .lines()
+        .find_map(|l| l.strip_prefix("Local evidence: "))
+        .expect("Local evidence path line");
+    let stage = PathBuf::from(stage_line.trim());
+    assert!(stage.is_dir(), "expected evidence dir {}", stage.display());
+
+    let mode = fs::metadata(&stage).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        mode, 0o700,
+        "verus evidence directory must have mode 0700, got {mode:o}"
+    );
+
+    // First proof (`verify.policy`) failure evidence MUST NOT be overwritten by second proof
+    let policy_json: Value =
+        serde_json::from_slice(&fs::read(stage.join("verify.policy.json")).unwrap()).unwrap();
+    assert_eq!(policy_json["verification-results"]["success"], false);
+    assert_eq!(policy_json["verification-results"]["errors"], 1);
+    assert!(
+        fs::read_to_string(stage.join("verify.policy.stderr"))
+            .unwrap()
+            .contains("postcondition not satisfied in reserve_units")
+    );
+    assert_eq!(
+        fs::read_to_string(stage.join("verify.policy.exit")).unwrap(),
+        "1\n"
+    );
+
+    // Second proof (`verify.adapter-receipt`) has its own separate files
+    let adapter_json: Value =
+        serde_json::from_slice(&fs::read(stage.join("verify.adapter-receipt.json")).unwrap())
+            .unwrap();
+    assert_eq!(adapter_json["verification-results"]["success"], true);
+    assert_eq!(
+        fs::read_to_string(stage.join("verify.adapter-receipt.exit")).unwrap(),
+        "0\n"
+    );
+
+    // Temporary .rlib and .rlib.d artifacts for both operations must be deleted
+    for leftover in [
+        "verify.policy.rlib",
+        "verify.policy.rlib.d",
+        "verify.adapter-receipt.rlib",
+        "verify.adapter-receipt.rlib.d",
+    ] {
+        assert!(
+            !stage.join(leftover).exists(),
+            "temporary compiler output {leftover} was not deleted"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&stage);
+}
+
+#[test]
+fn rehearse_reports_docker_stderr_fails_on_down_failure_and_uses_0700_mode_issue_29() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = ensure_openchrono_built_for_subcommands();
+    let tmp = tempfile::tempdir().unwrap();
+    let cd_dir = tmp.path().join("chrono-cd");
+    fs::create_dir_all(cd_dir.join("dev")).unwrap();
+    fs::write(cd_dir.join("docker-compose.yml"), "services: {}\n").unwrap();
+    fs::write(cd_dir.join("dev/idp-seed.json"), "{}\n").unwrap();
+    let cd_canon = cd_dir.canonicalize().unwrap();
+
+    let bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let fake_docker = bin_dir.join("docker");
+    let fake_curl = bin_dir.join("curl");
+
+    fs::write(
+        &fake_docker,
+        format!(
+            r#"#!/bin/sh
+CD_ROOT={:?}
+if [ "$1" = "context" ] && [ "$2" = "show" ]; then
+  echo "desktop-linux"
+  exit 0
+fi
+if [ "$1" = "context" ] && [ "$2" = "inspect" ]; then
+  printf '[{{"Endpoints":{{"docker":{{"Host":"unix:///var/run/docker.sock"}}}}}}]\n'
+  exit 0
+fi
+if [ "$3" = "buildx" ] && [ "$4" = "inspect" ]; then
+  printf 'Name: default\nDriver: docker\nNodes:\nEndpoint: desktop-linux\n'
+  exit 0
+fi
+if [ "$3" = "ps" ]; then
+  exit 0
+fi
+if [ "$3" = "compose" ]; then
+  proj=""
+  sub=""
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "-p" ]; then proj="$a"; fi
+    case "$a" in config|up|port|down) sub="$a" ;; esac
+    prev="$a"
+  done
+  case "$sub" in
+    config)
+      cat <<EOF
+{{"name":"$proj","networks":{{"default":{{"name":"${{proj}}_default","external":false}}}},"services":{{"chrono-cd":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile"}},"ports":[{{"host_ip":"127.0.0.1","target":8080,"published":null}}],"environment":{{"CHRONO_CD_KUBE_BACKEND":"fake","CHRONO_CD_ATLAS_BACKEND":"fake","NYXID_BASE_URL":"http://fake-idp:9000","CHRONO_CD_MONGODB_URI":"mongodb://mongo:27017"}}}},"fake-idp":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile.fake-idp"}},"ports":[{{"host_ip":"127.0.0.1","target":9000,"published":null}}],"volumes":[{{"type":"bind","source":"$CD_ROOT/dev","target":"/seed","read_only":true}}]}},"mongo":{{"image":"mongo:7"}}}}}}
+EOF
+      exit 0
+      ;;
+    up)
+      if [ "$FAKE_DOCKER_FAIL" = "up" ]; then
+        echo "failed to solve: base image not found" >&2
+        exit 1
+      fi
+      exit 0
+      ;;
+    port)
+      for last; do :; done
+      if [ "$last" = "8080" ]; then echo "127.0.0.1:48080"; else echo "127.0.0.1:49000"; fi
+      exit 0
+      ;;
+    down)
+      if [ "$FAKE_DOCKER_FAIL" = "down" ]; then
+        echo "Error response from daemon: volume in use" >&2
+        exit 1
+      fi
+      exit 0
+      ;;
+  esac
+fi
+exit 1
+"#,
+            cd_canon.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_docker, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let patch_count_file = tmp.path().join("patch_count");
+    let get_app_count_file = tmp.path().join("get_app_count");
+    let image = format!("ghcr.io/chronoai/preview@sha256:{}", "a".repeat(64));
+    let digest_part = format!("sha256:{}", "a".repeat(64));
+
+    fs::write(
+        &fake_curl,
+        format!(
+            r#"#!/bin/sh
+PATCH_FILE={:?}
+GET_FILE={:?}
+IMG={:?}
+DIG={:?}
+out=""
+method="GET"
+url=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--output" ]; then out="$a"; fi
+  if [ "$prev" = "--request" ]; then method="$a"; fi
+  case "$a" in http://*) url="$a" ;; esac
+  prev="$a"
+done
+case "$url" in
+  */.well-known/jwks.json) printf '{{}}\n'; exit 0 ;;
+  */readyz) printf '{{"status":"ok"}}\n'; exit 0 ;;
+  */dev/token) printf '{{"token":"synthetic-rehearsal-session"}}\n'; exit 0 ;;
+esac
+cat >/dev/null
+case "$method $url" in
+  "GET "*/api/v1/account)
+    printf '{{"can_deploy":true,"is_admin":false}}' > "$out"
+    printf '200'
+    ;;
+  "GET "*/api/v1/projects/rehearsal/apps/preview/status)
+    printf '{{"phase":"Running","services":{{"web":{{"pods":[{{"name":"web-0"}}]}}}}}}' > "$out"
+    printf '200'
+    ;;
+  "GET "*/api/v1/projects/rehearsal/apps/preview)
+    if [ ! -f "$GET_FILE" ]; then
+      echo 1 > "$GET_FILE"
+      printf '{{"error":"app_not_found"}}' > "$out"
+      printf '404'
+    else
+      printf '{{"generation":2,"owner":"person:dev-user","project":"rehearsal","name":"preview","spec":{{"services":{{"web":{{"image":"%s","image_digest":"%s","health_path":"/healthz","routes":["/"],"port":8080}}}}}}}}' "$IMG" "$DIG" > "$out"
+      printf '200'
+    fi
+    ;;
+  "PUT "*/api/v1/projects/rehearsal/apps/preview)
+    printf '{{"generation":1,"owner":"person:dev-user","project":"rehearsal","name":"preview"}}' > "$out"
+    printf '201'
+    ;;
+  "PATCH "*/api/v1/projects/rehearsal/apps/preview)
+    if [ ! -f "$PATCH_FILE" ]; then
+      echo 1 > "$PATCH_FILE"
+      printf '{{"generation":2}}' > "$out"
+      printf '200'
+    else
+      printf '{{"error":"stale_generation"}}' > "$out"
+      printf '409'
+    fi
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+"#,
+            patch_count_file.to_str().unwrap(),
+            get_app_count_file.to_str().unwrap(),
+            image,
+            digest_part
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_curl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let test_path = format!("{}:{orig_path}", bin_dir.display());
+
+    // 1. Failing `docker compose up` reports Docker's stderr, saves it in 0700 evidence dir, and exits 2
+    let up_fail = Command::new(&bin)
+        .args(["rehearse", "--run", cd_canon.to_str().unwrap(), &image])
+        .env("PATH", &test_path)
+        .env("FAKE_DOCKER_FAIL", "up")
+        .env_remove("DOCKER_HOST")
+        .env_remove("BUILDX_BUILDER")
+        .output()
+        .unwrap();
+    assert_eq!(up_fail.status.code(), Some(2));
+    let up_stderr = String::from_utf8_lossy(&up_fail.stderr);
+    assert!(
+        up_stderr.contains("failed to solve: base image not found"),
+        "expected Docker failure message in stderr, got:\n{up_stderr}"
+    );
+    let stage1 = PathBuf::from(
+        up_stderr
+            .lines()
+            .find_map(|l| l.split("evidence: ").nth(1))
+            .expect("rehearsal evidence path")
+            .trim(),
+    );
+    assert_eq!(
+        fs::metadata(&stage1).unwrap().permissions().mode() & 0o777,
+        0o700,
+        "rehearse evidence directory must have mode 0700"
+    );
+    assert!(
+        fs::read_to_string(stage1.join("compose-up.stderr"))
+            .unwrap()
+            .contains("failed to solve: base image not found")
+    );
+    let _ = fs::remove_dir_all(&stage1);
+
+    // 2. Failing `docker compose down` at the end of rehearsal MUST return exit 2 (not 0!) and surface Docker's message
+    let down_fail = Command::new(&bin)
+        .args(["rehearse", "--run", cd_canon.to_str().unwrap(), &image])
+        .env("PATH", &test_path)
+        .env("FAKE_DOCKER_FAIL", "down")
+        .env_remove("DOCKER_HOST")
+        .env_remove("BUILDX_BUILDER")
+        .output()
+        .unwrap();
+    assert_eq!(
+        down_fail.status.code(),
+        Some(2),
+        "failed docker compose down must exit 2, stdout={}, stderr={}",
+        String::from_utf8_lossy(&down_fail.stdout),
+        String::from_utf8_lossy(&down_fail.stderr)
+    );
+    let down_stderr = String::from_utf8_lossy(&down_fail.stderr);
+    assert!(
+        down_stderr.contains("volume in use") && down_stderr.contains("compose-down.stderr"),
+        "expected Docker down error and evidence file in stderr, got:\n{down_stderr}"
+    );
+    let stage2 = PathBuf::from(
+        down_stderr
+            .lines()
+            .find_map(|l| l.split("evidence: ").nth(1))
+            .expect("rehearsal evidence path")
+            .trim(),
+    );
+    assert!(
+        fs::read_to_string(stage2.join("compose-down.stderr"))
+            .unwrap()
+            .contains("volume in use")
+    );
+    let _ = fs::remove_dir_all(&stage2);
+}

@@ -1,14 +1,22 @@
-//! Bounded child-process execution with dedicated process-group cleanup, POSIX signal
-//! forwarding (`SIGINT`, `SIGTERM`, `SIGHUP`), and shared incremental output buffers.
+//! Bounded child-process execution with dedicated process-group cleanup, two-stage
+//! `SIGTERM` -> `SIGKILL` escalation for nested tools, POSIX signal forwarding
+//! (`SIGINT`, `SIGTERM`, `SIGHUP`), and shared incremental output buffers.
 //!
-//! Note on OS signal limits: `SIGKILL` (and `SIGSTOP`) cannot be intercepted or handled
-//! in user space on POSIX; if an external supervisor sends `SIGKILL` directly to `openchrono`,
-//! only a parent process-group/cgroup kill reaches separate child process groups.
+//! Note on OS and upstream runner limits:
+//! - `SIGKILL` (and `SIGSTOP`) cannot be intercepted or handled in user space on POSIX; if an
+//!   external supervisor sends `SIGKILL` directly to `openchrono`, only a parent
+//!   process-group/cgroup kill reaches separate child process groups.
+//! - Two-stage `SIGTERM` -> `SIGKILL` escalation cleanly stops nested tools that manage their
+//!   own child process groups (such as a bounded step invoking `openchrono gates` directly).
+//!   However, when `openchrono check` invokes `chrono-harness check` (`0.4.1`), Chrono Harness
+//!   spawns `chrono-judge-ci`, `chrono-judge-projects` and project operation processes in
+//!   separate groups without forwarding `SIGINT`/`SIGTERM` to them; cleaning up that intermediate
+//!   chain is tracked upstream in `chrono-harness/chrono-harness-runner#621`.
 
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, Once, mpsc};
 use std::thread;
@@ -26,6 +34,8 @@ pub struct BoundedProcessOutput {
 const MAX_TRACKED_PGIDS: usize = 32;
 const GRACE_DRAIN_AFTER_EXIT: Duration = Duration::from_millis(40);
 const FINAL_DRAIN_AFTER_KILL: Duration = Duration::from_millis(250);
+const CHILD_TERM_GRACE_NORMAL: Duration = Duration::from_millis(2000);
+const CHILD_TERM_GRACE_INTERRUPTED: Duration = Duration::from_millis(500);
 
 #[allow(
     clippy::declare_interior_mutable_const,
@@ -36,15 +46,20 @@ static ACTIVE_PGIDS: [AtomicI32; MAX_TRACKED_PGIDS] = [ZERO_PGID; MAX_TRACKED_PG
 static INTERRUPTED_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static SIGNAL_INIT: Once = Once::new();
 
-// verus-boundary 9461de4e5c576438d61032435c90ee4d0627409c90b340dbd959651981f1f547 mechanical: async-signal-safe POSIX handler for SIGINT, SIGTERM and SIGHUP that scans active child process groups, records the signal and kills them.
+// verus-boundary 5e78606103f8ae2100ecaf2d9fc795ea158bd586b69eabe7940b87cf21759fbb mechanical: async-signal-safe POSIX handler for SIGINT, SIGTERM and SIGHUP that scans active child process groups and dispatches SIGTERM on first arrival (escalating to SIGKILL on repeated signal) so nested tools can clean up their own child groups.
 extern "C" fn termination_signal_handler(sig: libc::c_int) {
     let prev = INTERRUPTED_SIGNAL.swap(sig, Ordering::SeqCst);
+    let forward_sig = if prev == 0 {
+        libc::SIGTERM
+    } else {
+        libc::SIGKILL
+    };
     for slot in &ACTIVE_PGIDS {
         let pgid = slot.load(Ordering::SeqCst);
         if pgid > 0 {
             // SAFETY: `libc::kill` is async-signal-safe under POSIX.
             unsafe {
-                let _ = libc::kill(-pgid, libc::SIGKILL);
+                let _ = libc::kill(-pgid, forward_sig);
             }
         }
     }
@@ -78,15 +93,57 @@ pub fn interrupted_signal() -> Option<i32> {
     if sig != 0 { Some(sig) } else { None }
 }
 
-// verus-boundary 632f60ebeed5488e371c736a212aee1fca32d3ed537055d06951b9d36c869b5b mechanical: checks positive process-group ID and dispatches POSIX SIGKILL to `-pid` so child and grandchild processes terminate together.
-pub fn kill_process_group(pgid: u32) {
-    if let Ok(pid) = i32::try_from(pgid) {
-        if pid > 0 {
-            unsafe {
-                let _ = libc::kill(-pid, libc::SIGKILL);
-            }
-        }
+// verus-boundary faab25a69132b7f5789cdcd11962776701e12d43740fbd7b17043ffb15ec2f58 mechanical: checks whether a termination signal was recorded to map unwinding cleanup to a shorter 500ms SIGTERM grace window so an outer 2s caller never races with inner cleanup.
+fn current_term_grace() -> Duration {
+    if interrupted_signal().is_some() {
+        CHILD_TERM_GRACE_INTERRUPTED
+    } else {
+        CHILD_TERM_GRACE_NORMAL
     }
+}
+
+// verus-boundary 702f4f87555863f57591a2e780d54c77c3f9ba6c00ae3d3f7ea46de632c54c0d mechanical: dispatches POSIX SIGTERM to `-pid`, polls `try_wait` and `kill(-pid, 0)` across `grace`, and escalates to SIGKILL only if members of the process group remain alive.
+fn terminate_child_and_group(mut child: Option<&mut Child>, pgid: u32, grace: Duration) {
+    let Ok(pid) = i32::try_from(pgid) else {
+        return;
+    };
+    if pid <= 0 {
+        return;
+    }
+    if let Some(c) = child.as_deref_mut() {
+        let _ = c.try_wait();
+    }
+    if unsafe { libc::kill(-pid, 0) } != 0 {
+        return;
+    }
+    unsafe {
+        let _ = libc::kill(-pid, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + grace;
+    loop {
+        if let Some(c) = child.as_deref_mut() {
+            let _ = c.try_wait();
+        }
+        if unsafe { libc::kill(-pid, 0) } != 0 {
+            return;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    unsafe {
+        let _ = libc::kill(-pid, libc::SIGKILL);
+    }
+    if let Some(c) = child {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+}
+
+// verus-boundary 536035bdb32590159515bc1dedb1ccaf673f79a8c07a56a435881e4fb21982f5 mechanical: terminates a child process group with two-stage SIGTERM -> SIGKILL escalation so nested process groups and temporary workspaces clean up before forced kill.
+pub fn kill_process_group(pgid: u32) {
+    terminate_child_and_group(None, pgid, current_term_grace());
 }
 
 struct ActivePgidGuard {
@@ -95,7 +152,7 @@ struct ActivePgidGuard {
 }
 
 impl ActivePgidGuard {
-    // verus-boundary e063cd98288d0e1702e74fb8de2ffdb56f279221dd78ea21675e2ebdffde9916 mechanical: scans the lock-free `ACTIVE_PGIDS` table to register a spawned child process group and immediately kills it if a signal raced with `spawn`.
+    // verus-boundary e063cd98288d0e1702e74fb8de2ffdb56f279221dd78ea21675e2ebdffde9916 mechanical: scans the lock-free `ACTIVE_PGIDS` table to register a spawned child process group and immediately terminates it if a signal raced with `spawn`.
     fn register(pgid: u32) -> Self {
         let mut slot_idx = None;
         if let Ok(pid_i32) = i32::try_from(pgid) {
@@ -119,7 +176,7 @@ impl ActivePgidGuard {
 }
 
 impl Drop for ActivePgidGuard {
-    // verus-boundary 0daa3cac598a67f3c9f3aedcd34b24cf8e8ce9ddab10eccd1ce2fab64a94d232 mechanical: checks whether an `ACTIVE_PGIDS` slot was claimed, kills any remaining background processes in the child's process group, and clears the slot on scope exit.
+    // verus-boundary 0daa3cac598a67f3c9f3aedcd34b24cf8e8ce9ddab10eccd1ce2fab64a94d232 mechanical: checks whether an `ACTIVE_PGIDS` slot was claimed, gracefully terminates any remaining background processes in the child's process group, and clears the slot on scope exit.
     fn drop(&mut self) {
         kill_process_group(self.pgid);
         if let Some(idx) = self.slot_idx {
@@ -162,7 +219,7 @@ fn drain_stream_incremental<R: Read>(
     let _ = done_tx.send(());
 }
 
-// verus-boundary fef567a96f46407c114640b4a06a7f8c1dc15c70de06a1f289b296829616523e mechanical: spawns a command in its own process group (`process_group(0)`), tracks it for POSIX signal cleanup, streams stdout/stderr incrementally into shared buffers, and terminates the entire process group on normal exit, timeout, overflow or interruption.
+// verus-boundary 83d645d0b24a86e2c12a4fe7b16ce14bd728ca39a92424a9d8f4c5190878425e mechanical: spawns a command in its own process group (`process_group(0)`), tracks it for POSIX signal cleanup, streams stdout/stderr incrementally into shared buffers, and terminates the entire process group with SIGTERM -> SIGKILL escalation on normal exit, timeout, overflow or interruption.
 pub fn run_bounded_process(
     argv: &[String],
     cwd: Option<&Path>,
@@ -244,9 +301,7 @@ pub fn run_bounded_process(
 
     let exit_code = loop {
         if let Some(sig) = interrupted_signal() {
-            kill_process_group(pgid);
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_child_and_group(Some(&mut child), pgid, current_term_grace());
             return Err(format!("Interrupted by signal {sig}"));
         }
         if out_done_rx.try_recv().is_ok() {
@@ -256,16 +311,14 @@ pub fn run_bounded_process(
             err_eof = true;
         }
         if out_exceeded.load(Ordering::SeqCst) || err_exceeded.load(Ordering::SeqCst) {
-            kill_process_group(pgid);
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_child_and_group(Some(&mut child), pgid, current_term_grace());
             break None;
         }
 
         match child.try_wait() {
             Ok(Some(status)) => {
                 if let Some(sig) = interrupted_signal() {
-                    kill_process_group(pgid);
+                    terminate_child_and_group(None, pgid, current_term_grace());
                     return Err(format!("Interrupted by signal {sig}"));
                 }
                 break status.code();
@@ -273,17 +326,13 @@ pub fn run_bounded_process(
             Ok(None) => {
                 if Instant::now() >= deadline {
                     timed_out = true;
-                    kill_process_group(pgid);
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    terminate_child_and_group(Some(&mut child), pgid, current_term_grace());
                     break None;
                 }
                 thread::sleep(Duration::from_millis(10));
             }
             Err(e) => {
-                kill_process_group(pgid);
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_child_and_group(Some(&mut child), pgid, current_term_grace());
                 return Err(format!("Failed waiting on {}: {e}", argv[0]));
             }
         }
@@ -297,7 +346,7 @@ pub fn run_bounded_process(
     if !err_eof {
         err_eof = err_done_rx.recv_timeout(GRACE_DRAIN_AFTER_EXIT).is_ok();
     }
-    kill_process_group(pgid);
+    terminate_child_and_group(None, pgid, current_term_grace());
     let final_deadline = Instant::now() + FINAL_DRAIN_AFTER_KILL;
     if !out_eof {
         let rem = final_deadline.saturating_duration_since(Instant::now());

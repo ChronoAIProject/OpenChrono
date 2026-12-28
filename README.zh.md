@@ -5,7 +5,7 @@
 **OpenChrono** 是面向 **Codex**、**Claude Code**、**Antigravity (`agy`)** 等主流插件客户端的 ChronoAI 跨平台工程插件与形式化验证配套 CLI（`openchrono`），围绕 **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)**、ChronoAI 共享基础设施（`NyxID`、`chrono-cd`）与标准 Rust/Verus/Web 技术栈构建。
 
 - **仓库职责边界**：跨语言通用的变更图选测、工作树生命周期、PR 策略与进程回执执行由上游 **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)** 负责；`OpenChrono` 承载 ChronoAI 专属基础设施规范（`NyxID`、`chrono-cd`、Rust + 严格 Verus + Web 架构约束）、8 个生命周期技能插件，以及 `openchrono` 二进制工具（`gates`、`logs`、`plan`、`check`、`verus`、`rehearse`、`kit`）。
-- **支持平台与语言约束**：`openchrono` 全部使用 Rust 编写并用严格 Verus 证明核心决策（仅 `.chrono-harness/ci/bootstrap.sh` 使用 `sh` 安装工具，零 Python 代码）。预编译二进制仅支持 **`linux-x86_64`** 与 **`macos-aarch64`**；若未安装 `openchrono` 或当前平台不受支持，技能会明确报告并停止，绝不将未执行的门禁视为通过。
+- **支持平台与语言约束**：`openchrono` 全部使用 Rust 编写并用严格 Verus 证明核心决策（`sh` 仅用于 `.chrono-harness/ci/bootstrap.sh`、`.chrono-harness/install-tools.sh` 与 `.chrono-harness/installer/fetch.sh` 这三个工具安装引导脚本，零 Python 与 Node.js 代码）。预编译二进制仅支持 **`linux-x86_64`** 与 **`macos-aarch64`**；若未安装 `openchrono` 或当前平台不受支持，技能会明确报告并停止，绝不将未执行的门禁视为通过。
 
 ## “安装插件”与“仓库接入”分别带来什么
 

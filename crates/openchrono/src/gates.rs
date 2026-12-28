@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -725,7 +726,7 @@ fn verus_error_hits_target_function(
     combined.contains(fn_name)
 }
 
-// verus-boundary b5f69add557c009f247cb39719038677341db540232c99ddacc7992775c6326b Validates control IDs via verified_paths::is_valid_safe_id, mutates disposable workspace copies, attributes Verus failures to the target function span via verified_mutants::classify_proof_control_process, and verifies non-vacuous postconditions via verified_mutants::is_proof_control_verified.
+// verus-boundary 01ae3f0fdca96d07a50fdf6e34ee78e9b8ea5740dba3849d2286c4b6144c0c0d Validates control IDs via verified_paths::is_valid_safe_id, mutates disposable workspace copies, attributes Verus failures to the target function span via verified_mutants::classify_proof_control_process, and verifies non-vacuous postconditions via verified_mutants::is_proof_control_verified.
 pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Result<Value, String> {
     if controls.is_empty() {
         return Err("'proof_controls' must be a non-empty list.".to_owned());
@@ -733,6 +734,7 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
     let mut seen_ids = BTreeSet::new();
     let tmp = tempfile::Builder::new()
         .prefix("openchrono-proof-controls-")
+        .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
         .map_err(|e| format!("Failed creating temporary directory: {e}"))?;
 
@@ -895,7 +897,7 @@ fn inspect_mutant_test_output(
     }
 }
 
-// verus-boundary 466d41e536358af9895121025c1b110f5397f613a5f2025b023ef0f288812295 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, runs unchanged baseline tests first, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary 82838a640e5345ed2b42d5386bb1b7461501be686a125f87ca9a41ed1c211598 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, runs unchanged baseline tests first, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -946,6 +948,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
 
     let tmp = tempfile::Builder::new()
         .prefix("openchrono-unit-mutants-")
+        .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
         .map_err(|e| format!("Failed creating temporary directory: {e}"))?;
     let shared_target = tmp.path().join("cargo-target");

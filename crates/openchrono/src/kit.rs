@@ -3,7 +3,10 @@
 
 use crate::json_strict::parse_json_strict;
 use crate::process_runner::run_bounded_process;
-use crate::verified_receipts::is_git_commit_oid;
+use crate::verified_receipts::{
+    PluginManifestFacts, PluginSkillFacts, admit_markdown_links, admit_plugin_manifests,
+    admit_plugin_skills, admit_skill_roster, is_git_commit_oid,
+};
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
@@ -269,8 +272,12 @@ fn normalize_posix_path(base_dir: &str, dest: &str) -> String {
     }
 }
 
-// verus-boundary 95c2fe55b1b188e22458911034d0b1ed4633dfb5f343bdfc36ad9084c5648721 mechanical: checks all relative Markdown links and `#heading` anchors across the plugin bundle.
+// verus-boundary b4de2d58c5968c695488291e1bde030e19d7b5c000e4f20eb82da35be59705d3 Scans all relative Markdown links and `#heading` anchors across the plugin bundle and delegates admission to verified_receipts::admit_markdown_links.
 fn check_links(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+    let mut broken_files = 0usize;
+    let mut broken_anchors = 0usize;
+    let mut first_err: Option<String> = None;
+
     for (path, content) in files {
         if !path.ends_with(".md") {
             continue;
@@ -302,9 +309,13 @@ fn check_links(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
                 normalize_posix_path(base_dir, dest)
             };
             let Some(target_bytes) = files.get(&target) else {
-                return Err(format!(
-                    "{path}: link outside plugin or missing file: {href}"
-                ));
+                broken_files += 1;
+                if first_err.is_none() {
+                    first_err = Some(format!(
+                        "{path}: link outside plugin or missing file: {href}"
+                    ));
+                }
+                continue;
             };
             if let Some(anchor) = anchor_opt {
                 if !anchor.is_empty() {
@@ -322,16 +333,22 @@ fn check_links(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
                         })
                         .collect();
                     if !anchors.contains(anchor) {
-                        return Err(format!("{path}: missing heading: {href}"));
+                        broken_anchors += 1;
+                        if first_err.is_none() {
+                            first_err = Some(format!("{path}: missing heading: {href}"));
+                        }
                     }
                 }
             }
         }
     }
+    if !admit_markdown_links(broken_files, broken_anchors) {
+        return Err(first_err.unwrap_or_else(|| "Broken Markdown link in plugin bundle".to_owned()));
+    }
     Ok(())
 }
 
-// verus-boundary e85f97ba8be6450de7a120deb328d865da99cc9db3c549941c7e3f8df4a5cc33 mechanical: validates Agent Plugins 1.0.0 `plugin.json`, `.claude-plugin/*` and `plugins/marketplace.json` manifests.
+// verus-boundary e0431d80be1c90d376d48ca53d95bb28980d53bfcbfa9abbf03fd86b53b486cd Extracts Agent Plugins 1.0.0 `plugin.json`, `.claude-plugin/*` and `plugins/marketplace.json` fields and delegates validation to verified_receipts::admit_plugin_manifests.
 fn check_manifests(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
     let parse_one = |name: &str| -> Result<Value, String> {
         let txt =
@@ -343,82 +360,111 @@ fn check_manifests(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
     let claude_mp = parse_one(".claude-plugin/marketplace.json")?;
     let codex_mp = parse_one("plugins/marketplace.json")?;
 
-    if root_manifest.get("$schema").and_then(Value::as_str)
-        != Some("https://agent-plugins.org/schemas/1.0.0/plugin.schema.json")
-    {
-        return Err("plugin.json must declare the Agent Plugins 1.0.0 $schema".to_owned());
-    }
-    let Some(version) = root_manifest
+    let root_has_agent_plugins_schema = root_manifest.get("$schema").and_then(Value::as_str)
+        == Some("https://agent-plugins.org/schemas/1.0.0/plugin.schema.json");
+    let version_opt = root_manifest
         .get("version")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    else {
-        return Err("plugin.json must declare name 'openchrono' and a version string".to_owned());
+        .filter(|s| !s.is_empty());
+    let root_name_is_openchrono =
+        root_manifest.get("name").and_then(Value::as_str) == Some("openchrono");
+    let claude_name_is_openchrono =
+        claude_manifest.get("name").and_then(Value::as_str) == Some("openchrono");
+    let claude_version_matches_root = version_opt.is_some()
+        && claude_manifest.get("version").and_then(Value::as_str) == version_opt;
+
+    let claude_plugins = claude_mp.get("plugins").and_then(Value::as_array);
+    let claude_mp_single_plugin = claude_plugins.is_some_and(|p| p.len() == 1);
+    let claude_p0 = claude_plugins.and_then(|p| p.first());
+    let claude_mp_name_is_openchrono = claude_p0
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+        == Some("openchrono");
+    let claude_mp_source_is_dot_slash = claude_p0
+        .and_then(|p| p.get("source"))
+        .and_then(Value::as_str)
+        == Some("./");
+
+    let codex_plugins = codex_mp.get("plugins").and_then(Value::as_array);
+    let codex_mp_single_plugin = codex_plugins.is_some_and(|p| p.len() == 1);
+    let codex_p0 = codex_plugins.and_then(|p| p.first());
+    let codex_mp_name_is_openchrono =
+        codex_p0.and_then(|p| p.get("name")).and_then(Value::as_str) == Some("openchrono");
+    let codex_mp_source_is_local_dot_slash =
+        codex_p0.and_then(|p| p.get("source")) == Some(&json!({"source": "local", "path": "./"}));
+
+    let facts = PluginManifestFacts {
+        root_has_agent_plugins_schema,
+        root_has_nonempty_version: version_opt.is_some(),
+        root_name_is_openchrono,
+        claude_name_is_openchrono,
+        claude_version_matches_root,
+        claude_mp_single_plugin,
+        claude_mp_name_is_openchrono,
+        claude_mp_source_is_dot_slash,
+        codex_mp_single_plugin,
+        codex_mp_name_is_openchrono,
+        codex_mp_source_is_local_dot_slash,
     };
-    if root_manifest.get("name").and_then(Value::as_str) != Some("openchrono") {
-        return Err("plugin.json must declare name 'openchrono' and a version string".to_owned());
-    }
-    if claude_manifest.get("name").and_then(Value::as_str) != Some("openchrono")
-        || claude_manifest.get("version").and_then(Value::as_str) != Some(version)
-    {
-        return Err(
-            ".claude-plugin/plugin.json must match plugin.json name and version".to_owned(),
-        );
-    }
-    let Some(claude_plugins) = claude_mp.get("plugins").and_then(Value::as_array) else {
-        return Err(
-            ".claude-plugin/marketplace.json must declare one openchrono plugin".to_owned(),
-        );
-    };
-    if claude_plugins.len() != 1 {
-        return Err(
-            ".claude-plugin/marketplace.json must declare one openchrono plugin".to_owned(),
-        );
-    }
-    if claude_plugins[0].get("name").and_then(Value::as_str) != Some("openchrono")
-        || claude_plugins[0].get("source").and_then(Value::as_str) != Some("./")
-    {
-        return Err(".claude-plugin/marketplace.json must target root './'".to_owned());
-    }
-    let Some(codex_plugins) = codex_mp.get("plugins").and_then(Value::as_array) else {
-        return Err("plugins/marketplace.json must declare one openchrono plugin".to_owned());
-    };
-    if codex_plugins.len() != 1 {
-        return Err("plugins/marketplace.json must declare one openchrono plugin".to_owned());
-    }
-    if codex_plugins[0].get("name").and_then(Value::as_str) != Some("openchrono")
-        || codex_plugins[0].get("source") != Some(&json!({"source": "local", "path": "./"}))
-    {
+    if !admit_plugin_manifests(&facts) {
+        if !facts.root_has_agent_plugins_schema {
+            return Err("plugin.json must declare the Agent Plugins 1.0.0 $schema".to_owned());
+        }
+        if !facts.root_has_nonempty_version || !facts.root_name_is_openchrono {
+            return Err(
+                "plugin.json must declare name 'openchrono' and a version string".to_owned(),
+            );
+        }
+        if !facts.claude_name_is_openchrono || !facts.claude_version_matches_root {
+            return Err(
+                ".claude-plugin/plugin.json must match plugin.json name and version".to_owned(),
+            );
+        }
+        if !facts.claude_mp_single_plugin {
+            return Err(
+                ".claude-plugin/marketplace.json must declare one openchrono plugin".to_owned(),
+            );
+        }
+        if !facts.claude_mp_name_is_openchrono || !facts.claude_mp_source_is_dot_slash {
+            return Err(".claude-plugin/marketplace.json must target root './'".to_owned());
+        }
+        if !facts.codex_mp_single_plugin {
+            return Err("plugins/marketplace.json must declare one openchrono plugin".to_owned());
+        }
         return Err("plugins/marketplace.json must target local root './'".to_owned());
     }
     Ok(())
 }
 
-// verus-boundary a5efb20871ffb7a74b00fca4f513b008c3e9056a58550808a5f9f64476cfaf2e mechanical: validates bilingual README cross-links, Chrono Harness link, guideline links and all 8 `SKILL.md` frontmatters.
+// verus-boundary 86426df0b8da6ef64388274cd84d990877b45a9f0318d7f54094eb34d113139b Checks bilingual README cross-links, Chrono Harness link, guideline links and all 8 `SKILL.md` frontmatters via verified_receipts::admit_plugin_skills.
 fn check_skills(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
     let readme_en = std::str::from_utf8(&files["README.md"])
         .map_err(|_| "README.md: invalid UTF-8".to_owned())?;
     let readme_zh = std::str::from_utf8(&files["README.zh.md"])
         .map_err(|_| "README.zh.md: invalid UTF-8".to_owned())?;
 
-    if !readme_en.contains("[简体中文](README.zh.md)") {
-        return Err("README.md must link to README.zh.md".to_owned());
-    }
-    if !readme_zh.contains("[English](README.md)") {
-        return Err("README.zh.md must link to README.md".to_owned());
-    }
-    if !readme_en.contains("https://github.com/chrono-harness/chrono-harness-main") {
-        return Err("README.md must link to Chrono Harness".to_owned());
-    }
-    if !readme_zh.contains("https://github.com/chrono-harness/chrono-harness-main") {
-        return Err("README.zh.md must link to Chrono Harness".to_owned());
-    }
+    let en_links_to_zh = readme_en.contains("[简体中文](README.zh.md)");
+    let zh_links_to_en = readme_zh.contains("[English](README.md)");
+    let en_links_to_chrono_harness =
+        readme_en.contains("https://github.com/chrono-harness/chrono-harness-main");
+    let zh_links_to_chrono_harness =
+        readme_zh.contains("https://github.com/chrono-harness/chrono-harness-main");
+
+    let mut missing_guideline_links = 0usize;
+    let mut invalid_frontmatters = 0usize;
+    let mut missing_readme_skill_links = 0usize;
+    let mut missing_shared_guideline_refs = 0usize;
+    let mut first_err: Option<String> = None;
+
     for guideline in GUIDELINES {
         let needle = format!("]({guideline})");
         if !readme_en.contains(&needle) || !readme_zh.contains(&needle) {
-            return Err(format!(
-                "{guideline}: missing shared guideline link in README.md or README.zh.md"
-            ));
+            missing_guideline_links += 1;
+            if first_err.is_none() {
+                first_err = Some(format!(
+                    "{guideline}: missing shared guideline link in README.md or README.zh.md"
+                ));
+            }
         }
     }
     for name in SKILLS {
@@ -435,26 +481,60 @@ fn check_skills(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
             .strip_prefix("description: ")
             .is_some_and(|rest| !rest.is_empty() && !rest.starts_with(char::is_whitespace));
         if l0 != "---" || l1 != expected_name || !desc_ok || l3 != "---" {
-            return Err(format!(
-                "{name}: expected matching name and single-line description"
-            ));
+            invalid_frontmatters += 1;
+            if first_err.is_none() {
+                first_err = Some(format!(
+                    "{name}: expected matching name and single-line description"
+                ));
+            }
         }
         let skill_link = format!("]({path})");
         if !readme_en.contains(&skill_link) || !readme_zh.contains(&skill_link) {
-            return Err(format!(
-                "{name}: missing workflow link in README.md or README.zh.md"
-            ));
+            missing_readme_skill_links += 1;
+            if first_err.is_none() {
+                first_err = Some(format!(
+                    "{name}: missing workflow link in README.md or README.zh.md"
+                ));
+            }
         }
         if !text.contains("../../guidelines/") {
-            return Err(format!(
-                "{name}: expected reference to shared ../../guidelines/"
-            ));
+            missing_shared_guideline_refs += 1;
+            if first_err.is_none() {
+                first_err = Some(format!(
+                    "{name}: expected reference to shared ../../guidelines/"
+                ));
+            }
         }
+    }
+
+    if !admit_plugin_skills(&PluginSkillFacts {
+        en_links_to_zh,
+        zh_links_to_en,
+        en_links_to_chrono_harness,
+        zh_links_to_chrono_harness,
+        missing_guideline_links,
+        invalid_frontmatters,
+        missing_readme_skill_links,
+        missing_shared_guideline_refs,
+    }) {
+        if !en_links_to_zh {
+            return Err("README.md must link to README.zh.md".to_owned());
+        }
+        if !zh_links_to_en {
+            return Err("README.zh.md must link to README.md".to_owned());
+        }
+        if !en_links_to_chrono_harness {
+            return Err("README.md must link to Chrono Harness".to_owned());
+        }
+        if !zh_links_to_chrono_harness {
+            return Err("README.zh.md must link to Chrono Harness".to_owned());
+        }
+        return Err(first_err.unwrap_or_else(|| "Invalid skill metadata".to_owned()));
     }
     Ok(())
 }
 
-// verus-boundary 4641f2273c520c3358ced3502facd68d592156896e6fbd76cf49ebf406925664 mechanical: loads and validates the complete OpenChrono plugin bundle from disk or a Git commit.
+// verus-boundary 4641f2273c520c3358ced3502facd68d592156896e6fbd76cf49ebf406925664 Loads and validates the complete OpenChrono plugin bundle from disk or a Git commit.
 pub fn validate_plugin(
     root: &Path,
     rev: Option<&str>,
@@ -466,7 +546,7 @@ pub fn validate_plugin(
     Ok(files)
 }
 
-// verus-boundary 8f85d35c2b1e66a22a9dcfa02154177f56a1be48f5eb2a1797584ef5c7b2805a mechanical: checks that `skills/*/SKILL.md` on disk matches the registered 8-skill roster and validates the bundle.
+// verus-boundary 567413b169654c3d9e7b2ac94b8b9256d9202d5ad7afc0c7b5b2844a29598502 Checks that `skills/*/SKILL.md` on disk matches the registered 8-skill roster via verified_receipts::admit_skill_roster and validates the bundle.
 pub fn check_checkout(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let skills_dir = root.join("skills");
     let mut found = BTreeSet::new();
@@ -481,8 +561,8 @@ pub fn check_checkout(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> 
         }
     }
     let expected: BTreeSet<String> = SKILLS.iter().map(|s| (*s).to_owned()).collect();
-    if found != expected {
-        let diff: Vec<String> = found.symmetric_difference(&expected).cloned().collect();
+    let diff: Vec<String> = found.symmetric_difference(&expected).cloned().collect();
+    if !admit_skill_roster(diff.len()) {
         return Err(format!("Review skill list: {diff:?}"));
     }
     validate_plugin(root, None)

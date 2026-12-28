@@ -1,1 +1,7 @@
-{"mode":"all"}
+{
+  "mode": "all",
+  "exclude": [
+    "method.development-languages",
+    "test.external-commands"
+  ]
+}

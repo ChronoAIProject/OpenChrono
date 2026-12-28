@@ -9,12 +9,15 @@ use crate::process_runner::run_bounded_process;
 use crate::verified_logs::{
     AgentIdentityFacts, AgentIdentityVerdict, AmbientEnvFacts, AmbientEnvVerdict, AppIdentityFacts,
     AppIdentityVerdict, ConnectionFacts, ConnectionVerdict, GrantExpiry, GrantRole,
-    MAX_DECLARED_ALLOWLIST, MAX_LOG_GROUPS, PersonGrantFacts, ViewerAccountFacts,
-    admit_declared_event, admit_declared_route, admit_person_grant, admit_viewer_account,
-    decide_agent_identity, decide_ambient_env, decide_app_identity, decide_service_connection,
-    is_dns_label, is_nyxid_identifier, is_nyxid_profile_name, is_projected_severity, is_safe_event,
+    LogReadPlanFacts, LogReadPlanVerdict, MAX_DECLARED_ALLOWLIST, MAX_LOG_GROUPS, PersonGrantFacts,
+    ViewerAccountFacts, admit_app_recheck_unchanged, admit_declared_event, admit_declared_route,
+    admit_non_viewer_account, admit_person_grant, admit_viewer_account, decide_agent_identity,
+    decide_ambient_env, decide_app_identity, decide_log_read_plan, decide_service_connection,
+    is_admitted_match_value_codepoints, is_dns_label, is_nyxid_identifier, is_nyxid_profile_name,
+    is_projected_severity, is_replica_pod_name as is_replica_pod, is_safe_event,
     is_safe_http_method, is_safe_http_status, is_safe_route_template, is_valid_declared_event_list,
-    is_valid_declared_route_list, verify_log_accounting,
+    is_valid_declared_route_list, is_valid_environment_selector as is_valid_environment,
+    verify_log_accounting,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -88,25 +91,6 @@ pub struct TargetRecord {
 
 pub type SubprocessResult = Result<(i32, Vec<u8>, Vec<u8>), Stop>;
 
-// verus-boundary b782b619b0711e097198c370b6fd857144f2d194cbc47033107ce0c591604725 mechanical: checks environment selector characters and rejects wildcard labels (`any`, `all`, `online`, `unknown`).
-fn is_valid_environment(s: &str) -> bool {
-    let b = s.as_bytes();
-    if b.is_empty() || b.len() > 128 {
-        return false;
-    }
-    if !(b[0].is_ascii_alphanumeric() || b[0] == b'_') {
-        return false;
-    }
-    if !b
-        .iter()
-        .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'.' || *c == b'-')
-    {
-        return false;
-    }
-    let lower = s.to_ascii_lowercase();
-    !matches!(lower.as_str(), "any" | "all" | "online" | "unknown")
-}
-
 // verus-boundary f50793c1689e36c22c860d5f77c5abaa93f41e170e56d4b1dae92bb76904a555 Checks pod service prefix, total length, and DNS label segments via verified_logs::is_dns_label.
 fn is_service_pod(name: &str, service: &str, single_label: bool) -> bool {
     let prefix = format!("{service}-");
@@ -117,24 +101,6 @@ fn is_service_pod(name: &str, service: &str, single_label: bool) -> bool {
         return false;
     }
     name.split('.').all(is_dns_label)
-}
-
-// verus-boundary e39272eb4d1e06d89467260cde87fe7f6170553a0b9773d6032ac79ce5523247 mechanical: checks Kubernetes Deployment/CronJob replica pod suffix `<stem>-[a-z0-9]+-[a-z0-9]+`.
-fn is_replica_pod(name: &str, stem: &str) -> bool {
-    let prefix = format!("{stem}-");
-    let Some(rest) = name.strip_prefix(&prefix) else {
-        return false;
-    };
-    let parts: Vec<&str> = rest.split('-').collect();
-    if parts.len() != 2 {
-        return false;
-    }
-    parts.iter().all(|seg| {
-        !seg.is_empty()
-            && seg
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-    })
 }
 
 // verus-boundary 7a1348fb8a91cc7b19a87857e65b388197a4cb9a729bd042afa6caf87f037777 mechanical: checks Gregorian calendar ranges and converts civil UTC timestamps to Unix epoch seconds.
@@ -484,19 +450,10 @@ fn load_events_file(path_str: &str) -> Result<Vec<String>, Stop> {
     Ok(out)
 }
 
-// verus-boundary 207a343900ed051cce72a7c3eb8cc18e408d761d8d6166a494dd1c581bf11f38 mechanical: checks bounded printable non-whitespace match filter values up to 255 characters.
+// verus-boundary 128121103f53f152b2aeea1fa5a46726d7f5ad4e0e250464d97e9a1f7e8f8f2d Collects Unicode scalar codepoints of a match filter value and delegates printable non-blank validation to verified_logs::is_admitted_match_value_codepoints.
 fn is_printable_nonblank_255(s: &str) -> bool {
-    let count = s.chars().count();
-    if count == 0 || count > 255 || s.trim().is_empty() {
-        return false;
-    }
-    s.chars().all(|c| {
-        if c == ' ' {
-            true
-        } else {
-            !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}')
-        }
-    })
+    let cps: Vec<u32> = s.chars().map(u32::from).collect();
+    is_admitted_match_value_codepoints(&cps)
 }
 
 // verus-boundary 790e51853ee592e5819dee659d239daec6229b7af483eec099bcbde9140e2de0 mechanical: parses strict JSON text into a top-level JSON object and maps format errors.
@@ -843,7 +800,7 @@ pub fn parse_target(args: &LogsArgs, stdin_bytes: &[u8]) -> Result<TargetRecord,
 type QueryPairs = Vec<(&'static str, String)>;
 type PlannedRead = (QueryPairs, String, String);
 
-// verus-boundary d8170e8432bff357d0d4b0a9d241b1e6064438c24e07949c313d08e574c3f436 mechanical: validates history/live/check selectors and formats bounded `chrono-cd` query URLs.
+// verus-boundary bcac544a22595489bf8917a5c63c7f022641d40d9336ae68e98fdcebcc654243 Validates history/live/check selectors and 31-day UTC window bounds via verified_logs::decide_log_read_plan and formats bounded `chrono-cd` query URLs.
 fn plan_read(args: &LogsArgs, t: &TargetRecord) -> Result<PlannedRead, Stop> {
     let mut scope: Vec<(&'static str, String)> = Vec::new();
     if t.kind != "person" {
@@ -853,27 +810,68 @@ fn plan_read(args: &LogsArgs, t: &TargetRecord) -> Result<PlannedRead, Stop> {
     let mut params = scope.clone();
     params.push(("service", t.service.clone()));
 
-    let suffix = if args.action == "history" {
-        let (Some(start_str), Some(end_str)) = (&args.start, &args.end) else {
+    let is_history = args.action == "history";
+    let is_live = args.action == "live";
+    let has_nonempty_start = args.start.as_deref().is_some_and(|s| !s.is_empty());
+    let has_nonempty_end = args.end.as_deref().is_some_and(|s| !s.is_empty());
+    let has_any_start_or_end = args.start.is_some() || args.end.is_some();
+    let has_pod = args.pod.is_some();
+    let has_nonempty_pod = args.pod.as_deref().is_some_and(|p| !p.is_empty());
+    let pod_matches_service = args
+        .pod
+        .as_deref()
+        .is_some_and(|p| is_service_pod(p, &t.service, t.viewer));
+
+    let (start_whole_seconds, end_whole_seconds, positive_window_at_most_31_days) =
+        if is_history && has_nonempty_start && has_nonempty_end && !has_pod && !args.previous {
+            let start = parse_utc_z(args.start.as_deref().unwrap_or(""))?;
+            let end = parse_utc_z(args.end.as_deref().unwrap_or(""))?;
+            let delta = end.0 - start.0;
+            (start.1 == 0, end.1 == 0, delta > 0 && delta <= 31 * 86_400)
+        } else {
+            (false, false, false)
+        };
+
+    match decide_log_read_plan(&LogReadPlanFacts {
+        is_history,
+        is_live,
+        has_nonempty_start,
+        has_nonempty_end,
+        has_any_start_or_end,
+        has_preset: args.preset.is_some(),
+        has_pod,
+        has_nonempty_pod,
+        pod_matches_service,
+        previous: args.previous,
+        start_whole_seconds,
+        end_whole_seconds,
+        positive_window_at_most_31_days,
+    }) {
+        LogReadPlanVerdict::Admitted => {}
+        LogReadPlanVerdict::HistorySelectorError => {
             return Err(Stop(
                 "history requires a start and end without pod selectors".to_owned(),
             ));
-        };
-        if start_str.is_empty() || end_str.is_empty() || args.pod.is_some() || args.previous {
-            return Err(Stop(
-                "history requires a start and end without pod selectors".to_owned(),
-            ));
-        };
-        let start = parse_utc_z(start_str)?;
-        let end = parse_utc_z(end_str)?;
-        let delta = end.0 - start.0;
-        if start.1 != 0 || end.1 != 0 || delta <= 0 || delta > 31 * 86_400 {
+        }
+        LogReadPlanVerdict::HistoryWindowError => {
             return Err(Stop(
                 "use whole UTC seconds and a positive window of at most 31 days".to_owned(),
             ));
         }
-        params.push(("start", start_str.clone()));
-        params.push(("end", end_str.clone()));
+        LogReadPlanVerdict::TimeOrPresetOnLiveCheck => {
+            return Err(Stop("use history for time or preset selectors".to_owned()));
+        }
+        LogReadPlanVerdict::PreviousRequiresPod => {
+            return Err(Stop("previous logs require a specific pod".to_owned()));
+        }
+        LogReadPlanVerdict::InvalidServicePod => {
+            return Err(Stop("check the service pod".to_owned()));
+        }
+    }
+
+    let suffix = if is_history {
+        params.push(("start", args.start.clone().unwrap_or_default()));
+        params.push(("end", args.end.clone().unwrap_or_default()));
         params.push((
             "preset",
             args.preset.clone().unwrap_or_else(|| "all".to_owned()),
@@ -881,17 +879,7 @@ fn plan_read(args: &LogsArgs, t: &TargetRecord) -> Result<PlannedRead, Stop> {
         params.push(("limit", LIMIT.to_string()));
         "/telemetry/logs"
     } else {
-        if args.start.is_some() || args.end.is_some() || args.preset.is_some() {
-            return Err(Stop("use history for time or preset selectors".to_owned()));
-        }
-        let has_nonempty_pod = args.pod.as_deref().is_some_and(|p| !p.is_empty());
-        if args.previous && !has_nonempty_pod {
-            return Err(Stop("previous logs require a specific pod".to_owned()));
-        }
         if let Some(pod_name) = &args.pod {
-            if args.action != "live" || !is_service_pod(pod_name, &t.service, t.viewer) {
-                return Err(Stop("check the service pod".to_owned()));
-            }
             params.push(("pod", pod_name.clone()));
         }
         if args.previous {
@@ -2243,7 +2231,7 @@ fn summarize(
     Ok(Value::Object(out))
 }
 
-// verus-boundary d431b49c5875f7caf1beedce062ce3a7f8f42435c1e063f3a1b2029532113dd9 mechanical: delegates `execute_with_io` to `execute_with_checked_env` when ambient environment strings are already validated UTF-8.
+// verus-boundary d431b49c5875f7caf1beedce062ce3a7f8f42435c1e063f3a1b2029532113dd9 Delegates `execute_with_io` to `execute_with_checked_env` when ambient environment strings are already validated UTF-8.
 pub fn execute_with_io<F>(
     args: &LogsArgs,
     stdin_bytes: &[u8],
@@ -2257,7 +2245,7 @@ where
     execute_with_checked_env(args, stdin_bytes, env_map, false, now_utc, invoker)
 }
 
-// verus-boundary 62f9e451ee32ef71eda74bae275b70e6b8034a8d2ffc27f7a0e4b0ac2c1ea097 mechanical: runs the complete preflight, account/app checks, optional log GET, identity rechecks and summary pipeline.
+// verus-boundary 7784ae7496e91354210c7fb45ae65d9a488f17eab595313401a47c842a292dbe Runs the complete preflight, account/app checks (delegating non-viewer account matching to verified_logs::admit_non_viewer_account), optional log GET, identity rechecks (via verified_logs::admit_app_recheck_unchanged) and summary pipeline.
 pub fn execute_with_checked_env<F>(
     args: &LogsArgs,
     stdin_bytes: &[u8],
@@ -2290,9 +2278,10 @@ where
     let access = proxy_get(&t, &key, &account_url, "account", invoker)?;
     if t.viewer {
         verify_viewer_account(&access, &t, now_utc)?;
-    } else if access.get("subject").and_then(Value::as_str) != Some(t.subject.as_str())
-        || access.get("owner_type").and_then(Value::as_str) != Some(t.kind.as_str())
-    {
+    } else if !admit_non_viewer_account(
+        access.get("subject").and_then(Value::as_str) == Some(t.subject.as_str()),
+        access.get("owner_type").and_then(Value::as_str) == Some(t.kind.as_str()),
+    ) {
         return Err(Stop("chrono-cd account or scope mismatch".to_owned()));
     }
 
@@ -2302,7 +2291,7 @@ where
         let res = proxy_get(&t, &key, &path, "log", invoker)?;
         let after_app =
             verify_app_identity(&t, &key, &root, &scope, &access, "app recheck", invoker)?;
-        if before_app != after_app {
+        if !admit_app_recheck_unchanged(before_app == after_app) {
             return Err(Stop(
                 "app changed during the read, evidence withheld".to_owned(),
             ));

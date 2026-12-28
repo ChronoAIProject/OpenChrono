@@ -2,7 +2,8 @@
 //!
 //! Inspects `.chrono-harness/projects.json` and `.chrono-harness/FILEMAP.json` without
 //! evaluating shell strings, verifies `--no-cheating` and `--no-external-by-default`,
-//! writes compiler artifacts into a private temporary directory, and checks pinned
+//! writes compiler artifacts into a `0700` private temporary directory with exact
+//! `<op_name>.{json,stderr,exit,summary,rlib}` filenames, and checks pinned
 //! Verus version/commit outputs.
 
 use crate::json_strict::parse_json_strict;
@@ -12,6 +13,7 @@ use crate::verified_receipts::{is_git_commit_oid, is_verus_run_verified};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -307,8 +309,8 @@ pub fn parse_and_verify_verus_json(
     }))
 }
 
-// verus-boundary f2b6d1cfb757144e42f60dc702feab392d7b30e18a1532b0893402bbc33c61ff mechanical: dispatches `openchrono verus`, runs `verus` into a private temporary evidence directory, removes temporary `.rlib` files, and reports JSON proof summaries.
-pub fn cli_main(args: &[String]) -> ExitCode {
+// verus-boundary 1754592e7800d64f48e3beba30a63cb63f9322bf28fd5bb689f5e8dec4e0e2a6 mechanical: executes `openchrono verus` in `cwd` using `verus_program`, writing per-operation `<op_name>.{json,stderr,exit,summary}` files into a `0700` private temporary directory and removing temporary `.rlib` and `.rlib.d` outputs.
+pub fn run_verus_in_dir(args: &[String], cwd: &Path, verus_program: &str) -> ExitCode {
     let mode = match parse_verus_args(args) {
         Ok(VerusMode::Help) => {
             println!("{USAGE}");
@@ -317,14 +319,6 @@ pub fn cli_main(args: &[String]) -> ExitCode {
         Ok(m) => m,
         Err(msg) => {
             eprintln!("{msg}");
-            return ExitCode::from(2);
-        }
-    };
-
-    let cwd = match std::env::current_dir() {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("Cannot determine working directory: {e}");
             return ExitCode::from(2);
         }
     };
@@ -344,7 +338,7 @@ pub fn cli_main(args: &[String]) -> ExitCode {
             vec![PlannedRun::Source(src)]
         }
         VerusMode::List | VerusMode::All | VerusMode::Operation(_) => {
-            let registry = match load_verus_registry(&cwd) {
+            let registry = match load_verus_registry(cwd) {
                 Ok(r) => r,
                 Err(msg) => {
                     eprintln!("{msg}");
@@ -383,8 +377,8 @@ pub fn cli_main(args: &[String]) -> ExitCode {
     };
 
     let verus_probe = run_bounded_process(
-        &["verus".to_owned(), "--version".to_owned()],
-        Some(&cwd),
+        &[verus_program.to_owned(), "--version".to_owned()],
+        Some(cwd),
         &[],
         Duration::from_secs(15),
         65536,
@@ -395,7 +389,11 @@ pub fn cli_main(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let stage = match tempfile::Builder::new().prefix("verus-local.").tempdir() {
+    let stage = match tempfile::Builder::new()
+        .prefix("verus-local.")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+    {
         Ok(d) => d.keep(),
         Err(e) => {
             eprintln!("Failed creating local evidence directory: {e}");
@@ -408,36 +406,41 @@ pub fn cli_main(args: &[String]) -> ExitCode {
     let mut failed = 0usize;
 
     for run_item in &planned {
-        let (op_name, src, pin_opt, argv) = match run_item {
-            PlannedRun::Source(s) => {
-                let out_base = stage.join("source");
-                let rlib = format!("{}.rlib", out_base.display());
-                (
-                    "source".to_owned(),
+        let op_name = match run_item {
+            PlannedRun::Source(_) => "source".to_owned(),
+            PlannedRun::Registered(op) => op.name.clone(),
+        };
+        let json_path = stage.join(format!("{op_name}.json"));
+        let stderr_path = stage.join(format!("{op_name}.stderr"));
+        let exit_path = stage.join(format!("{op_name}.exit"));
+        let summary_path = stage.join(format!("{op_name}.summary"));
+        let rlib_path = stage.join(format!("{op_name}.rlib"));
+        let dep_path = stage.join(format!("{op_name}.rlib.d"));
+        let rlib_str = rlib_path.to_string_lossy().into_owned();
+        let dep_str = dep_path.to_string_lossy().into_owned();
+
+        let (src, pin_opt, argv) = match run_item {
+            PlannedRun::Source(s) => (
+                s.clone(),
+                None,
+                vec![
+                    verus_program.to_owned(),
+                    "--crate-type=lib".to_owned(),
+                    "--no-cheating".to_owned(),
+                    "--no-external-by-default".to_owned(),
+                    "--output-json".to_owned(),
+                    "-o".to_owned(),
+                    rlib_str,
                     s.clone(),
-                    None,
-                    vec![
-                        "verus".to_owned(),
-                        "--crate-type=lib".to_owned(),
-                        "--no-cheating".to_owned(),
-                        "--no-external-by-default".to_owned(),
-                        "--output-json".to_owned(),
-                        "-o".to_owned(),
-                        rlib,
-                        s.clone(),
-                    ],
-                )
-            }
+                ],
+            ),
             PlannedRun::Registered(op) => {
-                let out_base = stage.join(&op.name);
-                let rlib = format!("{}.rlib", out_base.display());
-                let emit = format!("--emit=link={rlib},dep-info={rlib}.d");
+                let emit = format!("--emit=link={rlib_str},dep-info={dep_str}");
                 (
-                    op.name.clone(),
                     op.source.clone(),
                     Some(&op.pin),
                     vec![
-                        "verus".to_owned(),
+                        verus_program.to_owned(),
                         "--crate-type=lib".to_owned(),
                         "--no-cheating".to_owned(),
                         "--no-external-by-default".to_owned(),
@@ -448,7 +451,7 @@ pub fn cli_main(args: &[String]) -> ExitCode {
                         emit,
                         op.source.clone(),
                         "-o".to_owned(),
-                        rlib,
+                        rlib_str,
                         "-Zchecksum-hash-algorithm=sha256".to_owned(),
                     ],
                 )
@@ -456,17 +459,9 @@ pub fn cli_main(args: &[String]) -> ExitCode {
         };
 
         count += 1;
-        let out_base = stage.join(&op_name);
-        let json_path = Path::new(&out_base).with_extension("json");
-        let stderr_path = Path::new(&out_base).with_extension("stderr");
-        let exit_path = Path::new(&out_base).with_extension("exit");
-        let summary_path = Path::new(&out_base).with_extension("summary");
-        let rlib_path = Path::new(&out_base).with_extension("rlib");
-        let dep_path = Path::new(&format!("{}.d", rlib_path.display())).to_path_buf();
-
         let proc_out = match run_bounded_process(
             &argv,
-            Some(&cwd),
+            Some(cwd),
             &[],
             Duration::from_secs(600),
             8 * 1024 * 1024,
@@ -514,4 +509,16 @@ pub fn cli_main(args: &[String]) -> ExitCode {
     } else {
         ExitCode::from(1)
     }
+}
+
+// verus-boundary fa3ddfbc62b6f355d8a2790495ab803c3e1435dab726206e9c50ac5e4f0b6b0f mechanical: resolves the current working directory and dispatches `openchrono verus` using `"verus"` on PATH.
+pub fn cli_main(args: &[String]) -> ExitCode {
+    let cwd = match std::env::current_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("Cannot determine working directory: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    run_verus_in_dir(args, &cwd, "verus")
 }

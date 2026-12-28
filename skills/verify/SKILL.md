@@ -1,35 +1,32 @@
 ---
 name: verify
-description: Run Chrono Harness local CI, strict Verus proofs, ChronoAI backend extension gates (boundaries, boundary-flow, proof-controls, unit-mutants) and real caller/multi-replica verification. Use directly or automatically at the end of implement.
+description: Run Chrono Harness local CI (or read-only conventional discovery when unconfigured), strict Verus proofs, backend extension gates and real caller verification. Use directly for verification requests or automatically at the end of implement; not for diagnosing root causes of mysterious bugs (use whythishappened) or deploying releases.
 ---
 
-# Verify proofs, Chrono Harness CI gates and caller behavior
+# Verify proofs, CI gates and caller behavior
 
-Apply [Engineering guidelines](../../guidelines/engineering-guidelines.md), [Standard patterns](../../guidelines/standard-patterns.md), [Delivery and operations](../../guidelines/delivery-and-ops.md) and [Chrono Harness CI](../../guidelines/chrono-harness-ci.md). Keep verification evidence outside tracked source; use a dirty tree only for local diagnosis and never create an unauthorized commit just to satisfy a clean-snapshot gate.
+Read [Engineering guidelines](../../guidelines/engineering-guidelines.md) first, then load [Chrono Harness CI](../../guidelines/chrono-harness-ci.md) only when `.chrono-harness/` or Verus/backend gates are in scope. Keep verification artifacts outside tracked source, use a dirty tree only for local diagnosis, and never create an unauthorized commit to satisfy a clean-snapshot gate.
 
-## 1. Run governed Chrono Harness local CI and backend gates
+## 1. Run local CI
 
-Follow the [local CI execution guide](references/local-ci.md). Set `verify_dir` to this skill's absolute directory inside your installed OpenChrono plugin and run from the client repository root:
+Follow [local CI execution](references/local-ci.md). Set `verify_dir` to this skill's absolute directory inside your installed OpenChrono plugin and run from the client repository root:
 
 ```sh
 python3 -IB "$verify_dir/scripts/local_ci.py" plan --base "$base" --json
 python3 -IB "$verify_dir/scripts/local_ci.py" check --base "$base" --json
 ```
 
-Confirm that Chrono Harness executed every affected operation—including `rust-contracts`, strict `verus`, and registered [backend_gates.py](scripts/backend_gates.py) gates (`boundaries`, `boundary-flow`, `proof-controls`, `unit-mutants`; see [sample backend setup](examples/chrono-harness-backend/README.md))—with passing SHA-256 `chrono-project-operation-result/v1` receipts. An empty selection exits `3` (`unverified`); if `.chrono-harness/` is missing on a target repository, report that gap or onboard via [project-setup](../project-setup/SKILL.md) when requested.
+- **Repositories with `.chrono-harness/`**: Confirm `.chrono-harness/bin/chrono-harness check` ran all affected operations (including `rust-contracts`, strict `verus` and registered [backend_gates.py](scripts/backend_gates.py) gates) with passing SHA-256 `chrono-project-operation-result/v1` receipts. An empty selection exits `3` (`unverified`).
+- **Repositories without `.chrono-harness/`**: `local_ci.py` runs read-only conventional discovery (`--locked` Cargo / Node / Python / Go tests). Do **not** start [project-setup](../project-setup/SKILL.md) unless asked; explicitly list Chrono Harness receipts, Verus contracts and `backend_gates.py` as **not checked**.
 
-## 2. Author, challenge and run strict Verus proofs
+## 2. Author and challenge strict Verus proofs (Rust/Verus changes)
 
-1. **Specify production decisions.** Attach `ensures` postconditions directly to the pure Rust production function called by handlers, actors or recovery tasks—covering acceptance, exact state delta, unchanged fields and explicit refusal on invalid inputs (avoid preconditions that assume invalid inputs away). Keep external I/O in branch-free `// verus-boundary <sha256> <reason>` functions (`boundary-flow`).
-2. **Run focused proof targets during iteration.** Follow the [registered proof procedure](references/registered-proofs.md) using [verus.sh](scripts/verus.sh) (`--list`, `--operation NAME`, `--all` or `--source FILE.rs`), which enforces `--no-cheating` and `--no-external-by-default`. Compare reference contracts in [remaining.rs](examples/verus/remaining.rs) (exact subtraction and refusal) and [reservation.rs](examples/verus/reservation.rs) (pool conservation, idempotent replay and conflict).
-3. **Challenge contract strength (`proof-controls`).** Mutate the implementation outcome in a private temporary copy (e.g., returning `Insufficient` on a replay or `None` on equal inputs) and confirm Verus fails on the intended postcondition rather than compiling vacuously or failing on syntax.
+1. Attach `ensures` postconditions directly to the pure Rust production decision function covering acceptance, state delta, unchanged fields and explicit refusal on invalid inputs; keep external I/O in mechanical `// verus-boundary <sha256> <reason>` functions ([mechanical forms & scan limits](../../guidelines/chrono-harness-ci.md#mechanical-io-in-verus-boundary-functions-and-scan-limits)).
+2. Iterate quickly with [verus.sh](scripts/verus.sh) ([registered proof procedure](references/registered-proofs.md); see [remaining.rs](examples/verus/remaining.rs) and [reservation.rs](examples/verus/reservation.rs)), and confirm a `proof-controls` mutation on the target `function` fails the expected postcondition.
 
-## 3. Exercise real callers and multi-replica boundaries
+## 3. Exercise real callers
 
-Check the [evidence matrix](../../guidelines/engineering-guidelines.md#match-evidence-to-the-change) and drive the real entry point with synthetic data:
-
-- **API, auth & storage**: Exercise both browser session and NyxID proxy/service-account paths (`/api/v1/me`, `/api/nyxid/openapi.json`), nearest refusal case (zero unintended writes), competing writers on an isolated MongoDB replica set, lost-reply `Idempotency-Key` replay and Valkey-down fallback.
-- **Multi-replica & browser journeys**: For auth, concurrency, cache or WebSocket changes, run local 3-replica checks (`mise run app-dev check` via [deploy-local](../deploy-local/SKILL.md)). For web changes, verify account/org switch isolation during in-flight reads, keyboard/focus flow and real browser rendering. Walk the person's own path by clicking, from the page where they start to the last confirmation, once with a new and empty account. A test that calls the API for a step does not show that the step can be reached.
+Collect the evidence required by the [evidence table](../../guidelines/engineering-guidelines.md#match-evidence-to-the-change) for each changed surface—including browser vs NyxID proxy parity and refusal cases, local 3-replica checks (`mise run app-dev check` via [deploy-local](../deploy-local/SKILL.md)) for auth/concurrency/cache/WS changes, and clicking through the full browser journey from start to final confirmation once with a fresh empty account (API-only tests never prove a UI step is reachable).
 
 ## 4. Keep the evidence trustworthy
 
@@ -38,4 +35,4 @@ Check the [evidence matrix](../../guidelines/engineering-guidelines.md#match-evi
 - **Be fast without overloading the machine.** Run independent parts at the same time, each with its own database, ports and build directory, and only as many as memory and disk carry. After an exhausted machine or database, repeat the failed parts alone before blaming the change.
 - **Treat an unreliable test as a defect.** Record its name, assertion, run and suspected cause at the first sighting and investigate at the second. Set a failure aside as known only after seeing it on the unchanged target branch. Never remove the check to get past it.
 
-Report the tested commit SHA, commands executed, SHA-256 receipt counts, Verus functions verified, counterexamples killed, caller observations and any hosted-only GitHub gates still pending.
+Report the tested commit SHA, commands run, receipt or test counts, caller observations, and every unconfigured or hosted-only gate that was not checked locally.

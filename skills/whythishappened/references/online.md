@@ -18,7 +18,7 @@ Use a trusted NyxID connector or the CLI path below. Both paths require a non-pr
 
 ### Dedicated Agent Key through the CLI
 
-1. Use the [helper](../scripts/chrono_logs.py) with Python 3.9+ and a dedicated production profile on `https://api.nyxid.ai`. First verify the profile type and non-secret Agent Key ID through trusted account metadata. Obtain the chrono-cd catalog ID independently. Ordinary sessions can refresh on use. Never create a key for diagnosis.
+1. Use `openchrono logs` with a dedicated production profile on `https://api.nyxid.ai`. First verify the profile type and non-secret Agent Key ID through trusted account metadata. Obtain the chrono-cd catalog ID independently. Ordinary sessions can refresh on use. Never create a key for diagnosis.
 2. The helper checks `whoami`, the expected subject, key ID and proxy scope before checking the catalog ID, slug and route in `service list`. It refuses ordinary user inventory. Confirm an authorized dispatch path for a bound route. An unavailable node does not authorize a different connection.
 3. Each CLI call resolves the profile separately. The final identity check detects some changes but these calls are not atomic. Use a connector bound to a stable authenticated session if the profile can change while reading. A read can create an audit event or an approval request. Stop on a pending approval and check that request with the user before any retry.
 
@@ -45,23 +45,24 @@ Use `profile: null` only for a verified default. The scope is `personal`, `org:I
 Let `target` refer to the private record and `environment` to the confirmed selection. Run preflight, then only the one read you need. Each read repeats the preflight.
 
 ```sh
-python3 -IB scripts/chrono_logs.py check --environment "$environment" < "$target"
+openchrono logs check --environment "$environment" < "$target"
 ```
 
-For a past incident use a narrow UTC interval, for example `2026-01-10T09:00:00Z` to `2026-01-10T09:05:00Z`. The helper requests at most 100 lines through `/telemetry/logs`. Start with `all` for a successful comparison. Use `errors` or `warnings` only for the selected subset.
+For a past incident use a narrow UTC interval, for example `2026-01-10T09:00:00Z` to `2026-01-10T09:05:00Z`. The helper requests at most 100 lines through `/telemetry/logs`. Start with `all` for a successful comparison. Use `errors` or `warnings` only for the selected subset. To surface safe `(event, method, route, status)` error groups with `count`, `first_time` and `last_time` on ordinary (non-viewer) reads, pass reviewed repository files via `--routes-file` (an OpenAPI JSON document with `"paths"` or a JSON array of route templates) and `--events-file` (a JSON array of declared event names), or include `"known_routes"` / `"known_events"` in the private target record:
 
 ```sh
-python3 -IB scripts/chrono_logs.py history --environment "$environment" \
-  --start "$start_utc" --end "$end_utc" --preset all < "$target"
+openchrono logs history --environment "$environment" \
+  --start "$start_utc" --end "$end_utc" --preset all \
+  --routes-file api/openapi.json --events-file api/events.json < "$target"
 ```
 
 For a current failure use `/logs`. Without a pod this reads up to 100 lines from each service replica. Use that scope only if intended. For one replica supply `--pod`, adding `--previous` only to examine a stopped instance.
 
 ```sh
-python3 -IB scripts/chrono_logs.py live --environment "$environment" --pod "$pod" < "$target"
+openchrono logs live --environment "$environment" --pod "$pod" < "$target"
 ```
 
-For an ordinary read, optionally include one `match` field in the private input, for example `"match":{"event":"PAGE_READY"}`. `event`, `request_id` and `trace_id` compare exact structured values. `contains` checks a substring for discovery only. Never use it to identify a request. Do not include sensitive text or secrets in a match. Omit `match` for preflight. Both `match` and `jobs` are checked locally. They never narrow what the service returns. The history preset selects one of the service’s fixed expressions. Never pass a custom expression. The helper outputs only counts, normalized levels, measurement ranges and evidence gaps. For additional fields, use an equivalent local allowlist over the same authorized response. Never send raw logs to another service.
+For an ordinary read, optionally include one `match` field in the private input, for example `"match":{"event":"PAGE_READY"}`. `event`, `request_id` and `trace_id` compare exact structured values. `contains` checks a substring for discovery only. Never use it to identify a request. Do not include sensitive text or secrets in a match. Omit `match` for preflight. Both `match` and `jobs` are checked locally. They never narrow what the service returns. The history preset selects one of the service’s fixed expressions. Never pass a custom expression. On ordinary reads, `openchrono logs` prints `route` and `event` values **only** when they match the declared allowlist AND pass the Verus-proved second-barrier pattern check (without a declared list, only fixed-set `method` and `status` codes, counts and UTC timestamps are printed, and unknown `route` / `event` occurrences are counted in `withheld_fields`). Viewer reads stay restricted to severity counts, timestamps and gaps. Never write ad-hoc local log readers or send raw logs to another service.
 
 ## Stop or continue from evidence
 

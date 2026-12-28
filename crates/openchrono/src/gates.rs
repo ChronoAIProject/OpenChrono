@@ -1,6 +1,7 @@
 //! Workspace boundary, `verus-boundary` control-flow, proof-control and unit-mutant CI gates.
 
 use crate::json_strict::parse_json_strict;
+use crate::process_runner::run_bounded_process;
 use crate::rust_ast::{
     collect_proven_functions_and_boundary_presence, find_function_line_span,
     inspect_boundary_functions_in_file, parse_verus_source,
@@ -17,9 +18,8 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::ExitCode;
+use std::time::Duration;
 
 pub const CONFIG_SCHEMA: &str = "openchrono-backend-gates/v1";
 pub const RESULT_SCHEMA: &str = "openchrono-backend-gates-result/v1";
@@ -75,6 +75,7 @@ pub struct ProofControlConfig {
     pub replace: String,
     pub expect_output: String,
     pub verus: Option<String>,
+    pub timeout_seconds: Option<u64>,
     #[serde(default)]
     pub extra_args: Vec<String>,
 }
@@ -89,6 +90,7 @@ pub struct UnitMutantConfig {
     pub test_argv: Vec<String>,
     pub expect_test: String,
     pub expect_failure_output: Option<String>,
+    pub timeout_seconds: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -133,7 +135,7 @@ pub fn resolve_inside(root: &Path, rel: &str, allow_dot: bool) -> Result<PathBuf
     Ok(joined)
 }
 
-// verus-boundary dab150c3576ce680229c76cfd49848a3602a0adc8662aac5416be5ec7406344a Spawns a child command without a shell, drains stdout/stderr concurrently, and polls completion against a deadline for verified_mutants::classify_mutant_process and verified_mutants::classify_proof_control_process.
+// verus-boundary dfd501e8956b51770e958709c95b53c489cc7b24de065eff920ebf77c8faa8bf mechanical: validates non-empty command array and timeout before invoking `run_bounded_process` and decoding UTF-8 output.
 fn run_bounded_command(
     argv: &[String],
     cwd: &Path,
@@ -143,74 +145,30 @@ fn run_bounded_command(
     if argv.is_empty() || argv.iter().any(|a| a.trim().is_empty()) {
         return Err("Gate command must be a non-empty string argument array.".to_owned());
     }
-    let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..])
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("NO_COLOR", "1")
-        .env("CARGO_TERM_COLOR", "never");
-    for (k, v) in extra_env {
-        cmd.env(k, v);
+    if timeout_secs == 0 {
+        return Err("Gate timeout_seconds must be at least 1.".to_owned());
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Required executable unavailable ({}): {e}", argv[0]))?;
-    let mut out_pipe = child
-        .stdout
-        .take()
-        .ok_or_else(|| "Failed to capture child stdout".to_owned())?;
-    let mut err_pipe = child
-        .stderr
-        .take()
-        .ok_or_else(|| "Failed to capture child stderr".to_owned())?;
-
-    let out_handle = thread::spawn(move || {
-        use std::io::Read;
-        let mut buf = Vec::new();
-        let _ = out_pipe.read_to_end(&mut buf);
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-    let err_handle = thread::spawn(move || {
-        use std::io::Read;
-        let mut buf = Vec::new();
-        let _ = err_pipe.read_to_end(&mut buf);
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-    let mut timed_out = false;
-    let exit_code = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.code(),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    timed_out = true;
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                return Err(format!("Failed waiting on {}: {e}", argv[0]));
-            }
-        }
-    };
-
-    let stdout = out_handle.join().unwrap_or_default();
-    let stderr = err_handle.join().unwrap_or_default();
+    let mut env_vec = Vec::with_capacity(extra_env.len() + 2);
+    env_vec.push(("NO_COLOR", "1"));
+    env_vec.push(("CARGO_TERM_COLOR", "never"));
+    env_vec.extend_from_slice(extra_env);
+    let out = run_bounded_process(
+        argv,
+        Some(cwd),
+        &env_vec,
+        Duration::from_secs(timeout_secs),
+        16 * 1024 * 1024,
+        16 * 1024 * 1024,
+    )?;
     Ok(ProcessResult {
-        exit_code,
-        timed_out,
-        stdout,
-        stderr,
+        exit_code: out.exit_code,
+        timed_out: out.timed_out,
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     })
 }
 
-// verus-boundary 1abafde43e49cc99142757ffa45f9de44b4351b0a2e7d9af3f504e2e27c37fba Walks workspace directories to copy regular files into a disposable directory while delegating directory skip decisions to verified_paths::should_skip_workspace_dir.
+// verus-boundary 894ae2a82fffe85260e4a1b226df912e1c328524bdd268df2978ce6fd8b632e5 Walks workspace directories to copy regular files into a disposable directory while delegating directory skip decisions to verified_paths::should_skip_workspace_dir.
 pub fn copy_workspace(root: &Path, dst: &Path) -> Result<(), String> {
     let mut stack = vec![(root.to_path_buf(), PathBuf::new())];
     while let Some((src_dir, rel_dir)) = stack.pop() {
@@ -231,7 +189,8 @@ pub fn copy_workspace(root: &Path, dst: &Path) -> Result<(), String> {
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
             if ft.is_dir() {
-                if should_skip_workspace_dir(&rel_parent, &name_str) {
+                let has_cachedir_tag = entry.path().join("CACHEDIR.TAG").is_file();
+                if should_skip_workspace_dir(&rel_parent, &name_str, has_cachedir_tag) {
                     continue;
                 }
                 stack.push((entry.path(), rel_dir.join(&name)));
@@ -245,7 +204,7 @@ pub fn copy_workspace(root: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-// verus-boundary d6c8016baef9a1da99d340c1ddaecb51c47afb8a0585e470e18e210ecf416f71 Applies one exact non-noop text replacement in a copied file for proof-controls and unit-mutants before verdict checks via verified_mutants::is_proof_control_verified and verified_mutants::is_mutant_killed.
+// verus-boundary d6c8016baef9a1da99d340c1ddaecb51c47afb8a0585e470e18e210ecf416f71 mechanical: checks exact single-match replacement in a copied file and writes the mutated text.
 fn apply_single_edit(
     file_path: &Path,
     find: &str,
@@ -536,7 +495,7 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
     }))
 }
 
-// verus-boundary de044d397e524ef9f4a7561790248fb05702fe49668632e4d85c3f196f781d54 Walks scan directories to collect workspace `.rs` files while delegating path admission to verified_paths::is_valid_relative_path and directory filtering to verified_paths::should_skip_workspace_dir.
+// verus-boundary 493139706cbcdf77c4f3a3f15020f00a7df74afc2e9080c12cd119c925ef3e30 Walks scan directories to collect workspace `.rs` files while delegating directory skip decisions (including Cargo `CACHEDIR.TAG` checks) to verified_paths::should_skip_workspace_dir.
 fn collect_rust_files_under(
     root: &Path,
     scan_roots: &[String],
@@ -578,7 +537,8 @@ fn collect_rust_files_under(
                 let name = entry.file_name();
                 let name_str = name.to_string_lossy();
                 if ft.is_dir() {
-                    if should_skip_workspace_dir(&rel_parent, &name_str) {
+                    let has_cachedir_tag = path.join("CACHEDIR.TAG").is_file();
+                    if should_skip_workspace_dir(&rel_parent, &name_str, has_cachedir_tag) {
                         continue;
                     }
                     stack.push(path);
@@ -591,7 +551,7 @@ fn collect_rust_files_under(
     Ok(files)
 }
 
-// verus-boundary 6b4bcda550c68c3529b67766ebafa5084f1b649e3818ba0100254809e45d94d2 Scans all workspace `.rs` syntax trees for proven functions and unlisted `// verus-boundary` markers, inspects configured boundary sources, and adjudicates non-empty coverage via verified_selection::decide_gate_coverage.
+// verus-boundary 72006b3274d20e5c2e4ae7e521826a4b0d0123a1d8f07f24783e96ea7101f411 Scans all workspace `.rs` syntax trees for proven functions and unlisted `// verus-boundary` markers, inspects configured boundary sources, records `mechanical_only_functions`, and adjudicates non-empty coverage via verified_selection::decide_gate_coverage.
 pub fn check_boundary_flow(root: &Path, section: &BoundaryFlowConfig) -> Result<Value, String> {
     if section.sources.is_empty() {
         return Err("'boundary_flow.sources' must list Rust production files.".to_owned());
@@ -633,13 +593,13 @@ pub fn check_boundary_flow(root: &Path, section: &BoundaryFlowConfig) -> Result<
 
     let mut inspected_functions = 0usize;
     let mut violations: Vec<String> = Vec::new();
+    let mut mechanical_only_functions: Vec<String> = Vec::new();
 
     for rel in &section.sources {
         let full = resolve_inside(root, rel, false)?;
         let content =
             fs::read_to_string(&full).map_err(|e| format!("Cannot read Rust source {rel}: {e}"))?;
         let tree = parse_verus_source(&content, rel)?;
-        // Ensure proven functions in listed files outside scan_roots are also registered.
         collect_proven_functions_and_boundary_presence(
             &content,
             tree.root_node(),
@@ -649,12 +609,23 @@ pub fn check_boundary_flow(root: &Path, section: &BoundaryFlowConfig) -> Result<
             inspect_boundary_functions_in_file(rel, &content, tree.root_node(), &known_proven_fns)?;
         for rep in reports {
             inspected_functions += 1;
+            if rep.mechanical_only {
+                mechanical_only_functions.push(format!("{rel}::{}", rep.fn_name));
+            }
             if !rep.accepted {
-                for hit in &rep.control_flow {
+                for uncalled in &rep.uncalled_proven_fns {
                     violations.push(format!(
-                        "{rel}:{}: boundary function '{}' contains '{}' without a reason explaining the mechanical step and naming the Verus-proved decision function",
-                        hit.line, rep.fn_name, hit.label
+                        "{rel}:{}: boundary function '{}' names Verus-proved function '{}' in its reason, but does not call '{}' in its body",
+                        rep.marker_line, rep.fn_name, uncalled, uncalled
                     ));
+                }
+                if rep.uncalled_proven_fns.is_empty() {
+                    for hit in &rep.control_flow {
+                        violations.push(format!(
+                            "{rel}:{}: boundary function '{}' contains '{}' without a reason explaining the mechanical step and either naming a called Verus-proved decision function or declaring 'mechanical:'",
+                            hit.line, rep.fn_name, hit.label
+                        ));
+                    }
                 }
             }
         }
@@ -685,10 +656,11 @@ pub fn check_boundary_flow(root: &Path, section: &BoundaryFlowConfig) -> Result<
         "sources": section.sources.len(),
         "workspace_files_scanned": all_rs_files.len(),
         "boundary_functions_checked": inspected_functions,
+        "mechanical_only_functions": mechanical_only_functions,
     }))
 }
 
-// verus-boundary 2a610996ab79b748b6e1621e2c69099551e9c34cefb02a37d9c37e23234a17c7 Parses Verus JSON/text output to check whether verification ran and reported >= 1 verification error before calling verified_mutants::classify_proof_control_process.
+// verus-boundary 2a610996ab79b748b6e1621e2c69099551e9c34cefb02a37d9c37e23234a17c7 mechanical: parses Verus JSON or text output to check whether verification ran and reported one or more errors.
 fn parse_verus_verification_failed(stdout: &str, stderr: &str) -> bool {
     for chunk in [stdout, stderr] {
         if let (Some(start), Some(end)) = (chunk.find('{'), chunk.rfind('}')) {
@@ -747,7 +719,7 @@ fn verus_error_hits_target_function(
     combined.contains(fn_name)
 }
 
-// verus-boundary 03dfcf9b600d4a5b610ddd49fb40cb3c978069e4bacf9c3ea7ac87bac6e2c975 Validates control IDs via verified_paths::is_valid_safe_id, mutates disposable workspace copies, attributes Verus failures to the target function span via verified_mutants::classify_proof_control_process, and verifies non-vacuous postconditions via verified_mutants::is_proof_control_verified.
+// verus-boundary b5f69add557c009f247cb39719038677341db540232c99ddacc7992775c6326b Validates control IDs via verified_paths::is_valid_safe_id, mutates disposable workspace copies, attributes Verus failures to the target function span via verified_mutants::classify_proof_control_process, and verifies non-vacuous postconditions via verified_mutants::is_proof_control_verified.
 pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Result<Value, String> {
     if controls.is_empty() {
         return Err("'proof_controls' must be a non-empty list.".to_owned());
@@ -834,7 +806,8 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
         argv.push("-o".to_owned());
         argv.push(out_lib.to_string_lossy().into_owned());
 
-        let res = run_bounded_command(&argv, &work, &[], 600)?;
+        let timeout_secs = item.timeout_seconds.unwrap_or(600);
+        let res = run_bounded_command(&argv, &work, &[], timeout_secs)?;
         let verus_failed = parse_verus_verification_failed(&res.stdout, &res.stderr);
         let hit_target = verus_error_hits_target_function(
             &item.source,
@@ -884,7 +857,7 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
     Ok(json!({ "controls_verified": controls.len() }))
 }
 
-// verus-boundary 7eb2cbe57b7c56a78a99c72948e58fd34d91ed2a7600372027e4a266a29e88c2 Inspects Cargo or custom test-runner output to check whether real test execution failed and whether the named `expect_test` failed before calling verified_mutants::classify_mutant_process.
+// verus-boundary 7eb2cbe57b7c56a78a99c72948e58fd34d91ed2a7600372027e4a266a29e88c2 mechanical: scans Cargo or custom test-runner output lines to check whether execution failed on the named target test.
 fn inspect_mutant_test_output(
     is_cargo_runner: bool,
     custom_failure_pattern: Option<&str>,
@@ -916,7 +889,7 @@ fn inspect_mutant_test_output(
     }
 }
 
-// verus-boundary 1c368ef9c2ce4caf239b5c665a21de1a9235f2a928a7bb62ed604b69d9af7cb3 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, runs unchanged baseline tests first, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary 466d41e536358af9895121025c1b110f5397f613a5f2025b023ef0f288812295 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, runs unchanged baseline tests first, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -979,8 +952,16 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
     copy_workspace(root, &baseline_work)?;
     let mut verified_cmds: BTreeSet<Vec<String>> = BTreeSet::new();
     for item in mutants {
+        let timeout_secs = item.timeout_seconds.unwrap_or(600);
+        if timeout_secs == 0 {
+            return Err(format!(
+                "Unit mutant {:?}: timeout_seconds must be at least 1.",
+                item.id
+            ));
+        }
         if verified_cmds.insert(item.test_argv.clone()) {
-            let res = run_bounded_command(&item.test_argv, &baseline_work, &env_pairs, 600)?;
+            let res =
+                run_bounded_command(&item.test_argv, &baseline_work, &env_pairs, timeout_secs)?;
             if res.timed_out || res.exit_code != Some(0) {
                 return Err(format!(
                     "Baseline unit tests failed before mutation ({}):\n{}",
@@ -1016,7 +997,8 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
         let admitted = is_mutant_runner_admitted(prog_base, has_cargo_test, custom_pat.is_some());
         let is_cargo = prog_base == "cargo" && has_cargo_test;
 
-        let res = run_bounded_command(&item.test_argv, &work, &env_pairs, 600)?;
+        let timeout_secs = item.timeout_seconds.unwrap_or(600);
+        let res = run_bounded_command(&item.test_argv, &work, &env_pairs, timeout_secs)?;
         let (runner_confirmed, named_failed) = inspect_mutant_test_output(
             is_cargo,
             custom_pat,
@@ -1157,7 +1139,7 @@ pub fn run_gates(root: &Path, config_rel: &str, action: &str) -> Result<GateSumm
     })
 }
 
-// verus-boundary 806f003f47753cfd31a40b2d02102e169b0e4ccd17aa934c12be07d1d7de2ff7 Parses `openchrono gates` CLI arguments, invokes `run_gates` (backed by verified_selection::decide_gate_coverage), and prints deterministic JSON results to stdout/stderr.
+// verus-boundary 806f003f47753cfd31a40b2d02102e169b0e4ccd17aa934c12be07d1d7de2ff7 mechanical: parses `openchrono gates` CLI arguments, dispatches `run_gates`, and serializes JSON results to stdout or stderr.
 pub fn cli_main(args: &[String]) -> ExitCode {
     let mut action: Option<String> = None;
     let mut config = ".chrono-harness/backend-gates.json".to_owned();

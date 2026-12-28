@@ -18,3 +18,7 @@ path = "tests/verified_proofs.rs"
 [[test]]
 name = "backend_gates"
 path = "tests/backend_gates.rs"
+
+[[test]]
+name = "chrono_logs"
+path = "tests/chrono_logs.rs"

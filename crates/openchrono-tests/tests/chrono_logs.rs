@@ -1,0 +1,1000 @@
+//! Synthetic-data behavior and adversarial redaction tests for `openchrono logs` (`#11`, `#13`).
+
+use openchrono::logs::{
+    CliOutcome, MAX_STDERR_BYTES, MAX_STDOUT_BYTES, Stop, execute_with_io, invoke_subprocess,
+    parse_cli_args, parse_utc_z,
+};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::process::{Command, Stdio};
+
+const START: &str = "2026-01-10T09:00:00Z";
+const END: &str = "2026-01-10T09:05:00Z";
+const PRIVATE: &str = "synthetic-private-content";
+
+fn viewer_permissions() -> Vec<&'static str> {
+    vec![
+        "account.self",
+        "app.view",
+        "status.read",
+        "history.read",
+        "files.list",
+        "logs.read",
+        "metrics.read",
+        "traces.read",
+    ]
+}
+
+fn configured_conn() -> Value {
+    json!({
+        "id": "connection-a",
+        "catalog_service_slug": "chrono-cd",
+        "slug": "chrono-cd",
+        "catalog_service_id": "chrono-catalog",
+        "service_type": "http",
+        "is_active": true,
+        "credential_missing": false,
+        "connected": true,
+        "status": "active",
+        "connection_status": null,
+        "credential_source": {"type": "personal"},
+        "label": PRIVATE,
+    })
+}
+
+fn grant_view(app_id: &str, role: &str) -> Value {
+    json!({
+        "id": format!("grant-{role}"),
+        "version": 1,
+        "schema_version": 2,
+        "principal_type": "person",
+        "principal_id": "sample-subject",
+        "role": role,
+        "app_id": app_id,
+        "path_prefix": "",
+        "content_types": [],
+        "expired": false,
+        "expires_soon": false,
+    })
+}
+
+fn history_rows(records: &[Value]) -> Value {
+    let lines: Vec<Value> = records
+        .iter()
+        .map(|rec| {
+            let mut m = Map::new();
+            m.insert("_time".to_owned(), json!(START));
+            m.insert("chrono_owner_id".to_owned(), json!("sample-subject"));
+            m.insert("chrono_app_id".to_owned(), json!("catalog-id"));
+            if let Some(obj) = rec.as_object() {
+                for (k, v) in obj {
+                    m.insert(k.clone(), v.clone());
+                }
+            }
+            Value::Object(m)
+        })
+        .collect();
+    json!({
+        "lines": lines,
+        "service": "api",
+        "start": START,
+        "end": END,
+        "query": "*",
+        "count": lines.len(),
+        "limit": 100,
+        "truncated": false,
+    })
+}
+
+#[derive(Clone)]
+enum MockReply {
+    Json(Value),
+    Raw(i32, Vec<u8>, Vec<u8>),
+}
+
+struct LogsHarness {
+    target: Value,
+    user: Value,
+    rows: Vec<Value>,
+    account: Value,
+    app: Value,
+    result: Value,
+    replies: BTreeMap<usize, MockReply>,
+    env: BTreeMap<String, String>,
+    now_utc: (i64, u32),
+    commands: Vec<Vec<String>>,
+}
+
+impl LogsHarness {
+    fn new() -> Self {
+        let now_utc = parse_utc_z("2026-01-10T09:00:00Z").expect("valid fixed clock");
+        Self {
+            target: json!({
+                "environment": "preview",
+                "project": "sample",
+                "app": "catalog",
+                "service": "api",
+                "profile": "example",
+                "scope": "personal",
+                "subject": "sample-subject",
+                "agent_key_id": "key",
+                "catalog_service_id": "chrono-catalog",
+            }),
+            user: json!({
+                "id": "sample-subject",
+                "credential_type": "agent_key",
+                "agent_key_id": "key",
+                "scopes": ["proxy"],
+                "allow_all_services": false,
+                "status": "active",
+                "allowed_service_ids": ["connection-a"],
+            }),
+            rows: vec![configured_conn()],
+            account: json!({
+                "subject": "sample-subject",
+                "owner_type": "person",
+                "can_deploy": false,
+                "namespace": "test-ns",
+            }),
+            app: json!({
+                "app_id": "catalog-id",
+                "name": "catalog",
+                "project": "sample",
+                "owner": "sample-subject",
+                "namespace": "test-ns",
+            }),
+            result: json!({
+                "service": "api",
+                "pods": [{"pod": "api-a", "logs": PRIVATE}],
+            }),
+            replies: BTreeMap::new(),
+            env: BTreeMap::new(),
+            now_utc,
+            commands: Vec::new(),
+        }
+    }
+
+    fn run_raw(
+        &mut self,
+        extra_args: &[&str],
+        stdin_override: Option<&[u8]>,
+    ) -> (i32, Option<Value>, String) {
+        self.commands.clear();
+        let mut cli_vec = vec!["--environment".to_owned(), "preview".to_owned()];
+        for a in extra_args {
+            cli_vec.push((*a).to_owned());
+        }
+        let parsed = match parse_cli_args(&cli_vec) {
+            CliOutcome::Parsed(p) => p,
+            CliOutcome::UsageError => {
+                return (
+                    2,
+                    None,
+                    "Stopped: invalid arguments, see --help\n".to_owned(),
+                );
+            }
+            CliOutcome::Help(h) => return (0, Some(json!(h)), String::new()),
+        };
+
+        let target_bytes = match stdin_override {
+            Some(b) => b.to_vec(),
+            None => self.target.to_string().into_bytes(),
+        };
+
+        let profile_is_some = !self.target["profile"].is_null();
+        let expected_prof = self.target["profile"]
+            .as_str()
+            .unwrap_or("example")
+            .to_owned();
+        let user_clone = self.user.clone();
+        let rows_clone = self.rows.clone();
+        let account_clone = self.account.clone();
+        let app_clone = self.app.clone();
+        let result_clone = self.result.clone();
+        let replies_clone = self.replies.clone();
+        let commands_ref = &mut self.commands;
+
+        let mut invoker = |command: &[String]| -> Result<(i32, Vec<u8>, Vec<u8>), Stop> {
+            assert_eq!(command[0], "nyxid");
+            let mut tail = vec![
+                "--base-url".to_owned(),
+                "https://api.nyxid.ai".to_owned(),
+                "--output".to_owned(),
+                "json".to_owned(),
+            ];
+            if profile_is_some {
+                tail.push("--profile".to_owned());
+                tail.push(expected_prof.clone());
+            }
+            assert_eq!(&command[command.len() - tail.len()..], tail.as_slice());
+            let invocation: Vec<String> = command[1..command.len() - tail.len()].to_vec();
+            commands_ref.push(invocation.clone());
+            let call_idx = commands_ref.len();
+
+            if let Some(ov) = replies_clone.get(&call_idx) {
+                return match ov {
+                    MockReply::Json(v) => {
+                        Ok((0, v.to_string().into_bytes(), PRIVATE.as_bytes().to_vec()))
+                    }
+                    MockReply::Raw(c, out, err) => Ok((*c, out.clone(), err.clone())),
+                };
+            }
+
+            let reply_json = if invocation == ["whoami"] {
+                user_clone.clone()
+            } else if invocation == ["service", "list"] {
+                json!({ "keys": rows_clone })
+            } else {
+                assert_eq!(&invocation[..3], ["proxy", "request", "chrono-cd"]);
+                assert_eq!(&invocation[4..7], ["--method", "GET", "--via-service"]);
+                assert_eq!(&invocation[8..], ["--envelope"]);
+                let path = &invocation[3];
+                let body = if path.starts_with("api/v1/account") {
+                    account_clone.clone()
+                } else if path.contains("/logs?") {
+                    result_clone.clone()
+                } else {
+                    assert!(
+                        path.starts_with("api/v1/projects/sample/apps/catalog?"),
+                        "unexpected path: {path}"
+                    );
+                    app_clone.clone()
+                };
+                json!({
+                    "body": body,
+                    "status": 200,
+                    "headers": { "x-request-id": PRIVATE },
+                })
+            };
+            Ok((
+                0,
+                reply_json.to_string().into_bytes(),
+                PRIVATE.as_bytes().to_vec(),
+            ))
+        };
+
+        let outcome = execute_with_io(
+            &parsed,
+            &target_bytes,
+            &self.env,
+            self.now_utc,
+            &mut invoker,
+        );
+        match outcome {
+            Ok(val) => {
+                let s = val.to_string();
+                assert!(
+                    !s.contains(PRIVATE),
+                    "PRIVATE content leaked into stdout JSON: {s}"
+                );
+                assert!(!format!("{:?}", self.commands).contains(PRIVATE));
+                (0, Some(val), String::new())
+            }
+            Err(Stop(reason)) => {
+                let err_str = format!("Stopped: {reason}\n");
+                assert!(
+                    !err_str.contains(PRIVATE),
+                    "PRIVATE content leaked into stderr: {err_str}"
+                );
+                assert!(!format!("{:?}", self.commands).contains(PRIVATE));
+                (1, None, err_str)
+            }
+        }
+    }
+
+    fn invoke_ok(&mut self, args: &[&str]) -> Value {
+        let (code, val, err) = self.run_raw(args, None);
+        assert_eq!(code, 0, "expected exit 0, got {code} ({err})");
+        val.unwrap()
+    }
+
+    fn invoke_err(&mut self, args: &[&str], expected_code: i32, stdin: Option<&[u8]>) -> String {
+        let (code, _, err) = self.run_raw(args, stdin);
+        assert_eq!(
+            code, expected_code,
+            "expected exit {expected_code}, got {code} ({err})"
+        );
+        err
+    }
+}
+
+#[test]
+fn preflight_does_not_read_logs_and_checks_readiness() {
+    let mut h = LogsHarness::new();
+    let res = h.invoke_ok(&["check"]);
+    assert_eq!(res["logs"], "not read");
+    assert_eq!(h.commands[0], vec!["whoami"]);
+    assert_eq!(h.commands[1], vec!["service", "list"]);
+    assert_eq!(h.commands[2][3], "api/v1/account");
+    assert_eq!(
+        h.commands[3][3],
+        "api/v1/projects/sample/apps/catalog?view=identity"
+    );
+    assert_eq!(h.commands[4], vec!["whoami"]);
+
+    h.target["profile"] = Value::Null;
+    assert_eq!(h.invoke_ok(&["check"])["app"], "matched");
+    h.target["profile"] = json!("example");
+
+    for bad_reason in [
+        json!([]),
+        json!(false),
+        json!(0),
+        json!({}),
+        json!("offline"),
+    ] {
+        let mut conn = configured_conn();
+        conn["execution_unavailable_reason"] = bad_reason;
+        h.rows = vec![conn];
+        let err = h.invoke_err(&["check"], 1, None);
+        assert!(err.contains("not ready"), "got: {err}");
+        assert_eq!(h.commands.len(), 2);
+    }
+}
+
+#[test]
+fn malformed_or_ambiguous_input_and_selectors_fail_locally_before_nyxid() {
+    let mut h = LogsHarness::new();
+    let oversized = "x".repeat(8193);
+    let dup_json = format!(
+        "{{\"environment\":\"preview\",{}",
+        &h.target.to_string()[1..]
+    );
+    for blob in [
+        "".as_bytes(),
+        "{".as_bytes(),
+        "null".as_bytes(),
+        "[]".as_bytes(),
+        oversized.as_bytes(),
+        dup_json.as_bytes(),
+    ] {
+        h.invoke_err(&["check"], 1, Some(blob));
+        assert!(h.commands.is_empty());
+    }
+
+    for patch_obj in [
+        json!({"environment": "production"}),
+        json!({"project": "a/b"}),
+        json!({"service": ".."}),
+        json!({"app": "value?org=foo"}),
+        json!({"profile": ""}),
+        json!({"scope": "internal"}),
+        json!({"scope": "internal:example"}),
+        json!({"scope": "org:internal"}),
+        json!({"connection": ""}),
+        json!({"subject": ""}),
+        json!({"viewer": true}),
+        json!({"token": PRIVATE}),
+        json!({"pod": ""}),
+        json!({"match": {"trace_id": PRIVATE}}),
+        json!({"app_id": ""}),
+    ] {
+        let mut merged = h.target.clone();
+        for (k, v) in patch_obj.as_object().unwrap() {
+            merged[k] = v.clone();
+        }
+        h.invoke_err(&["check"], 1, Some(merged.to_string().as_bytes()));
+        assert!(h.commands.is_empty());
+    }
+
+    for opts in [
+        &["live", "--pod", ""][..],
+        &["live", "--previous"],
+        &["live", "--pod", "other-aaa"],
+        &["check", "--pod", "api-a"],
+        &["history"],
+        &["history", "--start", START, "--end", END, "--pod", "api-a"],
+        &["live", "--start", ""],
+        &["live", "--preset", "all"],
+        &["history", "--start", START, "--end", START],
+        &["history", "--start", END, "--end", START],
+        &["history", "--start", START, "--end", "2026-03-10T09:05:00Z"],
+        &[
+            "history",
+            "--start",
+            START,
+            "--end",
+            "2026-01-10T09:06:00+05:00",
+        ],
+        &["history", "--start", "2026-02-30T00:00:00Z", "--end", END],
+    ] {
+        h.invoke_err(opts, 1, None);
+        assert!(h.commands.is_empty(), "commands ran for {opts:?}");
+    }
+
+    for bad_cli in [
+        &["check", "--environment=production"][..],
+        &["history", "--start", START, "--end", END, "--end", END],
+        &["live", "--pod", "api-a", "--pod=api-b"],
+        &["check", "--env", "other"],
+        &["history", "--preset", PRIVATE],
+        &[PRIVATE],
+    ] {
+        h.invoke_err(bad_cli, 2, None);
+        assert!(h.commands.is_empty());
+    }
+}
+
+#[test]
+fn ambient_env_agent_key_and_connection_gates_block_proxy() {
+    let mut h = LogsHarness::new();
+    for env_key in [
+        "NYXID_ACCESS_TOKEN",
+        "NYXID_API_KEY",
+        "NYXID_PROFILE",
+        "NYXID_URL",
+    ] {
+        h.env.clear();
+        h.env.insert(env_key.to_owned(), PRIVATE.to_owned());
+        h.invoke_err(&["live"], 1, None);
+        assert!(h.commands.is_empty());
+    }
+    h.env.clear();
+
+    let valid_user = h.user.clone();
+    for bad_user in [
+        json!({}),
+        json!({"id": "sample-subject"}),
+        {
+            let mut u = valid_user.clone();
+            u["status"] = json!("expired");
+            u
+        },
+        {
+            let mut u = valid_user.clone();
+            u["id"] = json!("wrong");
+            u
+        },
+        {
+            let mut u = valid_user.clone();
+            u["scopes"] = json!(["read"]);
+            u
+        },
+        {
+            let mut u = valid_user.clone();
+            u["allowed_service_ids"] = json!([]);
+            u
+        },
+        {
+            let mut u = valid_user.clone();
+            u["allow_all_services"] = json!(true);
+            u
+        },
+    ] {
+        h.user = bad_user;
+        h.invoke_err(&["live"], 1, None);
+        assert_eq!(h.commands.len(), 1);
+    }
+    h.user = valid_user;
+
+    let mut wrong_grant = h.user.clone();
+    wrong_grant["allowed_service_ids"] = json!(["connection-b"]);
+    h.user = wrong_grant;
+    h.invoke_err(&["live"], 1, None);
+    assert_eq!(h.commands.len(), 2);
+}
+
+#[test]
+fn scoped_identity_pinning_viewer_grants_and_stage_error_redaction() {
+    let mut h = LogsHarness::new();
+    h.target["scope"] = json!("org:example");
+    h.target["connection"] = json!("connection-b");
+    h.target["app_id"] = json!("catalog-id");
+    h.user["allow_all_services"] = json!(true);
+    h.user["allowed_service_ids"] = json!([]);
+    let mut conn_b = configured_conn();
+    conn_b["id"] = json!("connection-b");
+    conn_b["credential_source"] = json!({"type": "org", "allowed": true});
+    h.rows.push(conn_b);
+    h.account["owner_type"] = json!("org");
+    h.app["owner"] = json!("example");
+
+    h.invoke_ok(&["live"]);
+    assert_eq!(
+        vec![
+            h.commands[2][3].as_str(),
+            h.commands[3][3].as_str(),
+            h.commands[4][3].as_str(),
+            h.commands[5][3].as_str(),
+        ],
+        vec![
+            "api/v1/account?org_id=example",
+            "api/v1/projects/sample/apps/catalog?org_id=example&view=identity",
+            "api/v1/projects/sample/apps/catalog/logs?org_id=example&service=api&tail=100",
+            "api/v1/projects/sample/apps/catalog?org_id=example&view=identity",
+        ]
+    );
+
+    // Internal scope encodes `org_id=internal%3Aexample`
+    h.target["scope"] = json!("internal:example");
+    h.target["bound_namespace"] = json!("example");
+    h.app["owner"] = json!("internal:example");
+    h.app["namespace"] = json!("example");
+    h.account["namespace"] = json!("example");
+    h.account["owner_type"] = json!("internal");
+    h.invoke_ok(&["live"]);
+    assert!(
+        h.commands[2..6]
+            .iter()
+            .all(|c| c[3].contains("org_id=internal%3Aexample"))
+    );
+
+    // Failed GET reports only stage and fixed diagnostic without leaking HTTP codes or PRIVATE text
+    let mut h2 = LogsHarness::new();
+    for (idx, stage) in [
+        (3usize, "account"),
+        (4, "app identity"),
+        (5, "log"),
+        (6, "app recheck"),
+    ] {
+        for status in [401, 403, 404, 409, 429, 503] {
+            h2.replies.clear();
+            let raw_out = json!({"status": status, "body": PRIVATE})
+                .to_string()
+                .into_bytes();
+            let raw_err = format!("HTTP {status}: {PRIVATE}").into_bytes();
+            h2.replies.insert(idx, MockReply::Raw(1, raw_out, raw_err));
+            let err = h2.invoke_err(&["live"], 1, None);
+            assert_eq!(
+                err,
+                format!(
+                    "Stopped: {stage} GET failed, check the selected connection and permissions\n"
+                )
+            );
+            assert_eq!(h2.commands.len(), idx);
+        }
+    }
+
+    // Mid-read app replacement and profile change withhold evidence immediately
+    h2.replies.clear();
+    h2.replies.insert(
+        6,
+        MockReply::Json(json!({
+            "status": 200,
+            "body": {
+                "app_id": "replacement",
+                "name": "catalog",
+                "project": "sample",
+                "owner": "sample-subject",
+                "namespace": "test-ns"
+            }
+        })),
+    );
+    let err_rep = h2.invoke_err(&["live"], 1, None);
+    assert!(
+        err_rep.contains("app changed during the read, evidence withheld"),
+        "got: {err_rep}"
+    );
+    h2.replies.clear();
+    let mut changed_user = h2.user.clone();
+    changed_user["agent_key_id"] = json!("other-key");
+    h2.replies.insert(7, MockReply::Json(changed_user));
+    let err_prof = h2.invoke_err(&["live"], 1, None);
+    assert!(
+        err_prof.contains("profile changed during the read, evidence withheld"),
+        "got: {err_prof}"
+    );
+
+    // Viewer path stays strictly restricted (no `groups`, no `withheld_fields`, no `withheld_records`)
+    let mut hv = LogsHarness::new();
+    hv.target["scope"] = json!("org:example");
+    hv.target["app_id"] = json!("viewer-app");
+    hv.target["viewer"] = json!(true);
+    hv.account = json!({
+        "org_id": "example",
+        "app_id": "viewer-app",
+        "permissions": viewer_permissions(),
+        "grants": [
+            grant_view("viewer-app", "viewer"),
+            {
+                "id": "grant-expiring",
+                "version": 1,
+                "schema_version": 2,
+                "principal_type": "person",
+                "principal_id": "sample-subject",
+                "role": "operator",
+                "app_id": "viewer-app",
+                "expired": false,
+                "expires_at": "2026-01-10T10:00:00.001+01:00"
+            }
+        ]
+    });
+    hv.app = json!({
+        "app_id": "viewer-app",
+        "name": "catalog",
+        "project": "sample",
+        "generation": 3,
+        "revision": 12,
+        "services": ["api"]
+    });
+    hv.result = json!({
+        "count": 2,
+        "lines": [
+            {"time": "2026-01-10T09:02:00Z", "pod": "api-a-b", "level": "ERROR"},
+            {"time": "2026-01-10T09:01:00Z", "pod": "api-a-b", "level": "WARN"}
+        ],
+        "truncated": false
+    });
+    let viewer_out = hv.invoke_ok(&["history", "--start", START, "--end", END]);
+    assert_eq!(viewer_out["levels"], json!({"ERROR": 1, "WARN": 1}));
+    assert!(viewer_out.get("groups").is_none());
+    assert!(viewer_out.get("withheld_fields").is_none());
+    assert!(viewer_out.get("withheld_records").is_none());
+
+    // Viewer rejects declared allowlists
+    hv.target["known_routes"] = json!(["/api/healthz"]);
+    hv.invoke_err(&["history", "--start", START, "--end", END], 1, None);
+}
+
+#[test]
+fn issue_11_ordinary_reads_group_declared_allowlists_and_withhold_secrets_tokens_urls_and_pii() {
+    let fake_sk = format!("sk_{}_{}", "example", "x".repeat(20));
+    let fake_ghp = format!("ghp_{}", "z".repeat(30));
+    let fake_hook = format!("/hooks/{fake_sk}");
+    let fake_tok_path = format!("/t/{fake_ghp}");
+
+    // 1. Without declared lists: ONLY fixed-set `method`, `status`, `count`, `first_time`, `last_time` are printed!
+    let mut h = LogsHarness::new();
+    h.result = history_rows(&[
+        json!({
+            "_time": "2026-01-10T09:03:00Z",
+            "_msg": json!({
+                "level": "ERROR",
+                "event": "order_failed",
+                "method": "POST",
+                "route": "/orders/{order_id}",
+                "status": 503,
+                "duration_ms": 410,
+                "message": PRIVATE
+            }).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:01:00Z",
+            "_msg": json!({
+                "level": "ERROR",
+                "event": "order_failed",
+                "method": "POST",
+                "route": "/orders/{order_id}",
+                "status": 503,
+                "duration_ms": 220,
+                "message": PRIVATE
+            }).to_string()
+        }),
+    ]);
+    let no_list = h.invoke_ok(&["history", "--start", START, "--end", END]);
+    assert_eq!(no_list["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        no_list["groups"][0],
+        json!({
+            "count": 2,
+            "event": null,
+            "first_time": "2026-01-10T09:01:00Z",
+            "last_time": "2026-01-10T09:03:00Z",
+            "method": "POST",
+            "route": null,
+            "status": 503,
+        })
+    );
+    assert_eq!(
+        no_list["withheld_fields"],
+        json!({"event": 2, "route": 2}),
+        "without a declared list, route and event must be withheld and counted"
+    );
+
+    // 2. With reviewed OpenAPI `--routes-file` and `--events-file`:
+    //    Declared templates/events are printed; EVERY adversarial value from the #11 review table is withheld!
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let openapi_path = tmp.path().join("openapi.json");
+    let events_path = tmp.path().join("events.json");
+    fs::write(
+        &openapi_path,
+        json!({
+            "openapi": "3.1.0",
+            "paths": {
+                "/users/settings": {},
+                "/orders/{order_id}": {},
+                "/reset/{token}": {}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        &events_path,
+        json!(["http_request", "order_failed", "db_timeout"]).to_string(),
+    )
+    .unwrap();
+
+    let adversarial_records = vec![
+        // Admitted error group (2 occurrences across 09:04 and 09:01)
+        json!({
+            "_time": "2026-01-10T09:04:00Z",
+            "_msg": json!({
+                "level": "ERROR",
+                "event": "order_failed",
+                "method": "POST",
+                "route": "/orders/{order_id}",
+                "status": 503,
+                "detail": PRIVATE
+            }).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:04:00Z",
+            "_msg": json!({
+                "level": "ERROR",
+                "event": "http_request",
+                "method": "GET",
+                "route": "/reset/Xk29sLqPz81mVbTn4wRy",
+                "status": 401
+            }).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:03:50Z",
+            "_msg": json!({
+                "level": "ERROR",
+                "event": fake_sk,
+                "method": "POST",
+                "route": fake_hook,
+                "status": 403
+            }).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:03:40Z",
+            "_msg": json!({
+                "level": "WARN",
+                "event": fake_ghp,
+                "method": "GET",
+                "route": fake_tok_path,
+                "status": 401
+            }).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:03:30Z",
+            "_msg": json!({
+                "level": "INFO",
+                "event": "13800138000",
+                "method": "GET",
+                "route": "/users/alice.smith",
+                "status": 200
+            }).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:03:20Z",
+            "_msg": json!({
+                "level": "INFO",
+                "event": "100004821",
+                "method": "GET",
+                "route": "/users/zhang-wei",
+                "status": 200
+            }).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:03:10Z",
+            "_msg": json!({
+                "level": "INFO",
+                "event": "http_request",
+                "method": "GET",
+                "route": "/orders/ORD-2026-004512",
+                "status": 404
+            }).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:02:00Z",
+            "_msg": json!({
+                "level": "INFO",
+                "event": "http_request",
+                "method": "GET",
+                "route": "https://internal.example.invalid/api?token=secret",
+                "status": 999
+            }).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:01:00Z",
+            "_msg": json!({
+                "level": "ERROR",
+                "event": "order_failed",
+                "method": "POST",
+                "route": "/orders/{order_id}",
+                "status": 503
+            }).to_string()
+        }),
+    ];
+    h.result = history_rows(&adversarial_records);
+
+    let with_lists = h.invoke_ok(&[
+        "history",
+        "--start",
+        START,
+        "--end",
+        END,
+        "--routes-file",
+        openapi_path.to_str().unwrap(),
+        "--events-file",
+        events_path.to_str().unwrap(),
+    ]);
+    let serialized = with_lists.to_string();
+    for forbidden in [
+        "Xk29sLqPz81mVbTn4wRy",
+        fake_sk.as_str(),
+        fake_ghp.as_str(),
+        "alice.smith",
+        "zhang-wei",
+        "ORD-2026-004512",
+        "13800138000",
+        "100004821",
+        "internal.example.invalid",
+        "token=secret",
+        "999",
+        PRIVATE,
+    ] {
+        assert!(
+            !serialized.contains(forbidden),
+            "forbidden secret/PII/URL leaked in summary output: {forbidden} -> {serialized}"
+        );
+    }
+
+    // Admitted `(order_failed, POST, /orders/{order_id}, 503)` group is surfaced with count=2 and exact timestamps!
+    let groups = with_lists["groups"].as_array().unwrap();
+    let order_err_group = groups
+        .iter()
+        .find(|g| g["event"] == "order_failed")
+        .expect("declared order_failed group must be present");
+    assert_eq!(
+        *order_err_group,
+        json!({
+            "count": 2,
+            "event": "order_failed",
+            "first_time": "2026-01-10T09:01:00Z",
+            "last_time": "2026-01-10T09:04:00Z",
+            "method": "POST",
+            "route": "/orders/{order_id}",
+            "status": 503,
+        })
+    );
+    assert_eq!(with_lists["withheld_fields"]["route"], 7);
+    assert_eq!(with_lists["withheld_fields"]["event"], 4);
+    assert_eq!(with_lists["withheld_fields"]["status"], 1);
+    assert_eq!(with_lists["withheld_records"], 0);
+
+    // 3. Second barrier also rejects poisoned declared allowlists (e.g. phone number or raw numeric path in allowlist)
+    let poisoned_events = tmp.path().join("poisoned_events.json");
+    fs::write(&poisoned_events, json!(["13800138000"]).to_string()).unwrap();
+    let err_poison = h.invoke_err(
+        &[
+            "history",
+            "--start",
+            START,
+            "--end",
+            END,
+            "--events-file",
+            poisoned_events.to_str().unwrap(),
+        ],
+        1,
+        None,
+    );
+    assert!(err_poison.contains("allowlist"), "got: {err_poison}");
+    assert!(h.commands.is_empty());
+}
+
+#[test]
+fn subprocess_caps_and_end_to_end_cli_execution() {
+    let ok = invoke_subprocess(&[
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        "printf '1\n'".to_owned(),
+    ])
+    .expect("small command succeeds");
+    assert_eq!(ok.0, 0);
+    assert_eq!(ok.1, b"1\n");
+
+    let big_out = invoke_subprocess(&[
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        format!("head -c {} /dev/zero", MAX_STDOUT_BYTES + 2),
+    ])
+    .expect_err("oversized stdout must stop");
+    assert!(big_out.0.contains("too large"));
+
+    let big_err = invoke_subprocess(&[
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        format!("head -c {} /dev/zero >&2", MAX_STDERR_BYTES + 2),
+    ])
+    .expect_err("oversized stderr must stop");
+    assert!(big_err.0.contains("too large"));
+
+    let missing = invoke_subprocess(&["/nonexistent/nyxid-binary-xyz".to_owned()])
+        .expect_err("missing binary must report unavailable");
+    assert_eq!(missing.0, "NyxID CLI unavailable");
+
+    // End-to-end `openchrono logs check` CLI execution with a synthetic `nyxid` stub on PATH
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let fake_nyxid = tmp.path().join("nyxid");
+    fs::write(
+        &fake_nyxid,
+        r#"#!/bin/sh
+case "$1" in
+  whoami)
+    printf '{"id":"sample-subject","credential_type":"agent_key","agent_key_id":"key","scopes":["proxy"],"allow_all_services":false,"status":"active","allowed_service_ids":["connection-a"]}'
+    ;;
+  service)
+    printf '{"keys":[{"id":"connection-a","catalog_service_slug":"chrono-cd","catalog_service_id":"chrono-catalog","service_type":"http","is_active":true,"credential_missing":false,"connected":true,"status":"active","credential_source":{"type":"personal"}}]}'
+    ;;
+  proxy)
+    case "$4" in
+      api/v1/account*)
+        printf '{"status":200,"body":{"subject":"sample-subject","owner_type":"person","namespace":"test-ns"}}'
+        ;;
+      *)
+        printf '{"status":200,"body":{"app_id":"catalog-id","name":"catalog","project":"sample","owner":"sample-subject","namespace":"test-ns"}}'
+        ;;
+    esac
+    ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_nyxid, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path_env = format!(
+        "{}:{}",
+        tmp.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut child = Command::new("cargo")
+        .args([
+            "run",
+            "--quiet",
+            "--locked",
+            "--manifest-path",
+            "../openchrono/Cargo.toml",
+            "--target-dir",
+            "../../.chrono-harness/state/openchrono-cargo",
+            "--",
+            "logs",
+            "check",
+            "--environment",
+            "preview",
+        ])
+        .env("PATH", path_env)
+        .env_remove("NYXID_ACCESS_TOKEN")
+        .env_remove("NYXID_API_KEY")
+        .env_remove("NYXID_PROFILE")
+        .env_remove("NYXID_URL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn openchrono logs check");
+
+    let stdin_json = json!({
+        "environment": "preview",
+        "project": "sample",
+        "app": "catalog",
+        "service": "api",
+        "profile": "example",
+        "scope": "personal",
+        "subject": "sample-subject",
+        "agent_key_id": "key",
+        "catalog_service_id": "chrono-catalog",
+    })
+    .to_string();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin_json.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().expect("wait openchrono logs");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&out.stdout).expect("parse cli json");
+    assert_eq!(parsed["connection"], "present");
+    assert_eq!(parsed["logs"], "not read");
+}

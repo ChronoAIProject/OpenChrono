@@ -13,7 +13,7 @@ enum ContainerState {
     Array,
 }
 
-// verus-boundary 4bec9c094629c4ca0886515abcd5c8bb049a0b8348d0ed95fdcd9ecd82345e9c Parses UTF-8 JSON with serde_json and iterates over structural tokens to reject duplicate object keys before typed deserialization; path/schema admission is proved by verified_paths::is_valid_relative_path.
+// verus-boundary 4bec9c094629c4ca0886515abcd5c8bb049a0b8348d0ed95fdcd9ecd82345e9c mechanical: parses UTF-8 JSON with serde_json and iterates structural tokens to reject duplicate object keys before typed deserialization.
 pub fn parse_json_strict<T: DeserializeOwned>(input: &str) -> Result<T, String> {
     let value: Value = serde_json::from_str(input).map_err(|e| format!("Invalid JSON: {e}"))?;
     let bytes = input.as_bytes();

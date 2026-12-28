@@ -5,8 +5,9 @@ use openchrono::verified_dag::{
     check_topological_rank, compute_topological_rank, evaluate_dependency_graph,
 };
 use openchrono::verified_logs::{
-    MAX_EVENT_LEN, MAX_LOG_GROUPS, MAX_ROUTE_LEN, is_safe_event, is_safe_http_method,
-    is_safe_http_status, is_safe_route_template, verify_log_accounting,
+    MAX_EVENT_LEN, MAX_LOG_GROUPS, MAX_ROUTE_LEN, admit_declared_event, admit_declared_route,
+    is_safe_event, is_safe_http_method, is_safe_http_status, is_safe_route_template,
+    is_valid_declared_event_list, is_valid_declared_route_list, verify_log_accounting,
 };
 use openchrono::verified_mutants::{
     MutantRunOutcome, ProofControlOutcome, is_mutant_killed, is_proof_control_verified,
@@ -143,11 +144,15 @@ fn selection_and_boundary_decisions_reject_empty_checks_unlisted_files_and_unexp
     assert!(!decide_gate_coverage(3, 1, 0));
     assert!(!decide_gate_coverage(3, 0, 1));
 
-    assert!(decide_boundary_function(0, false, false));
-    assert!(!decide_boundary_function(1, false, false));
-    assert!(!decide_boundary_function(1, true, false));
-    assert!(!decide_boundary_function(1, false, true));
-    assert!(decide_boundary_function(2, true, true));
+    assert!(decide_boundary_function(0, false, false, false, false));
+    // Naming an uncalled proven function fails even when control_flow_count == 0
+    assert!(!decide_boundary_function(0, false, false, true, false));
+    assert!(!decide_boundary_function(1, false, false, false, false));
+    assert!(!decide_boundary_function(1, true, false, false, false));
+    assert!(!decide_boundary_function(1, false, true, false, false));
+    assert!(decide_boundary_function(2, true, true, false, false));
+    assert!(decide_boundary_function(2, true, false, false, true));
+    assert!(!decide_boundary_function(2, true, false, true, true));
 }
 
 #[test]
@@ -241,12 +246,18 @@ fn log_allowlist_and_accounting_block_urls_tokens_pii_and_preserve_totals() {
 
     assert!(is_safe_event("http_request"));
     assert!(is_safe_event("db.timeout:read"));
+    let fake_sk = format!("sk_{}_{}", "example", "x".repeat(20));
+    let fake_ghp = format!("ghp_{}", "z".repeat(30));
     for bad_ev in [
         "",
         "https://api.example.invalid/secret",
         "alice@example.invalid",
         "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
         "0123456789abcdef0123456789abcdef",
+        "13800138000",
+        "100004821",
+        fake_sk.as_str(),
+        fake_ghp.as_str(),
         "raw message with spaces",
         &"x".repeat(MAX_EVENT_LEN + 1),
     ] {
@@ -259,6 +270,8 @@ fn log_allowlist_and_accounting_block_urls_tokens_pii_and_preserve_totals() {
         "/api/v1/projects/{project}/apps/{app}"
     ));
     assert!(is_safe_route_template("/api/v1/items/:item_id/status"));
+    let fake_hook_route = format!("/hooks/{fake_sk}");
+    let fake_token_route = format!("/t/{fake_ghp}");
     for bad_route in [
         "",
         "api/v1/items",
@@ -269,12 +282,54 @@ fn log_allowlist_and_accounting_block_urls_tokens_pii_and_preserve_totals() {
         "/api/v1/users/12345",
         "/api/v1/users/550e8400-e29b-41d4-a716-446655440000",
         "/api/v1/reset/eyJhbGciOiJIUzI1NiJ9",
+        fake_hook_route.as_str(),
+        fake_token_route.as_str(),
         &format!("/api/{}", "a".repeat(MAX_ROUTE_LEN)),
     ] {
         assert!(
             !is_safe_route_template(bad_route),
             "expected unsafe route: {bad_route:?}"
         );
+    }
+
+    // Declared-list membership is required for printing any route or event (#11)
+    let declared_routes = ["/users/settings", "/orders/{order_id}", "/reset/{token}"];
+    let declared_events = ["http_request", "order_failed"];
+    assert!(is_valid_declared_route_list(&declared_routes));
+    assert!(is_valid_declared_event_list(&declared_events));
+    assert!(!is_valid_declared_route_list(&["/users/12345"]));
+    assert!(!is_valid_declared_event_list(&["13800138000"]));
+
+    assert!(admit_declared_route("/users/settings", &declared_routes));
+    assert!(admit_declared_route("/orders/{order_id}", &declared_routes));
+    for withheld_route in [
+        "/reset/Xk29sLqPz81mVbTn4wRy",
+        fake_hook_route.as_str(),
+        fake_token_route.as_str(),
+        "/users/alice.smith",
+        "/users/zhang-wei",
+        "/orders/ORD-2026-004512",
+    ] {
+        assert!(
+            !admit_declared_route(withheld_route, &declared_routes),
+            "undeclared route must be withheld: {withheld_route:?}"
+        );
+        assert!(!admit_declared_route(withheld_route, &[]));
+    }
+
+    assert!(admit_declared_event("http_request", &declared_events));
+    for withheld_event in [
+        "13800138000",
+        "100004821",
+        fake_sk.as_str(),
+        fake_ghp.as_str(),
+        "undeclared_event",
+    ] {
+        assert!(
+            !admit_declared_event(withheld_event, &declared_events),
+            "undeclared event must be withheld: {withheld_event:?}"
+        );
+        assert!(!admit_declared_event(withheld_event, &[]));
     }
 
     assert!(verify_log_accounting(10, &[3, 5], 2));

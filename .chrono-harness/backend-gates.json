@@ -9,6 +9,7 @@
       "openchrono": {
         "allowed_dependencies": [],
         "allowed_external_dependencies": [
+          "libc",
           "serde",
           "serde_json",
           "tempfile",
@@ -61,7 +62,9 @@
     "sources": [
       "crates/openchrono/src/gates.rs",
       "crates/openchrono/src/json_strict.rs",
+      "crates/openchrono/src/logs.rs",
       "crates/openchrono/src/main.rs",
+      "crates/openchrono/src/process_runner.rs",
       "crates/openchrono/src/rust_ast.rs"
     ]
   },
@@ -82,6 +85,15 @@
       "function": "compute_topological_rank",
       "find": "    }\n    Some(rank)\n}",
       "replace": "    }\n    None\n}",
+      "expect_output": "postcondition not satisfied"
+    },
+    {
+      "id": "route-segment-iff-numeric-rejection-control",
+      "source": "crates/openchrono/src/verified_logs.rs",
+      "root": "crates/openchrono/src/lib.rs",
+      "function": "check_route_segment",
+      "find": "    if !has_alpha {\n        return false;\n    }",
+      "replace": "    if !has_alpha && false {\n        return false;\n    }",
       "expect_output": "postcondition not satisfied"
     }
   ],

@@ -580,3 +580,231 @@ fn unit_mutants_kill_named_test_and_reject_unknown_runners_compile_errors_or_sur
         "got: {err_surv}"
     );
 }
+
+#[test]
+fn timeout_kills_entire_process_group_including_endless_child_test_issue_23() {
+    use openchrono::process_runner::run_bounded_process;
+    use std::time::{Duration, Instant};
+
+    // 1. Direct regression test: parent spawns a child that holds stdout open and sleeps 60s
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let pid_file = tmp.path().join("grandchild.pid");
+    let script = format!("sh -c 'sleep 60' & echo $! > {}; wait", pid_file.display());
+    let started = Instant::now();
+    let out = run_bounded_process(
+        &["/bin/sh".to_owned(), "-c".to_owned(), script],
+        Some(tmp.path()),
+        &[],
+        Duration::from_secs(1),
+        1024 * 1024,
+        1024 * 1024,
+    )
+    .expect("run_bounded_process should return cleanly on timeout");
+    assert!(out.timed_out, "expected timed_out = true");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "gate hung waiting for grandchild pipe: {:?}",
+        started.elapsed()
+    );
+
+    let grandchild_pid: i32 = fs::read_to_string(&pid_file)
+        .expect("read grandchild pid")
+        .trim()
+        .parse()
+        .expect("valid pid");
+    std::thread::sleep(Duration::from_millis(50));
+    let probe = Command::new("/bin/kill")
+        .args(["-0", &grandchild_pid.to_string()])
+        .output()
+        .expect("probe grandchild process");
+    assert!(
+        !probe.status.success(),
+        "grandchild process {grandchild_pid} must be terminated when the timeout fires"
+    );
+
+    // 2. End-to-end `unit-mutants` reproduction from Issue #23: `cargo test` spawns a test binary with an endless loop
+    let sample = setup_sample();
+    let cfg_path = sample.path().join(".chrono-harness/backend-gates.json");
+    fs::write(
+        &cfg_path,
+        json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "endless-loop-mutant",
+                "source": "crates/adapter/src/lib.rs",
+                "find": "store.write_balance(account, remaining)?;",
+                "replace": "while account != \"never\" { std::thread::sleep(std::time::Duration::from_millis(100)); }",
+                "test_argv": ["cargo", "test", "--locked", "--manifest-path", "Cargo.toml", "-p", "sample-adapter"],
+                "expect_test": "persists_verified_remainder_and_preserves_balance_on_refusal",
+                "timeout_seconds": 4
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let gate_started = Instant::now();
+    let err_timeout = run_gates(
+        sample.path(),
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    )
+    .expect_err("endless-loop unit mutant must fail with timed out");
+    assert!(
+        err_timeout.contains("timed out"),
+        "expected timed out error, got: {err_timeout}"
+    );
+    assert!(
+        gate_started.elapsed() < Duration::from_secs(20),
+        "unit-mutants hung after timeout: {:?}",
+        gate_started.elapsed()
+    );
+}
+
+#[test]
+fn boundary_flow_rejects_uncalled_proven_fn_scans_non_cargo_target_and_catches_hidden_ast_decisions_issue_3()
+ {
+    // 1. Naming a Verus-proved function (`reserve_units`) that the body does NOT call must FAIL
+    let sample = setup_sample();
+    let adapter_path = sample.path().join("crates/adapter/src/lib.rs");
+    let orig_adapter = fs::read_to_string(&adapter_path).unwrap();
+    fs::write(
+        &adapter_path,
+        format!(
+            "{orig_adapter}\n// verus-boundary {} Checks payment amount and delegates admission to reserve_units.\npub fn pay(balance: u32, amount: u32) -> bool {{\n    balance >= amount && amount > 0\n}}\n",
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    let err_uncalled = run_gates(
+        sample.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect_err("naming reserve_units without calling it must fail");
+    assert!(
+        err_uncalled.contains("names Verus-proved function 'reserve_units'")
+            && err_uncalled.contains("does not call 'reserve_units'"),
+        "got: {err_uncalled}"
+    );
+    fs::write(&adapter_path, &orig_adapter).unwrap();
+
+    // 2. A source module named `crates/adapter/src/target/mod.rs` (no `CACHEDIR.TAG`) MUST be scanned,
+    //    whereas a Cargo build `target/` directory WITH `CACHEDIR.TAG` is skipped.
+    let src_target_dir = sample.path().join("crates/adapter/src/target");
+    fs::create_dir_all(&src_target_dir).unwrap();
+    fs::write(
+        src_target_dir.join("mod.rs"),
+        format!(
+            "// verus-boundary {} Unlisted boundary function inside a module named target.\npub fn hidden_target_helper(x: u32) -> u32 {{ x }}\n",
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    let err_target_mod = run_gates(
+        sample.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect_err("source module under target/ without CACHEDIR.TAG must be scanned");
+    assert!(
+        err_target_mod.contains("Unlisted Rust files")
+            && err_target_mod.contains("crates/adapter/src/target/mod.rs"),
+        "got: {err_target_mod}"
+    );
+    fs::remove_dir_all(&src_target_dir).unwrap();
+
+    let cargo_target_dir = sample.path().join("target/generated");
+    fs::create_dir_all(&cargo_target_dir).unwrap();
+    fs::write(
+        sample.path().join("target/CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n",
+    )
+    .unwrap();
+    fs::write(
+        cargo_target_dir.join("artifact.rs"),
+        format!(
+            "// verus-boundary {} Generated build artifact inside Cargo target directory.\npub fn generated(x: u32) -> u32 {{ x }}\n",
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    run_gates(
+        sample.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect("Cargo target/ with CACHEDIR.TAG must be skipped");
+
+    // 3. Every one of the 7 AST forms from Issue #3 must fail without an honest explanation
+    let cases = [
+        (
+            "path_call_bool_then",
+            "pub fn f(b: u64, a: u64) -> Option<u64> { bool::then(b >= a, || b - a) }",
+        ),
+        (
+            "generic_call_then_turbofish",
+            "pub fn f(b: u64, a: u64) -> Option<u64> { (b >= a).then::<u64, _>(|| b - a) }",
+        ),
+        (
+            "bitwise_bool_and_or",
+            "pub fn f(v: bool, f_flag: bool) -> bool { (v | f_flag) & !f_flag }",
+        ),
+        (
+            "comparison_eq",
+            "pub fn f(role: &str) -> bool { role == \"admin\" }",
+        ),
+        (
+            "let_else_branch",
+            "pub fn f(b: u64, a: u64) -> u64 { let Some(r) = b.checked_sub(a) else { return 0; }; r }",
+        ),
+        (
+            "if_inside_vec_macro",
+            "pub fn f(b: u64, a: u64) -> u64 { vec![if b > a { b - a } else { 0 }][0] }",
+        ),
+        (
+            "is_some_and_combinator",
+            "pub fn f(b: Option<u64>) -> bool { b.is_some_and(|_| true) }",
+        ),
+    ];
+    for (case_name, fn_code) in cases {
+        fs::write(
+            &adapter_path,
+            format!(
+                "{orig_adapter}\n// verus-boundary {} Straight-line I/O wrapper.\n{fn_code}\n",
+                "0".repeat(64)
+            ),
+        )
+        .unwrap();
+        let err_case = run_gates(
+            sample.path(),
+            ".chrono-harness/backend-gates.json",
+            "boundary-flow",
+        )
+        .expect_err(&format!("AST case {case_name} must be rejected"));
+        assert!(
+            err_case.contains("control-flow violations"),
+            "case {case_name} got unexpected error: {err_case}"
+        );
+    }
+
+    // 4. Explicit `mechanical:` boundary function is accepted and listed in `mechanical_only_functions`
+    fs::write(
+        &adapter_path,
+        format!(
+            "{orig_adapter}\n// verus-boundary {} mechanical: loops over input chunks to flush bytes into the sink.\npub fn flush_chunks(chunks: &[&[u8]], out: &mut Vec<u8>) {{\n    for ch in chunks {{\n        if !ch.is_empty() {{\n            out.extend_from_slice(ch);\n        }}\n    }}\n}}\n",
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    let res = run_gates(
+        sample.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect("honest mechanical: boundary function should pass");
+    let mech = res.results["boundary_flow"]["mechanical_only_functions"]
+        .as_array()
+        .expect("mechanical_only_functions array");
+    assert_eq!(mech, &[json!("crates/adapter/src/lib.rs::flush_chunks")]);
+}

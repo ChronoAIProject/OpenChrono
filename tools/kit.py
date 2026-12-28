@@ -82,7 +82,6 @@ FILES = (
     "skills/verify/scripts/outcomes.py",
     "skills/verify/scripts/harness.py",
     "skills/whythishappened/references/online.md",
-    "skills/whythishappened/scripts/chrono_logs.py",
     "skills/deploy-local/references/chrono-cd.md",
     "skills/deploy-local/scripts/rehearse.sh",
     *SAMPLE_BACKEND,

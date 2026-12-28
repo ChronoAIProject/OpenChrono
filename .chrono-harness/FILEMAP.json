@@ -520,6 +520,18 @@
       ]
     },
     {
+      "path": "crates/openchrono-tests/tests/chrono_logs.rs",
+      "owner": "openchrono-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
       "path": "crates/openchrono-tests/tests/verified_proofs.rs",
       "owner": "openchrono-tests",
       "surface": "test",
@@ -621,7 +633,39 @@
       }
     },
     {
+      "path": "crates/openchrono/src/logs.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
       "path": "crates/openchrono/src/main.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono/src/process_runner.rs",
       "owner": "openchrono",
       "surface": "product",
       "cost": "unmeasured",
@@ -1892,22 +1936,6 @@
       ]
     },
     {
-      "path": "skills/whythishappened/scripts/chrono_logs.py",
-      "owner": "plugin",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "runtime-input",
-          "to": "script:plugin"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
       "path": "tools/kit.py",
       "owner": "plugin",
       "surface": "product",
@@ -1973,18 +2001,6 @@
     },
     {
       "path": "tools/test_outcomes.py",
-      "owner": "plugin-tests",
-      "surface": "test",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:plugin-tests"
-        }
-      ]
-    },
-    {
-      "path": "tools/test_whythishappened.py",
       "owner": "plugin-tests",
       "surface": "test",
       "cost": "unmeasured",

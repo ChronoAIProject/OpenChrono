@@ -1,4 +1,5 @@
-//! Formal verification of log field allowlists, length caps, group caps, and record conservation.
+//! Formal verification of log field allowlists, declared-list membership,
+//! second-barrier pattern checks, group caps, and record conservation.
 #![allow(unexpected_cfgs)]
 use vstd::prelude::*;
 
@@ -9,6 +10,7 @@ pub const MAX_METHOD_LEN: usize = 7;
 pub const MAX_ROUTE_LEN: usize = 96;
 pub const MAX_ROUTE_SEGMENT_LEN: usize = 32;
 pub const MAX_LOG_GROUPS: usize = 32;
+pub const MAX_DECLARED_ALLOWLIST: usize = 256;
 
 pub open spec fn safe_http_method_bytes_spec(m: Seq<u8>) -> bool {
     m == seq![71u8, 69u8, 84u8]
@@ -112,12 +114,31 @@ pub open spec fn is_ascii_hex(b: u8) -> bool {
     is_ascii_digit(b) || (65u8 <= b && b <= 70u8) || (97u8 <= b && b <= 102u8)
 }
 
+pub open spec fn is_ident_byte_spec(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b) || b == 95u8
+}
+
 pub open spec fn safe_event_byte_spec(b: u8) -> bool {
     is_ascii_alpha(b) || is_ascii_digit(b) || b == 95u8 || b == 46u8 || b == 58u8 || b == 45u8
 }
 
 pub open spec fn jwt_prefix_spec(s: Seq<u8>) -> bool {
     s.len() >= 4 && s[0] == 101u8 && s[1] == 121u8 && s[2] == 74u8
+}
+
+/// Common credential prefixes (`sk_`, `pk_`, `rk_`, `ghp_`, `gho_`, `ghs_`, `AKIA`)
+/// refused even if mistakenly placed in a declared allowlist.
+pub open spec fn secret_token_prefix_spec(s: Seq<u8>) -> bool {
+    (s.len() >= 4
+        && (s[0] == 115u8 || s[0] == 112u8 || s[0] == 114u8)
+        && s[1] == 107u8
+        && s[2] == 95u8)
+        || (s.len() >= 5
+            && s[0] == 103u8
+            && s[1] == 104u8
+            && (s[2] == 112u8 || s[2] == 111u8 || s[2] == 115u8 || s[2] == 117u8 || s[2] == 114u8)
+            && s[3] == 95u8)
+        || (s.len() >= 8 && s[0] == 65u8 && s[1] == 75u8 && s[2] == 73u8 && s[3] == 65u8)
 }
 
 pub open spec fn all_hex_or_dash_spec(s: Seq<u8>) -> bool {
@@ -127,12 +148,41 @@ pub open spec fn all_hex_or_dash_spec(s: Seq<u8>) -> bool {
 pub open spec fn safe_event_bytes_spec(s: Seq<u8>) -> bool {
     1 <= s.len()
         && s.len() <= (MAX_EVENT_LEN as int)
-        && (is_ascii_alpha(s[0]) || is_ascii_digit(s[0]) || s[0] == 95u8)
+        && is_ascii_alpha(s[0])
         && !jwt_prefix_spec(s)
+        && !secret_token_prefix_spec(s)
         && !(s.len() >= 32 && all_hex_or_dash_spec(s))
         && (forall|i: int| 0 <= i < s.len() ==> safe_event_byte_spec(#[trigger] s[i]))
 }
 
+pub fn has_secret_token_prefix_bytes(bytes: &[u8]) -> (hit: bool)
+    ensures
+        hit == secret_token_prefix_spec(bytes@),
+{
+    let stripe_like = bytes.len() >= 4
+        && (bytes[0] == 115u8 || bytes[0] == 112u8 || bytes[0] == 114u8)
+        && bytes[1] == 107u8
+        && bytes[2] == 95u8;
+    let gh_like = bytes.len() >= 5
+        && bytes[0] == 103u8
+        && bytes[1] == 104u8
+        && (bytes[2] == 112u8
+            || bytes[2] == 111u8
+            || bytes[2] == 115u8
+            || bytes[2] == 117u8
+            || bytes[2] == 114u8)
+        && bytes[3] == 95u8;
+    let aws_like = bytes.len() >= 8
+        && bytes[0] == 65u8
+        && bytes[1] == 75u8
+        && bytes[2] == 73u8
+        && bytes[3] == 65u8;
+    stripe_like || gh_like || aws_like
+}
+
+/// Second-barrier pattern check for event identifiers: starts with an ASCII letter
+/// (refusing phone/account numbers), has length 1..=64, contains no URL/whitespace/email
+/// delimiters, and carries no JWT, hex-digest or secret-key prefix.
 pub fn is_safe_event_bytes(bytes: &[u8]) -> (ok: bool)
     ensures
         ok == safe_event_bytes_spec(bytes@),
@@ -147,14 +197,14 @@ pub fn is_safe_event_bytes(bytes: &[u8]) -> (ok: bool)
         return false;
     }
     let b0 = bytes[0];
-    let b0_ok = (65u8 <= b0 && b0 <= 90u8)
-        || (97u8 <= b0 && b0 <= 122u8)
-        || (48u8 <= b0 && b0 <= 57u8)
-        || b0 == 95u8;
+    let b0_ok = (65u8 <= b0 && b0 <= 90u8) || (97u8 <= b0 && b0 <= 122u8);
     if !b0_ok {
         return false;
     }
     if bytes.len() >= 4 && bytes[0] == 101u8 && bytes[1] == 121u8 && bytes[2] == 74u8 {
+        return false;
+    }
+    if has_secret_token_prefix_bytes(bytes) {
         return false;
     }
     let mut i: usize = 0;
@@ -165,7 +215,8 @@ pub fn is_safe_event_bytes(bytes: &[u8]) -> (ok: bool)
             1 <= bytes.len() <= MAX_EVENT_LEN,
             forall|j: int| 0 <= j < i ==> safe_event_byte_spec(#[trigger] bytes@[j]),
             has_non_hex_or_dash
-                == (exists|j: int| 0 <= j < i && !(is_ascii_hex(#[trigger] bytes@[j]) || bytes@[j] == 45u8)),
+                == (exists|j: int|
+                    0 <= j < i && !(is_ascii_hex(#[trigger] bytes@[j]) || bytes@[j] == 45u8)),
         decreases bytes.len() - i,
     {
         let b = bytes[i];
@@ -175,10 +226,8 @@ pub fn is_safe_event_bytes(bytes: &[u8]) -> (ok: bool)
         if !allowed {
             return false;
         }
-        let hex_or_dash = digit
-            || (65u8 <= b && b <= 70u8)
-            || (97u8 <= b && b <= 102u8)
-            || b == 45u8;
+        let hex_or_dash =
+            digit || (65u8 <= b && b <= 70u8) || (97u8 <= b && b <= 102u8) || b == 45u8;
         if !hex_or_dash {
             has_non_hex_or_dash = true;
         }
@@ -186,8 +235,8 @@ pub fn is_safe_event_bytes(bytes: &[u8]) -> (ok: bool)
     }
     if bytes.len() >= 32 && !has_non_hex_or_dash {
         proof {
-            assert forall|j: int| 0 <= j < bytes@.len() implies (is_ascii_hex(#[trigger] bytes@[j]) || bytes@[j] == 45u8) by {
-            }
+            assert forall|j: int| 0 <= j < bytes@.len() implies (is_ascii_hex(#[trigger] bytes@[j])
+                || bytes@[j] == 45u8) by {}
             assert(all_hex_or_dash_spec(bytes@));
         }
         return false;
@@ -199,7 +248,11 @@ pub fn is_safe_event_bytes(bytes: &[u8]) -> (ok: bool)
             assert(!(is_ascii_hex(bytes@[witness]) || bytes@[witness] == 45u8));
             assert(!all_hex_or_dash_spec(bytes@));
         }
-        assert forall|j: int| 0 <= j < bytes@.len() implies bytes@[j] != 47u8 && bytes@[j] != 63u8 && bytes@[j] != 64u8 && bytes@[j] != 32u8 by {
+        assert forall|j: int| 0 <= j < bytes@.len() implies bytes@[j] != 47u8
+            && bytes@[j] != 63u8
+            && bytes@[j] != 64u8
+            && bytes@[j] != 32u8 by
+        {
             assert(safe_event_byte_spec(bytes@[j]));
         }
     }
@@ -225,20 +278,95 @@ pub open spec fn safe_route_char_spec(b: u8) -> bool {
         || b == 125u8
 }
 
+pub open spec fn is_literal_route_byte_spec(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b) || b == 95u8 || b == 45u8 || b == 46u8
+}
+
+pub open spec fn segment_all_hex_or_dash_spec(s: Seq<u8>, start: int, end: int) -> bool {
+    forall|k: int| start <= k < end ==> (is_ascii_hex(#[trigger] s[k]) || s[k] == 45u8)
+}
+
+pub open spec fn segment_jwt_prefix_spec(s: Seq<u8>, start: int, end: int) -> bool {
+    end - start >= 4 && s[start] == 101u8 && s[start + 1] == 121u8 && s[start + 2] == 74u8
+}
+
+pub open spec fn segment_secret_prefix_spec(s: Seq<u8>, start: int, end: int) -> bool {
+    (end - start >= 4
+        && (s[start] == 115u8 || s[start] == 112u8 || s[start] == 114u8)
+        && s[start + 1] == 107u8
+        && s[start + 2] == 95u8)
+        || (end - start >= 5
+            && s[start] == 103u8
+            && s[start + 1] == 104u8
+            && (s[start + 2] == 112u8
+                || s[start + 2] == 111u8
+                || s[start + 2] == 115u8
+                || s[start + 2] == 117u8
+                || s[start + 2] == 114u8)
+            && s[start + 3] == 95u8)
+}
+
+pub open spec fn safe_route_segment_spec(s: Seq<u8>, start: int, end: int) -> bool {
+    let len = end - start;
+    1 <= len
+        && len <= (MAX_ROUTE_SEGMENT_LEN as int)
+        && !(len == 1 && s[start] == 46u8)
+        && !(len == 2 && s[start] == 46u8 && s[start + 1] == 46u8)
+        && if s[start] == 123u8 {
+            len >= 3
+                && s[end - 1] == 125u8
+                && (is_ascii_alpha(s[start + 1]) || s[start + 1] == 95u8)
+                && (forall|k: int| start + 1 <= k < end - 1 ==> is_ident_byte_spec(#[trigger] s[k]))
+        } else if s[start] == 58u8 {
+            len >= 2
+                && (is_ascii_alpha(s[start + 1]) || s[start + 1] == 95u8)
+                && (forall|k: int| start + 1 <= k < end ==> is_ident_byte_spec(#[trigger] s[k]))
+        } else {
+            (forall|k: int| start <= k < end ==> is_literal_route_byte_spec(#[trigger] s[k]))
+                && (exists|k: int| start <= k < end && is_ascii_alpha(#[trigger] s[k]))
+                && !(len >= 16 && segment_all_hex_or_dash_spec(s, start, end))
+                && !segment_jwt_prefix_spec(s, start, end)
+                && !segment_secret_prefix_spec(s, start, end)
+        }
+}
+
+pub open spec fn is_route_segment_range(s: Seq<u8>, start: int, end: int) -> bool {
+    1 <= start
+        && start <= end
+        && end <= s.len()
+        && s[start - 1] == 47u8
+        && (end == s.len() || s[end] == 47u8)
+        && (forall|k: int| start <= k < end ==> s[k] != 47u8)
+}
+
+pub open spec fn safe_route_template_bytes_spec(s: Seq<u8>) -> bool {
+    if s.len() == 1 {
+        s[0] == 47u8
+    } else {
+        2 <= s.len()
+            && s.len() <= (MAX_ROUTE_LEN as int)
+            && s[0] == 47u8
+            && s[s.len() - 1] != 47u8
+            && (forall|a: int, b: int|
+                #[trigger] is_route_segment_range(s, a, b) ==> safe_route_segment_spec(s, a, b))
+    }
+}
+
 fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
     requires
         start <= end,
         end <= bytes.len(),
         forall|k: int| (start as int) <= k < (end as int) ==> bytes@[k] != 47u8,
     ensures
+        ok == safe_route_segment_spec(bytes@, start as int, end as int),
         ok ==> 1 <= end - start <= MAX_ROUTE_SEGMENT_LEN
-            && (forall|k: int| (start as int) <= k < (end as int) ==> safe_route_char_spec(#[trigger] bytes@[k])),
+            && (forall|k: int|
+                (start as int) <= k < (end as int) ==> safe_route_char_spec(#[trigger] bytes@[k])),
 {
     let len = end - start;
     if len == 0 || len > MAX_ROUTE_SEGMENT_LEN {
         return false;
     }
-    // Reject `.` and `..` segments
     if len == 1 && bytes[start] == 46u8 {
         return false;
     }
@@ -251,7 +379,8 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
             return false;
         }
         let first = bytes[start + 1];
-        if !((65u8 <= first && first <= 90u8) || (97u8 <= first && first <= 122u8) || first == 95u8) {
+        if !((65u8 <= first && first <= 90u8) || (97u8 <= first && first <= 122u8) || first == 95u8)
+        {
             return false;
         }
         let mut p: usize = start + 1;
@@ -261,7 +390,7 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
                 end <= bytes.len(),
                 bytes@[start as int] == 123u8,
                 bytes@[(end - 1) as int] == 125u8,
-                forall|k: int| (start + 1) <= k < p ==> safe_route_char_spec(#[trigger] bytes@[k]),
+                forall|k: int| (start + 1) <= k < p ==> is_ident_byte_spec(#[trigger] bytes@[k]),
             decreases (end - 1) - p,
         {
             let b = bytes[p];
@@ -270,16 +399,23 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
                 || (48u8 <= b && b <= 57u8)
                 || b == 95u8;
             if !ok_ch {
+                proof {
+                    assert(!is_ident_byte_spec(bytes@[p as int]));
+                }
                 return false;
             }
             p = p + 1;
         }
         proof {
-            assert forall|k: int| (start as int) <= k < (end as int) implies safe_route_char_spec(#[trigger] bytes@[k]) by {
+            assert forall|k: int| (start as int) <= k < (end as int) implies safe_route_char_spec(
+                #[trigger] bytes@[k],
+            ) by {
                 if k == (start as int) {
                     assert(safe_route_char_spec(123u8));
                 } else if k == (end - 1) as int {
                     assert(safe_route_char_spec(125u8));
+                } else {
+                    assert(is_ident_byte_spec(bytes@[k]));
                 }
             }
         }
@@ -291,7 +427,8 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
             return false;
         }
         let first = bytes[start + 1];
-        if !((65u8 <= first && first <= 90u8) || (97u8 <= first && first <= 122u8) || first == 95u8) {
+        if !((65u8 <= first && first <= 90u8) || (97u8 <= first && first <= 122u8) || first == 95u8)
+        {
             return false;
         }
         let mut p: usize = start + 1;
@@ -300,7 +437,7 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
                 start + 1 <= p <= end,
                 end <= bytes.len(),
                 bytes@[start as int] == 58u8,
-                forall|k: int| (start + 1) <= k < p ==> safe_route_char_spec(#[trigger] bytes@[k]),
+                forall|k: int| (start + 1) <= k < p ==> is_ident_byte_spec(#[trigger] bytes@[k]),
             decreases end - p,
         {
             let b = bytes[p];
@@ -309,22 +446,27 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
                 || (48u8 <= b && b <= 57u8)
                 || b == 95u8;
             if !ok_ch {
+                proof {
+                    assert(!is_ident_byte_spec(bytes@[p as int]));
+                }
                 return false;
             }
             p = p + 1;
         }
         proof {
-            assert forall|k: int| (start as int) <= k < (end as int) implies safe_route_char_spec(#[trigger] bytes@[k]) by {
+            assert forall|k: int| (start as int) <= k < (end as int) implies safe_route_char_spec(
+                #[trigger] bytes@[k],
+            ) by {
                 if k == (start as int) {
                     assert(safe_route_char_spec(58u8));
+                } else {
+                    assert(is_ident_byte_spec(bytes@[k]));
                 }
             }
         }
         return true;
     }
-    // Case C: literal route segment `[A-Za-z0-9._-]+`, must contain >= 1 ASCII letter
-    // (rejecting pure numeric IDs like `/12345`), and if len >= 16 must contain >= 1
-    // non-hex character `[G-Zg-z_.]` (rejecting UUIDs and hex tokens).
+    // Case C: literal route segment
     let mut p: usize = start;
     let mut has_alpha = false;
     let mut has_non_hex_or_dash = false;
@@ -332,7 +474,14 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
         invariant
             start <= p <= end,
             end <= bytes.len(),
-            forall|k: int| (start as int) <= k < p ==> safe_route_char_spec(#[trigger] bytes@[k]),
+            bytes@[start as int] != 123u8,
+            bytes@[start as int] != 58u8,
+            forall|k: int| (start as int) <= k < p ==> is_literal_route_byte_spec(#[trigger] bytes@[k]),
+            has_alpha == (exists|k: int| (start as int) <= k < p && is_ascii_alpha(#[trigger] bytes@[k])),
+            has_non_hex_or_dash
+                == (exists|k: int|
+                    (start as int) <= k < p
+                        && !(is_ascii_hex(#[trigger] bytes@[k]) || bytes@[k] == 45u8)),
         decreases end - p,
     {
         let b = bytes[p];
@@ -340,15 +489,16 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
         let digit = 48u8 <= b && b <= 57u8;
         let allowed = alpha || digit || b == 95u8 || b == 45u8 || b == 46u8;
         if !allowed {
+            proof {
+                assert(!is_literal_route_byte_spec(bytes@[p as int]));
+            }
             return false;
         }
         if alpha {
             has_alpha = true;
         }
-        let hex_or_dash = digit
-            || (65u8 <= b && b <= 70u8)
-            || (97u8 <= b && b <= 102u8)
-            || b == 45u8;
+        let hex_or_dash =
+            digit || (65u8 <= b && b <= 70u8) || (97u8 <= b && b <= 102u8) || b == 45u8;
         if !hex_or_dash {
             has_non_hex_or_dash = true;
         }
@@ -358,18 +508,56 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
         return false;
     }
     if len >= 16 && !has_non_hex_or_dash {
+        proof {
+            assert forall|k: int| (start as int) <= k < (end as int) implies (is_ascii_hex(
+                #[trigger] bytes@[k],
+            ) || bytes@[k] == 45u8) by {}
+            assert(segment_all_hex_or_dash_spec(bytes@, start as int, end as int));
+        }
         return false;
     }
     if len >= 4 && bytes[start] == 101u8 && bytes[start + 1] == 121u8 && bytes[start + 2] == 74u8 {
         return false;
     }
+    let stripe_seg = len >= 4
+        && (bytes[start] == 115u8 || bytes[start] == 112u8 || bytes[start] == 114u8)
+        && bytes[start + 1] == 107u8
+        && bytes[start + 2] == 95u8;
+    let gh_seg = len >= 5
+        && bytes[start] == 103u8
+        && bytes[start + 1] == 104u8
+        && (bytes[start + 2] == 112u8
+            || bytes[start + 2] == 111u8
+            || bytes[start + 2] == 115u8
+            || bytes[start + 2] == 117u8
+            || bytes[start + 2] == 114u8)
+        && bytes[start + 3] == 95u8;
+    if stripe_seg || gh_seg {
+        return false;
+    }
+    proof {
+        if len >= 16 {
+            let w = choose|k: int|
+                (start as int) <= k < (end as int)
+                    && !(is_ascii_hex(#[trigger] bytes@[k]) || bytes@[k] == 45u8);
+            assert(!(is_ascii_hex(bytes@[w]) || bytes@[w] == 45u8));
+            assert(!segment_all_hex_or_dash_spec(bytes@, start as int, end as int));
+        }
+        assert forall|k: int| (start as int) <= k < (end as int) implies safe_route_char_spec(
+            #[trigger] bytes@[k],
+        ) by {
+            assert(is_literal_route_byte_spec(bytes@[k]));
+        }
+    }
     true
 }
 
-/// Accept only bounded route templates starting with `/` (never raw URLs, query strings,
-/// fragments, emails, raw numeric IDs, UUIDs or opaque tokens).
+/// Second-barrier pattern check for declared route templates: complete `ok == spec`
+/// postcondition proving length bounds, leading `/`, no trailing `/`, and segment-level
+/// placeholder / literal invariants (refusing numeric IDs, 16+ hex segments, JWTs and secret prefixes).
 pub fn is_safe_route_template_bytes(bytes: &[u8]) -> (ok: bool)
     ensures
+        ok == safe_route_template_bytes_spec(bytes@),
         ok ==> 1 <= bytes@.len() <= (MAX_ROUTE_LEN as int)
             && bytes@[0] == 47u8
             && (forall|i: int|
@@ -399,34 +587,87 @@ pub fn is_safe_route_template_bytes(bytes: &[u8]) -> (ok: bool)
     while pos < bytes.len()
         invariant
             1 <= seg_start <= pos <= bytes.len(),
-            bytes.len() <= MAX_ROUTE_LEN,
+            2 <= bytes.len() <= MAX_ROUTE_LEN,
             bytes@[0] == 47u8,
+            bytes@[bytes.len() - 1] != 47u8,
             bytes@[seg_start - 1] == 47u8,
             forall|k: int| (seg_start as int) <= k < (pos as int) ==> bytes@[k] != 47u8,
             forall|k: int| 0 <= k < (seg_start as int) ==> safe_route_char_spec(#[trigger] bytes@[k]),
+            forall|a: int, b: int|
+                #[trigger] is_route_segment_range(bytes@, a, b) && a < (seg_start as int)
+                    ==> safe_route_segment_spec(bytes@, a, b),
         decreases bytes.len() - pos,
     {
         if bytes[pos] == 47u8 {
             if !check_route_segment(bytes, seg_start, pos) {
+                proof {
+                    assert(is_route_segment_range(bytes@, seg_start as int, pos as int));
+                }
                 return false;
             }
+            let ghost prev_start = seg_start as int;
+            let ghost cur_pos = pos as int;
             proof {
                 assert(safe_route_char_spec(47u8));
+                assert forall|a: int, b: int|
+                    #[trigger] is_route_segment_range(bytes@, a, b) && a < cur_pos + 1
+                    implies safe_route_segment_spec(bytes@, a, b) by
+                {
+                    if a < prev_start {
+                    } else {
+                        if a > prev_start {
+                            assert(prev_start <= a - 1 && a - 1 < cur_pos);
+                            assert(bytes@[a - 1] != 47u8);
+                        }
+                        assert(a == prev_start);
+                        if b < cur_pos {
+                            assert(prev_start <= b && b < cur_pos);
+                            assert(bytes@[b] != 47u8);
+                        }
+                        if b > cur_pos {
+                            assert(prev_start <= cur_pos && cur_pos < b);
+                            assert(bytes@[cur_pos] != 47u8);
+                        }
+                        assert(b == cur_pos);
+                    }
+                }
             }
             seg_start = pos + 1;
         }
         pos = pos + 1;
     }
     if !check_route_segment(bytes, seg_start, bytes.len()) {
+        proof {
+            assert(is_route_segment_range(bytes@, seg_start as int, bytes.len() as int));
+        }
         return false;
     }
     proof {
-        assert forall|i: int| 0 <= i < bytes@.len() implies safe_route_char_spec(#[trigger] bytes@[i]) && bytes@[i] != 63u8 && bytes@[i] != 35u8 && bytes@[i] != 64u8 && bytes@[i] != 32u8 by {
-            if i < (seg_start as int) {
-                assert(safe_route_char_spec(bytes@[i]));
+        assert forall|a: int, b: int|
+            #[trigger] is_route_segment_range(bytes@, a, b)
+            implies safe_route_segment_spec(bytes@, a, b) by
+        {
+            if a < (seg_start as int) {
             } else {
-                assert(safe_route_char_spec(bytes@[i]));
+                if a > (seg_start as int) {
+                    assert((seg_start as int) <= a - 1 && a - 1 < (bytes.len() as int));
+                    assert(bytes@[a - 1] != 47u8);
+                }
+                assert(a == (seg_start as int));
+                if b < (bytes.len() as int) {
+                    assert((seg_start as int) <= b && b < (bytes.len() as int));
+                    assert(bytes@[b] != 47u8);
+                }
+                assert(b == (bytes.len() as int));
             }
+        }
+        assert forall|i: int| 0 <= i < bytes@.len() implies safe_route_char_spec(#[trigger] bytes@[i])
+            && bytes@[i] != 63u8
+            && bytes@[i] != 35u8
+            && bytes@[i] != 64u8
+            && bytes@[i] != 32u8 by
+        {
+            assert(safe_route_char_spec(bytes@[i]));
         }
     }
     true
@@ -434,6 +675,7 @@ pub fn is_safe_route_template_bytes(bytes: &[u8]) -> (ok: bool)
 
 pub fn is_safe_route_template(route: &str) -> (ok: bool)
     ensures
+        ok == safe_route_template_bytes_spec(vstd::utf8::encode_utf8(route@)),
         ok ==> 1 <= vstd::utf8::encode_utf8(route@).len() <= (MAX_ROUTE_LEN as int)
             && vstd::utf8::encode_utf8(route@)[0] == 47u8
             && (forall|i: int|
@@ -443,6 +685,138 @@ pub fn is_safe_route_template(route: &str) -> (ok: bool)
                 }),
 {
     is_safe_route_template_bytes(route.as_bytes())
+}
+
+pub open spec fn str_slice_contains_spec(list: Seq<&str>, candidate: Seq<char>) -> bool {
+    exists|i: int| 0 <= i < list.len() && (#[trigger] list[i])@ == candidate
+}
+
+/// Validates a declared route allowlist before any remote log read: bounded in size
+/// and every entry passes the second-barrier route-template pattern check.
+pub fn is_valid_declared_route_list(declared_routes: &[&str]) -> (ok: bool)
+    ensures
+        ok
+            == (declared_routes@.len() <= (MAX_DECLARED_ALLOWLIST as int)
+                && (forall|i: int|
+                    0 <= i < declared_routes@.len() ==> safe_route_template_bytes_spec(
+                        vstd::utf8::encode_utf8((#[trigger] declared_routes@[i])@),
+                    ))),
+{
+    if declared_routes.len() > MAX_DECLARED_ALLOWLIST {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < declared_routes.len()
+        invariant
+            0 <= i <= declared_routes.len(),
+            declared_routes.len() <= MAX_DECLARED_ALLOWLIST,
+            forall|j: int|
+                0 <= j < i ==> safe_route_template_bytes_spec(
+                    vstd::utf8::encode_utf8((#[trigger] declared_routes@[j])@),
+                ),
+        decreases declared_routes.len() - i,
+    {
+        if !is_safe_route_template(declared_routes[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+/// Validates a declared event allowlist before any remote log read: bounded in size
+/// and every entry passes the second-barrier event pattern check.
+pub fn is_valid_declared_event_list(declared_events: &[&str]) -> (ok: bool)
+    ensures
+        ok
+            == (declared_events@.len() <= (MAX_DECLARED_ALLOWLIST as int)
+                && (forall|i: int|
+                    0 <= i < declared_events@.len() ==> safe_event_bytes_spec(
+                        vstd::utf8::encode_utf8((#[trigger] declared_events@[i])@),
+                    ))),
+{
+    if declared_events.len() > MAX_DECLARED_ALLOWLIST {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < declared_events.len()
+        invariant
+            0 <= i <= declared_events.len(),
+            declared_events.len() <= MAX_DECLARED_ALLOWLIST,
+            forall|j: int|
+                0 <= j < i ==> safe_event_bytes_spec(
+                    vstd::utf8::encode_utf8((#[trigger] declared_events@[j])@),
+                ),
+        decreases declared_events.len() - i,
+    {
+        if !is_safe_event(declared_events[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+/// Admits a `route` value for printing if and only if it equals an element of
+/// `declared_routes` AND satisfies the second-barrier route-template pattern check.
+/// When `declared_routes` is empty, no route is ever printed.
+pub fn admit_declared_route(candidate: &str, declared_routes: &[&str]) -> (admitted: bool)
+    ensures
+        admitted
+            == (str_slice_contains_spec(declared_routes@, candidate@)
+                && safe_route_template_bytes_spec(vstd::utf8::encode_utf8(candidate@))),
+{
+    if !is_safe_route_template(candidate) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < declared_routes.len()
+        invariant
+            0 <= i <= declared_routes.len(),
+            safe_route_template_bytes_spec(vstd::utf8::encode_utf8(candidate@)),
+            forall|j: int| 0 <= j < i ==> (#[trigger] declared_routes@[j])@ != candidate@,
+        decreases declared_routes.len() - i,
+    {
+        if declared_routes[i] == candidate {
+            proof {
+                assert(declared_routes@[i as int]@ == candidate@);
+            }
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+/// Admits an `event` value for printing if and only if it equals an element of
+/// `declared_events` AND satisfies the second-barrier event pattern check.
+/// When `declared_events` is empty, no event is ever printed.
+pub fn admit_declared_event(candidate: &str, declared_events: &[&str]) -> (admitted: bool)
+    ensures
+        admitted
+            == (str_slice_contains_spec(declared_events@, candidate@)
+                && safe_event_bytes_spec(vstd::utf8::encode_utf8(candidate@))),
+{
+    if !is_safe_event(candidate) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < declared_events.len()
+        invariant
+            0 <= i <= declared_events.len(),
+            safe_event_bytes_spec(vstd::utf8::encode_utf8(candidate@)),
+            forall|j: int| 0 <= j < i ==> (#[trigger] declared_events@[j])@ != candidate@,
+        decreases declared_events.len() - i,
+    {
+        if declared_events[i] == candidate {
+            proof {
+                assert(declared_events@[i as int]@ == candidate@);
+            }
+            return true;
+        }
+        i = i + 1;
+    }
+    false
 }
 
 pub open spec fn sum_counts_spec(counts: Seq<usize>) -> int
@@ -522,6 +896,187 @@ proof fn lemma_sum_counts_monotonic(counts: Seq<usize>, k: int)
         lemma_sum_counts_monotonic(counts.drop_last(), k);
         assert(counts.drop_last().take(k + 1) =~= counts.take(k + 1));
     }
+}
+
+pub open spec fn is_lower_or_digit_spec(b: u8) -> bool {
+    (97u8 <= b && b <= 122u8) || is_ascii_digit(b)
+}
+
+pub open spec fn dns_label_bytes_spec(s: Seq<u8>) -> bool {
+    1 <= s.len()
+        && s.len() <= 63
+        && is_lower_or_digit_spec(s[0])
+        && is_lower_or_digit_spec(s[s.len() - 1])
+        && (forall|i: int|
+            0 <= i < s.len() ==> (is_lower_or_digit_spec(#[trigger] s[i]) || s[i] == 45u8))
+}
+
+pub fn is_dns_label_bytes(bytes: &[u8]) -> (ok: bool)
+    ensures
+        ok == dns_label_bytes_spec(bytes@),
+{
+    if bytes.len() == 0 || bytes.len() > 63 {
+        return false;
+    }
+    let first = bytes[0];
+    let last = bytes[bytes.len() - 1];
+    let first_ok = (97u8 <= first && first <= 122u8) || (48u8 <= first && first <= 57u8);
+    let last_ok = (97u8 <= last && last <= 122u8) || (48u8 <= last && last <= 57u8);
+    if !first_ok || !last_ok {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < bytes.len()
+        invariant
+            0 <= i <= bytes.len(),
+            1 <= bytes.len() <= 63,
+            is_lower_or_digit_spec(bytes@[0]),
+            is_lower_or_digit_spec(bytes@[bytes.len() - 1]),
+            forall|j: int|
+                0 <= j < i ==> (is_lower_or_digit_spec(#[trigger] bytes@[j]) || bytes@[j] == 45u8),
+        decreases bytes.len() - i,
+    {
+        let b = bytes[i];
+        let ok_b = (97u8 <= b && b <= 122u8) || (48u8 <= b && b <= 57u8) || b == 45u8;
+        if !ok_b {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn is_dns_label(name: &str) -> (ok: bool)
+    ensures
+        ok == dns_label_bytes_spec(vstd::utf8::encode_utf8(name@)),
+{
+    is_dns_label_bytes(name.as_bytes())
+}
+
+pub open spec fn nyxid_identifier_bytes_spec(s: Seq<u8>) -> bool {
+    1 <= s.len()
+        && s.len() <= 128
+        && (is_ascii_alpha(s[0]) || is_ascii_digit(s[0]))
+        && (forall|i: int|
+            0 <= i < s.len() ==> (is_ident_byte_spec(#[trigger] s[i]) || s[i] == 45u8))
+}
+
+pub fn is_nyxid_identifier_bytes(bytes: &[u8]) -> (ok: bool)
+    ensures
+        ok == nyxid_identifier_bytes_spec(bytes@),
+{
+    if bytes.len() == 0 || bytes.len() > 128 {
+        return false;
+    }
+    let b0 = bytes[0];
+    let b0_ok =
+        (65u8 <= b0 && b0 <= 90u8) || (97u8 <= b0 && b0 <= 122u8) || (48u8 <= b0 && b0 <= 57u8);
+    if !b0_ok {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < bytes.len()
+        invariant
+            0 <= i <= bytes.len(),
+            1 <= bytes.len() <= 128,
+            is_ascii_alpha(bytes@[0]) || is_ascii_digit(bytes@[0]),
+            forall|j: int|
+                0 <= j < i ==> (is_ident_byte_spec(#[trigger] bytes@[j]) || bytes@[j] == 45u8),
+        decreases bytes.len() - i,
+    {
+        let b = bytes[i];
+        let ok_b = (65u8 <= b && b <= 90u8)
+            || (97u8 <= b && b <= 122u8)
+            || (48u8 <= b && b <= 57u8)
+            || b == 95u8
+            || b == 45u8;
+        if !ok_b {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn is_nyxid_identifier(id: &str) -> (ok: bool)
+    ensures
+        ok == nyxid_identifier_bytes_spec(vstd::utf8::encode_utf8(id@)),
+{
+    is_nyxid_identifier_bytes(id.as_bytes())
+}
+
+pub open spec fn profile_name_bytes_spec(s: Seq<u8>) -> bool {
+    1 <= s.len()
+        && s.len() <= 64
+        && is_ident_byte_spec(s[0])
+        && (forall|i: int|
+            0 <= i < s.len() ==> (is_ident_byte_spec(#[trigger] s[i]) || s[i] == 45u8))
+}
+
+pub fn is_nyxid_profile_bytes(bytes: &[u8]) -> (ok: bool)
+    ensures
+        ok == profile_name_bytes_spec(bytes@),
+{
+    if bytes.len() == 0 || bytes.len() > 64 {
+        return false;
+    }
+    let b0 = bytes[0];
+    let b0_ok = (65u8 <= b0 && b0 <= 90u8)
+        || (97u8 <= b0 && b0 <= 122u8)
+        || (48u8 <= b0 && b0 <= 57u8)
+        || b0 == 95u8;
+    if !b0_ok {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < bytes.len()
+        invariant
+            0 <= i <= bytes.len(),
+            1 <= bytes.len() <= 64,
+            is_ident_byte_spec(bytes@[0]),
+            forall|j: int|
+                0 <= j < i ==> (is_ident_byte_spec(#[trigger] bytes@[j]) || bytes@[j] == 45u8),
+        decreases bytes.len() - i,
+    {
+        let b = bytes[i];
+        let ok_b = (65u8 <= b && b <= 90u8)
+            || (97u8 <= b && b <= 122u8)
+            || (48u8 <= b && b <= 57u8)
+            || b == 95u8
+            || b == 45u8;
+        if !ok_b {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn is_nyxid_profile_name(profile: &str) -> (ok: bool)
+    ensures
+        ok == profile_name_bytes_spec(vstd::utf8::encode_utf8(profile@)),
+{
+    is_nyxid_profile_bytes(profile.as_bytes())
+}
+
+pub fn is_projected_severity(level: &str) -> (ok: bool)
+    ensures
+        ok
+            == (level@ == "TRACE"@
+                || level@ == "DEBUG"@
+                || level@ == "INFO"@
+                || level@ == "WARN"@
+                || level@ == "ERROR"@
+                || level@ == "FATAL"@
+                || level@ == "UNKNOWN"@),
+{
+    level == "TRACE"
+        || level == "DEBUG"
+        || level == "INFO"
+        || level == "WARN"
+        || level == "ERROR"
+        || level == "FATAL"
+        || level == "UNKNOWN"
 }
 
 } // verus!

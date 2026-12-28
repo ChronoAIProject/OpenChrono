@@ -2,7 +2,7 @@
 
 use crate::verified_selection::{
     decide_boundary_function, is_deciding_ast_node_kind, is_deciding_binary_op,
-    is_deciding_combinator, is_deciding_macro_name, is_hex64_digest,
+    is_deciding_combinator, is_deciding_macro_name, is_deciding_macro_token, is_hex64_digest,
 };
 use std::collections::BTreeSet;
 use tree_sitter::{Node, Parser, Tree};
@@ -19,10 +19,12 @@ pub struct BoundaryFunctionReport {
     pub marker_line: usize,
     pub reason: String,
     pub control_flow: Vec<ControlFlowHit>,
+    pub uncalled_proven_fns: Vec<String>,
+    pub mechanical_only: bool,
     pub accepted: bool,
 }
 
-// verus-boundary 67764748dc8225d5f545c0dcfa0fa1218e0926bae64f2c05d3c24bf99067e398 Parses Rust/Verus source text with tree-sitter-verus (falling back to tree-sitter-rust 0.24.2 for Rust 2024 constructs such as `&raw` borrows) and maps parser/syntax errors; file path safety is proved by verified_paths::is_valid_relative_path.
+// verus-boundary 67764748dc8225d5f545c0dcfa0fa1218e0926bae64f2c05d3c24bf99067e398 mechanical: parses Rust/Verus source text with tree-sitter-verus (or tree-sitter-rust 0.24.2 fallback) and scans for the first syntax-error line.
 pub fn parse_verus_source(source: &str, label: &str) -> Result<Tree, String> {
     let mut parser = Parser::new();
     let verus_lang = tree_sitter_verus::LANGUAGE;
@@ -65,7 +67,7 @@ pub fn parse_verus_source(source: &str, label: &str) -> Result<Tree, String> {
     Err(format!("Syntax error in Rust source: {label}:{err_line}"))
 }
 
-// verus-boundary ff0f8e64d75d4abcba4742a8747aaa3416b9afd6f2f309acabcfb54075da87d6 Scans children of a `declaration_with_attrs` syntax-tree node to extract its inner `function_item` before calling verified_selection::decide_boundary_function.
+// verus-boundary ff0f8e64d75d4abcba4742a8747aaa3416b9afd6f2f309acabcfb54075da87d6 mechanical: scans children of a `declaration_with_attrs` syntax-tree node to extract its inner `function_item`.
 fn unwrap_function_item(node: Node<'_>) -> Option<Node<'_>> {
     if node.kind() == "function_item" {
         return Some(node);
@@ -81,7 +83,7 @@ fn unwrap_function_item(node: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-// verus-boundary 9f1463d751672d7b9ffc72188c0eb6f1965fe50fd8b135e801db8124f5ba33b7 Walks syntax-tree nodes to collect executable functions carrying Verus `ensures` clauses or `verus_spec` attributes and to detect `// verus-boundary` line comments; digest format is proved by verified_selection::is_hex64_digest.
+// verus-boundary 9f1463d751672d7b9ffc72188c0eb6f1965fe50fd8b135e801db8124f5ba33b7 mechanical: walks syntax-tree nodes and `verus!` blocks to collect executable functions carrying Verus `ensures` clauses and detect `verus-boundary` comments.
 pub fn collect_proven_functions_and_boundary_presence(
     source: &str,
     root: Node<'_>,
@@ -156,7 +158,6 @@ pub fn collect_proven_functions_and_boundary_presence(
                 }
             }
         }
-        // Push children in reverse while threading outer `attribute_item` nodes to the following sibling.
         let mut cursor = node.walk();
         let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
         let mut acc_attrs: Vec<String> = Vec::new();
@@ -184,9 +185,75 @@ pub fn collect_proven_functions_and_boundary_presence(
     has_boundary
 }
 
-// verus-boundary e3a649665e2608bf369c127ed3779314878f496418a950918552c351ba7aa167 Walks a boundary function body syntax tree and collects branches, loops, short-circuit boolean operators, macros and combinator calls via verified_selection::is_deciding_ast_node_kind, verified_selection::is_deciding_binary_op, verified_selection::is_deciding_macro_name and verified_selection::is_deciding_combinator.
-fn collect_control_flow_in_body(source: &str, body: Node<'_>) -> Vec<ControlFlowHit> {
+// verus-boundary d5060a1157664bc992046cdb58870286f050e5dec170f4bfe2cfda154d203e20 mechanical: unwraps `generic_function` syntax-tree nodes to extract the terminal callee identifier, line number, and whether it is a method call.
+fn extract_callee_identifier<'a>(
+    source: &'a str,
+    mut func: Node<'_>,
+) -> Option<(&'a str, usize, bool)> {
+    while func.kind() == "generic_function" {
+        func = func.child_by_field_name("function")?;
+    }
+    match func.kind() {
+        "field_expression" => {
+            let field = func.child_by_field_name("field")?;
+            let txt = field.utf8_text(source.as_bytes()).ok()?;
+            Some((txt, field.start_position().row + 1, true))
+        }
+        "scoped_identifier" => {
+            let name = func.child_by_field_name("name")?;
+            let txt = name.utf8_text(source.as_bytes()).ok()?;
+            Some((txt, name.start_position().row + 1, false))
+        }
+        "identifier" => {
+            let txt = func.utf8_text(source.as_bytes()).ok()?;
+            Some((txt, func.start_position().row + 1, false))
+        }
+        _ => None,
+    }
+}
+
+// verus-boundary 97cc840540e1ff3edf9f294495eec497f698eebd85b9a871006ecc5dfe2e558e Walks non-literal `token_tree` leaves inside a macro invocation and classifies hidden branching or comparison tokens via verified_selection::is_deciding_macro_token.
+fn scan_macro_token_tree(source: &str, token_tree: Node<'_>, hits: &mut Vec<ControlFlowHit>) {
+    let mut stack = vec![token_tree];
+    while let Some(node) = stack.pop() {
+        let k = node.kind();
+        if k == "string_literal"
+            || k == "raw_string_literal"
+            || k == "char_literal"
+            || k == "byte_literal"
+            || k == "byte_string_literal"
+            || k == "raw_byte_string_literal"
+            || k == "line_comment"
+            || k == "block_comment"
+        {
+            continue;
+        }
+        if node.child_count() == 0 {
+            if let Ok(tok) = node.utf8_text(source.as_bytes()) {
+                if is_deciding_macro_token(tok) {
+                    hits.push(ControlFlowHit {
+                        line: node.start_position().row + 1,
+                        label: format!("macro token '{tok}'"),
+                    });
+                }
+            }
+        } else {
+            let mut cursor = node.walk();
+            let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
+            for child in children.into_iter().rev() {
+                stack.push(child);
+            }
+        }
+    }
+}
+
+// verus-boundary e40c364cf6de40ebbb364d19a6c7c8f1e6228daef29c0383d09418f52d997b65 Walks a boundary function body syntax tree to collect called identifiers and classify branches, `let ... else`, loops, boolean/comparison operators, macros and combinator calls via verified_selection::is_deciding_ast_node_kind, verified_selection::is_deciding_binary_op, verified_selection::is_deciding_macro_name and verified_selection::is_deciding_combinator.
+fn collect_control_flow_and_calls_in_body(
+    source: &str,
+    body: Node<'_>,
+) -> (Vec<ControlFlowHit>, BTreeSet<String>) {
     let mut hits = Vec::new();
+    let mut called = BTreeSet::new();
     let mut stack = vec![body];
     while let Some(node) = stack.pop() {
         let kind = node.kind();
@@ -204,7 +271,24 @@ fn collect_control_flow_in_body(source: &str, body: Node<'_>) -> Vec<ControlFlow
                 line,
                 label: label.to_owned(),
             });
-        } else if kind == "binary_expression" {
+        } else if kind == "let_declaration" {
+            let mut has_else = node.child_by_field_name("alternative").is_some();
+            if !has_else {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "else" || ch.kind() == "let_else_block" {
+                        has_else = true;
+                        break;
+                    }
+                }
+            }
+            if has_else {
+                hits.push(ControlFlowHit {
+                    line,
+                    label: "let-else".to_owned(),
+                });
+            }
+        } else if kind == "binary_expression" || kind == "compound_assignment_expr" {
             if let Some(op_node) = node.child_by_field_name("operator") {
                 if let Ok(op_txt) = op_node.utf8_text(source.as_bytes()) {
                     if is_deciding_binary_op(op_txt) {
@@ -227,17 +311,40 @@ fn collect_control_flow_in_body(source: &str, body: Node<'_>) -> Vec<ControlFlow
                     }
                 }
             }
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if ch.kind() == "token_tree" {
+                    scan_macro_token_tree(source, ch, &mut hits);
+                }
+            }
         } else if kind == "call_expression" {
             if let Some(func) = node.child_by_field_name("function") {
-                if func.kind() == "field_expression" {
-                    if let Some(field) = func.child_by_field_name("field") {
-                        if let Ok(method_name) = field.utf8_text(source.as_bytes()) {
-                            if is_deciding_combinator(method_name) {
-                                hits.push(ControlFlowHit {
-                                    line: field.start_position().row + 1,
-                                    label: format!(".{method_name}()"),
-                                });
-                            }
+                if let Some((callee_name, callee_line, is_method)) =
+                    extract_callee_identifier(source, func)
+                {
+                    called.insert(callee_name.to_owned());
+                    if is_deciding_combinator(callee_name) {
+                        let label = if is_method {
+                            format!(".{callee_name}()")
+                        } else {
+                            format!("{callee_name}()")
+                        };
+                        hits.push(ControlFlowHit {
+                            line: callee_line,
+                            label,
+                        });
+                    }
+                }
+            }
+            if let Some(args_node) = node.child_by_field_name("arguments") {
+                let mut ac = args_node.walk();
+                for arg in args_node.children(&mut ac) {
+                    if matches!(
+                        arg.kind(),
+                        "identifier" | "scoped_identifier" | "generic_function"
+                    ) {
+                        if let Some((arg_fn_name, _, _)) = extract_callee_identifier(source, arg) {
+                            called.insert(arg_fn_name.to_owned());
                         }
                     }
                 }
@@ -253,32 +360,66 @@ fn collect_control_flow_in_body(source: &str, body: Node<'_>) -> Vec<ControlFlow
         }
     }
     hits.sort_by_key(|h| h.line);
-    hits
+    (hits, called)
 }
 
-// verus-boundary ac60d0bc9b9724430d8bcef18c511df6f1050b36716f9b62b7c7fe5dd2c492e7 Tokenizes `<reason>` prose to check whether it explains mechanical control flow and references a known Verus-proved function before calling verified_selection::decide_boundary_function.
-fn evaluate_boundary_reason(reason: &str, known_proven_fns: &BTreeSet<String>) -> (bool, bool) {
-    let lower = reason.to_ascii_lowercase();
+struct ReasonAnalysis {
+    explains_flow: bool,
+    names_called_proven: bool,
+    uncalled_proven: Vec<String>,
+    is_declared_mechanical: bool,
+}
+
+// verus-boundary 6744c24fe9fa4a40093b6b0b355be26795c88a911b211d66fe217bc8b8124b98 mechanical: tokenizes `<reason>` prose to check mechanical flow explanation, `mechanical:` declaration, and whether every named Verus-proved function is actually called in the body.
+fn evaluate_boundary_reason(
+    reason: &str,
+    known_proven_fns: &BTreeSet<String>,
+    called_in_body: &BTreeSet<String>,
+) -> ReasonAnalysis {
+    let trimmed = reason.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let is_declared_mechanical = lower.starts_with("mechanical:");
     if lower.contains("without branching") || lower.contains("branch-free") {
-        return (false, false);
+        return ReasonAnalysis {
+            explains_flow: false,
+            names_called_proven: false,
+            uncalled_proven: Vec::new(),
+            is_declared_mechanical,
+        };
     }
-    let words: Vec<&str> = reason.split_whitespace().collect();
-    let mut names_proven = false;
-    for raw_token in reason.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+
+    let prose_after_prefix = if is_declared_mechanical {
+        trimmed["mechanical:".len()..].trim()
+    } else {
+        trimmed
+    };
+    let words: Vec<&str> = prose_after_prefix.split_whitespace().collect();
+    let mut names_called_proven = false;
+    let mut uncalled_set = BTreeSet::new();
+    for raw_token in trimmed.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
         if !raw_token.is_empty() && known_proven_fns.contains(raw_token) {
-            names_proven = true;
-            break;
+            if called_in_body.contains(raw_token) {
+                names_called_proven = true;
+            } else {
+                uncalled_set.insert(raw_token.to_owned());
+            }
         }
     }
     let flow_clues = [
         "walk", "iterat", "loop", "scan", "pars", "dispatch", "rout", "check", "collect", "read",
         "stream", "cursor", "map", "propagat", "poll", "wait", "token", "classif", "delegat",
+        "encod", "format", "extract", "validat", "verif", "summar", "filter", "normaliz",
     ];
     let explains_flow = words.len() >= 5 && flow_clues.iter().any(|clue| lower.contains(clue));
-    (explains_flow, names_proven)
+    ReasonAnalysis {
+        explains_flow,
+        names_called_proven,
+        uncalled_proven: uncalled_set.into_iter().collect(),
+        is_declared_mechanical,
+    }
 }
 
-// verus-boundary 7e7555b3a11d5fcb273306627bffd349cc9dd06242f61eea8d436cdbd2468d31 Scans syntax-tree sibling lists for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies, and adjudicates each function via verified_selection::decide_boundary_function.
+// verus-boundary b789ff4177de1b6e1d33fad5eb9993a0660ee634edaa0883d19a8c8a8ab376b2 Scans syntax-tree sibling lists for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies and call sets, and adjudicates each function via verified_selection::decide_boundary_function.
 pub fn inspect_boundary_functions_in_file(
     rel_path: &str,
     source: &str,
@@ -359,16 +500,24 @@ pub fn inspect_boundary_functions_in_file(
                         format!("{rel_path}:{line}: missing body for fn {fn_name}.")
                     })?;
 
-                    let control_flow = collect_control_flow_in_body(source, body_node);
-                    let (explains_flow, names_proven) =
-                        evaluate_boundary_reason(reason, known_proven_fns);
-                    let accepted =
-                        decide_boundary_function(control_flow.len(), explains_flow, names_proven);
+                    let (control_flow, called_in_body) =
+                        collect_control_flow_and_calls_in_body(source, body_node);
+                    let ra = evaluate_boundary_reason(reason, known_proven_fns, &called_in_body);
+                    let has_uncalled = !ra.uncalled_proven.is_empty();
+                    let accepted = decide_boundary_function(
+                        control_flow.len(),
+                        ra.explains_flow,
+                        ra.names_called_proven,
+                        has_uncalled,
+                        ra.is_declared_mechanical,
+                    );
                     reports.push(BoundaryFunctionReport {
                         fn_name,
                         marker_line: line,
                         reason: reason.to_owned(),
                         control_flow,
+                        uncalled_proven_fns: ra.uncalled_proven,
+                        mechanical_only: ra.is_declared_mechanical && !ra.names_called_proven,
                         accepted,
                     });
                     if container.kind() == "function_item" {
@@ -388,7 +537,7 @@ pub fn inspect_boundary_functions_in_file(
     Ok(reports)
 }
 
-// verus-boundary 99193df8a99bbfe5acf66efb63ed29cc374721fddc7fdc99d42fdb2e8d2d4f8f Walks syntax-tree nodes to locate the 1-based `(start_line, end_line)` span of a named target function (including preceding outer attributes) for proof-control attribution via verified_mutants::line_in_span.
+// verus-boundary 99193df8a99bbfe5acf66efb63ed29cc374721fddc7fdc99d42fdb2e8d2d4f8f mechanical: walks syntax-tree nodes and `verus!` blocks to locate the 1-based `(start_line, end_line)` span of a named target function.
 pub fn find_function_line_span(source: &str, fn_name: &str) -> Option<(usize, usize)> {
     let tree = parse_verus_source(source, "<span-lookup>").ok()?;
     let mut stack = vec![tree.root_node()];

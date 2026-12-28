@@ -20,20 +20,32 @@ pub fn decide_gate_coverage(
     items_checked > 0 && unlisted_files_found == 0 && violations_found == 0
 }
 
-/// A `// verus-boundary <sha256> <reason>` function may contain branches, loops,
-/// `&&`, `||` or deciding combinators only when its reason explains what the
-/// mechanical step does and names the proven function that makes the decision.
+/// A `// verus-boundary <sha256> <reason>` function is accepted iff:
+/// 1. `<reason>` never names a known Verus-proved function that its body does not call
+///    (`!names_uncalled_proven_fn`), and
+/// 2. Either the body contains zero deciding constructs (`control_flow_count == 0`), or
+///    `<reason>` explains the mechanical step (`reason_explains_flow`) and either names
+///    a Verus-proved decision function that the body actually calls (`names_called_proven_fn`)
+///    or explicitly declares `mechanical:` (`is_declared_mechanical`, causing the gate to
+///    surface the function in `mechanical_only_functions` for review).
 pub fn decide_boundary_function(
     control_flow_count: usize,
     reason_explains_flow: bool,
-    reason_names_proven_fn: bool,
+    names_called_proven_fn: bool,
+    names_uncalled_proven_fn: bool,
+    is_declared_mechanical: bool,
 ) -> (accepted: bool)
     ensures
         accepted
-            == (control_flow_count == 0
-                || (reason_explains_flow && reason_names_proven_fn)),
+            == (!names_uncalled_proven_fn
+                && (control_flow_count == 0
+                    || (reason_explains_flow
+                        && (names_called_proven_fn || is_declared_mechanical)))),
+        names_uncalled_proven_fn ==> !accepted,
 {
-    control_flow_count == 0 || (reason_explains_flow && reason_names_proven_fn)
+    !names_uncalled_proven_fn
+        && (control_flow_count == 0
+            || (reason_explains_flow && (names_called_proven_fn || is_declared_mechanical)))
 }
 
 pub open spec fn is_lower_hex_byte_spec(b: u8) -> bool {
@@ -79,17 +91,16 @@ pub fn is_hex64_digest(digest: &str) -> (ok: bool)
     is_hex64_bytes(digest.as_bytes())
 }
 
-pub open spec fn deciding_ast_kind_spec(kind: Seq<char>) -> bool {
-    kind == "if_expression"@
-        || kind == "match_expression"@
-        || kind == "loop_expression"@
-        || kind == "while_expression"@
-        || kind == "for_expression"@
-}
-
+/// Classifies whether a `tree-sitter` syntax node kind is a control-flow construct
+/// inside a `// verus-boundary` function body.
 pub fn is_deciding_ast_node_kind(kind: &str) -> (deciding: bool)
     ensures
-        deciding == deciding_ast_kind_spec(kind@),
+        deciding
+            == (kind@ == "if_expression"@
+                || kind@ == "match_expression"@
+                || kind@ == "loop_expression"@
+                || kind@ == "while_expression"@
+                || kind@ == "for_expression"@),
 {
     kind == "if_expression"
         || kind == "match_expression"
@@ -98,81 +109,154 @@ pub fn is_deciding_ast_node_kind(kind: &str) -> (deciding: bool)
         || kind == "for_expression"
 }
 
-pub open spec fn deciding_binary_op_spec(op: Seq<char>) -> bool {
-    op == "&&"@ || op == "||"@
-}
-
+/// Classifies whether a binary or compound-assignment operator token inside a
+/// `// verus-boundary` function body encodes a boolean combination or comparison decision.
 pub fn is_deciding_binary_op(op: &str) -> (deciding: bool)
     ensures
-        deciding == deciding_binary_op_spec(op@),
+        deciding
+            == (op@ == "&&"@
+                || op@ == "||"@
+                || op@ == "&"@
+                || op@ == "|"@
+                || op@ == "^"@
+                || op@ == "&="@
+                || op@ == "|="@
+                || op@ == "^="@
+                || op@ == "=="@
+                || op@ == "!="@
+                || op@ == "<"@
+                || op@ == "<="@
+                || op@ == ">"@
+                || op@ == ">="@),
 {
-    op == "&&" || op == "||"
+    op == "&&"
+        || op == "||"
+        || op == "&"
+        || op == "|"
+        || op == "^"
+        || op == "&="
+        || op == "|="
+        || op == "^="
+        || op == "=="
+        || op == "!="
+        || op == "<"
+        || op == "<="
+        || op == ">"
+        || op == ">="
 }
 
-pub open spec fn deciding_macro_spec(name: Seq<char>) -> bool {
-    name == "matches"@ || name == "select"@
-}
-
+/// Classifies whether a macro invocation name inside a `// verus-boundary`
+/// function body encodes a pattern-match or branching decision.
 pub fn is_deciding_macro_name(name: &str) -> (deciding: bool)
     ensures
-        deciding == deciding_macro_spec(name@),
+        deciding == (name@ == "matches"@),
 {
-    name == "matches" || name == "select"
+    name == "matches"
 }
 
-pub open spec fn deciding_combinator_spec(name: Seq<char>) -> bool {
-    name == "then"@
-        || name == "then_some"@
-        || name == "filter"@
-        || name == "filter_map"@
-        || name == "and"@
-        || name == "and_then"@
-        || name == "or"@
-        || name == "or_else"@
-        || name == "unwrap_or"@
-        || name == "unwrap_or_else"@
-        || name == "unwrap_or_default"@
-        || name == "map_or"@
-        || name == "map_or_else"@
-        || name == "ok_or_else"@
-        || name == "fold"@
-        || name == "try_fold"@
-        || name == "find"@
-        || name == "find_map"@
-        || name == "any"@
-        || name == "all"@
-        || name == "partition"@
-        || name == "take_while"@
-        || name == "skip_while"@
-}
-
-pub fn is_deciding_combinator(name: &str) -> (deciding: bool)
+/// Classifies whether a non-string, non-comment token inside a `macro_invocation`
+/// `token_tree` (e.g. `vec![if b > a { ... }]`) hides control flow or comparisons.
+pub fn is_deciding_macro_token(tok: &str) -> (deciding: bool)
     ensures
-        deciding == deciding_combinator_spec(name@),
+        deciding
+            == (tok@ == "if"@
+                || tok@ == "match"@
+                || tok@ == "loop"@
+                || tok@ == "while"@
+                || tok@ == "for"@
+                || tok@ == "&&"@
+                || tok@ == "||"@
+                || tok@ == "=="@
+                || tok@ == "!="@
+                || tok@ == "<="@
+                || tok@ == ">="@),
 {
-    name == "then"
-        || name == "then_some"
-        || name == "filter"
-        || name == "filter_map"
-        || name == "and"
-        || name == "and_then"
-        || name == "or"
-        || name == "or_else"
-        || name == "unwrap_or"
-        || name == "unwrap_or_else"
-        || name == "unwrap_or_default"
-        || name == "map_or"
-        || name == "map_or_else"
-        || name == "ok_or_else"
-        || name == "fold"
-        || name == "try_fold"
-        || name == "find"
-        || name == "find_map"
-        || name == "any"
-        || name == "all"
-        || name == "partition"
-        || name == "take_while"
-        || name == "skip_while"
+    tok == "if"
+        || tok == "match"
+        || tok == "loop"
+        || tok == "while"
+        || tok == "for"
+        || tok == "&&"
+        || tok == "||"
+        || tok == "=="
+        || tok == "!="
+        || tok == "<="
+        || tok == ">="
+}
+
+/// Classifies whether a method or path-call callee name (`x.foo(...)`, `x.foo::<T>(...)`,
+/// `Type::foo(...)`) inside a `// verus-boundary` function body encodes a filtering,
+/// boolean-predicate, fallback or clamping decision.
+pub fn is_deciding_combinator(method_name: &str) -> (deciding: bool)
+    ensures
+        deciding
+            == (method_name@ == "filter"@
+                || method_name@ == "filter_map"@
+                || method_name@ == "find"@
+                || method_name@ == "find_map"@
+                || method_name@ == "any"@
+                || method_name@ == "all"@
+                || method_name@ == "position"@
+                || method_name@ == "rposition"@
+                || method_name@ == "take_while"@
+                || method_name@ == "skip_while"@
+                || method_name@ == "and"@
+                || method_name@ == "or"@
+                || method_name@ == "xor"@
+                || method_name@ == "and_then"@
+                || method_name@ == "or_else"@
+                || method_name@ == "unwrap_or"@
+                || method_name@ == "unwrap_or_else"@
+                || method_name@ == "unwrap_or_default"@
+                || method_name@ == "map_or"@
+                || method_name@ == "map_or_else"@
+                || method_name@ == "ok_or"@
+                || method_name@ == "ok_or_else"@
+                || method_name@ == "then"@
+                || method_name@ == "then_some"@
+                || method_name@ == "is_some_and"@
+                || method_name@ == "is_none_or"@
+                || method_name@ == "is_ok_and"@
+                || method_name@ == "is_err_and"@
+                || method_name@ == "clamp"@
+                || method_name@ == "min"@
+                || method_name@ == "max"@
+                || method_name@ == "checked_sub"@
+                || method_name@ == "saturating_sub"@),
+{
+    method_name == "filter"
+        || method_name == "filter_map"
+        || method_name == "find"
+        || method_name == "find_map"
+        || method_name == "any"
+        || method_name == "all"
+        || method_name == "position"
+        || method_name == "rposition"
+        || method_name == "take_while"
+        || method_name == "skip_while"
+        || method_name == "and"
+        || method_name == "or"
+        || method_name == "xor"
+        || method_name == "and_then"
+        || method_name == "or_else"
+        || method_name == "unwrap_or"
+        || method_name == "unwrap_or_else"
+        || method_name == "unwrap_or_default"
+        || method_name == "map_or"
+        || method_name == "map_or_else"
+        || method_name == "ok_or"
+        || method_name == "ok_or_else"
+        || method_name == "then"
+        || method_name == "then_some"
+        || method_name == "is_some_and"
+        || method_name == "is_none_or"
+        || method_name == "is_ok_and"
+        || method_name == "is_err_and"
+        || method_name == "clamp"
+        || method_name == "min"
+        || method_name == "max"
+        || method_name == "checked_sub"
+        || method_name == "saturating_sub"
 }
 
 } // verus!

@@ -32,4 +32,8 @@ pub mod gates;
 #[cfg(not(verus_keep_ghost))]
 pub mod json_strict;
 #[cfg(not(verus_keep_ghost))]
+pub mod logs;
+#[cfg(not(verus_keep_ghost))]
+pub mod process_runner;
+#[cfg(not(verus_keep_ghost))]
 pub mod rust_ast;

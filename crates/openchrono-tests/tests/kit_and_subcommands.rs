@@ -1845,3 +1845,465 @@ exit 1
         );
     }
 }
+
+fn check_workflow_write_job_safety(yaml_text: &str, file_label: &str) -> Result<usize, String> {
+    #[derive(Default)]
+    struct StepSpec {
+        uses: Option<String>,
+        with_ref: Option<String>,
+        persist_credentials: Option<String>,
+        has_token_env: bool,
+        runs_cargo: bool,
+    }
+
+    let lines: Vec<&str> = yaml_text.lines().collect();
+    let mut triggers_pull_request = false;
+    let mut workflow_has_write_perm = false;
+    let mut workflow_has_token_env = false;
+
+    // Scan top-level `on:`, `permissions:` and `env:` blocks (indent 0).
+    let mut i = 0usize;
+    while i < lines.len() {
+        let raw = lines[i];
+        let trimmed = raw.trim();
+        let indent = raw.len() - raw.trim_start().len();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            i += 1;
+            continue;
+        }
+        if indent == 0 && (trimmed == "on:" || trimmed.starts_with("on:")) {
+            if trimmed.contains("pull_request") {
+                triggers_pull_request = true;
+            }
+            i += 1;
+            while i < lines.len() {
+                let l = lines[i];
+                let t = l.trim();
+                let ind = l.len() - l.trim_start().len();
+                if !t.is_empty() && !t.starts_with('#') && ind == 0 {
+                    break;
+                }
+                if !t.starts_with('#')
+                    && (t.starts_with("pull_request:")
+                        || t == "pull_request"
+                        || t.starts_with("pull_request_target:")
+                        || t == "pull_request_target")
+                {
+                    triggers_pull_request = true;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if indent == 0 && trimmed.starts_with("permissions:") {
+            if trimmed.contains("write") {
+                workflow_has_write_perm = true;
+            }
+            i += 1;
+            while i < lines.len() {
+                let l = lines[i];
+                let t = l.trim();
+                let ind = l.len() - l.trim_start().len();
+                if !t.is_empty() && !t.starts_with('#') && ind == 0 {
+                    break;
+                }
+                if !t.starts_with('#') && t.contains("write") {
+                    workflow_has_write_perm = true;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if indent == 0 && trimmed == "env:" {
+            i += 1;
+            while i < lines.len() {
+                let l = lines[i];
+                let t = l.trim();
+                let ind = l.len() - l.trim_start().len();
+                if !t.is_empty() && !t.starts_with('#') && ind == 0 {
+                    break;
+                }
+                if !t.starts_with('#')
+                    && (t.starts_with("GH_TOKEN:")
+                        || t.starts_with("GITHUB_TOKEN:")
+                        || t.contains("github.token")
+                        || t.contains("secrets."))
+                {
+                    workflow_has_token_env = true;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    // Locate `jobs:` block (indent 0) and inspect every job (indent 2).
+    let Some(jobs_start) = lines.iter().position(|l| l.trim() == "jobs:") else {
+        return Ok(0);
+    };
+    let mut write_jobs_checked = 0usize;
+    let mut j = jobs_start + 1;
+    while j < lines.len() {
+        let raw = lines[j];
+        let trimmed = raw.trim();
+        let indent = raw.len() - raw.trim_start().len();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            j += 1;
+            continue;
+        }
+        if indent == 0 {
+            break;
+        }
+        if indent != 2 || !trimmed.ends_with(':') {
+            j += 1;
+            continue;
+        }
+        let job_name = trimmed.trim_end_matches(':');
+        let job_body_start = j + 1;
+        let mut job_body_end = job_body_start;
+        while job_body_end < lines.len() {
+            let l = lines[job_body_end];
+            let t = l.trim();
+            let ind = l.len() - l.trim_start().len();
+            if !t.is_empty() && !t.starts_with('#') && ind <= 2 {
+                break;
+            }
+            job_body_end += 1;
+        }
+
+        let mut job_overrides_permissions = false;
+        let mut job_has_write_perm = false;
+        let mut job_has_token_env = workflow_has_token_env;
+        let mut job_if_expr = String::new();
+        let mut steps: Vec<StepSpec> = Vec::new();
+
+        let mut k = job_body_start;
+        while k < job_body_end {
+            let l = lines[k];
+            let t = l.trim();
+            let ind = l.len() - l.trim_start().len();
+            if t.is_empty() || t.starts_with('#') {
+                k += 1;
+                continue;
+            }
+            if ind == 4 && t.starts_with("if:") {
+                job_if_expr.push_str(t.strip_prefix("if:").unwrap_or("").trim());
+                job_if_expr.push(' ');
+                k += 1;
+                while k < job_body_end {
+                    let nl = lines[k];
+                    let nt = nl.trim();
+                    let nind = nl.len() - nl.trim_start().len();
+                    if !nt.is_empty() && !nt.starts_with('#') && nind <= 4 {
+                        break;
+                    }
+                    if !nt.starts_with('#') {
+                        job_if_expr.push_str(nt);
+                        job_if_expr.push(' ');
+                    }
+                    k += 1;
+                }
+                continue;
+            }
+            if ind == 4 && t.starts_with("permissions:") {
+                job_overrides_permissions = true;
+                if t.contains("write") {
+                    job_has_write_perm = true;
+                }
+                k += 1;
+                while k < job_body_end {
+                    let nl = lines[k];
+                    let nt = nl.trim();
+                    let nind = nl.len() - nl.trim_start().len();
+                    if !nt.is_empty() && !nt.starts_with('#') && nind <= 4 {
+                        break;
+                    }
+                    if !nt.starts_with('#') && nt.contains("write") {
+                        job_has_write_perm = true;
+                    }
+                    k += 1;
+                }
+                continue;
+            }
+            if ind == 4 && t == "env:" {
+                k += 1;
+                while k < job_body_end {
+                    let nl = lines[k];
+                    let nt = nl.trim();
+                    let nind = nl.len() - nl.trim_start().len();
+                    if !nt.is_empty() && !nt.starts_with('#') && nind <= 4 {
+                        break;
+                    }
+                    if !nt.starts_with('#')
+                        && (nt.starts_with("GH_TOKEN:")
+                            || nt.starts_with("GITHUB_TOKEN:")
+                            || nt.contains("github.token")
+                            || nt.contains("secrets."))
+                    {
+                        job_has_token_env = true;
+                    }
+                    k += 1;
+                }
+                continue;
+            }
+            if ind == 4 && t == "steps:" {
+                k += 1;
+                while k < job_body_end {
+                    let sl = lines[k];
+                    let st = sl.trim();
+                    let sind = sl.len() - sl.trim_start().len();
+                    if st.is_empty() || st.starts_with('#') {
+                        k += 1;
+                        continue;
+                    }
+                    if sind <= 4 {
+                        break;
+                    }
+                    if sind == 6 && st.starts_with("- ") {
+                        let mut step = StepSpec {
+                            has_token_env: job_has_token_env,
+                            ..StepSpec::default()
+                        };
+                        let first_field = st.strip_prefix("- ").unwrap_or("").trim();
+                        if let Some(u) = first_field.strip_prefix("uses:") {
+                            step.uses = Some(u.trim().to_owned());
+                        }
+                        k += 1;
+                        while k < job_body_end {
+                            let fl = lines[k];
+                            let ft = fl.trim();
+                            let find = fl.len() - fl.trim_start().len();
+                            if !ft.is_empty()
+                                && !ft.starts_with('#')
+                                && (find < 6 || (find == 6 && ft.starts_with("- ")))
+                            {
+                                break;
+                            }
+                            if ft.starts_with('#') || ft.is_empty() {
+                                k += 1;
+                                continue;
+                            }
+                            if find == 8 {
+                                if let Some(u) = ft.strip_prefix("uses:") {
+                                    step.uses = Some(u.trim().to_owned());
+                                } else if ft == "with:" {
+                                    k += 1;
+                                    while k < job_body_end {
+                                        let wl = lines[k];
+                                        let wt = wl.trim();
+                                        let wind = wl.len() - wl.trim_start().len();
+                                        if !wt.is_empty() && !wt.starts_with('#') && wind <= 8 {
+                                            break;
+                                        }
+                                        if let Some(r) = wt.strip_prefix("ref:") {
+                                            step.with_ref = Some(r.trim().to_owned());
+                                        } else if let Some(pc) =
+                                            wt.strip_prefix("persist-credentials:")
+                                        {
+                                            step.persist_credentials = Some(pc.trim().to_owned());
+                                        }
+                                        k += 1;
+                                    }
+                                    continue;
+                                } else if ft == "env:" {
+                                    k += 1;
+                                    while k < job_body_end {
+                                        let el = lines[k];
+                                        let et = el.trim();
+                                        let eind = el.len() - el.trim_start().len();
+                                        if !et.is_empty() && !et.starts_with('#') && eind <= 8 {
+                                            break;
+                                        }
+                                        if !et.starts_with('#')
+                                            && (et.starts_with("GH_TOKEN:")
+                                                || et.starts_with("GITHUB_TOKEN:")
+                                                || et.contains("github.token")
+                                                || et.contains("secrets."))
+                                        {
+                                            step.has_token_env = true;
+                                        }
+                                        k += 1;
+                                    }
+                                    continue;
+                                } else if let Some(after_run) = ft.strip_prefix("run:") {
+                                    let r_inline = after_run.trim();
+                                    if r_inline.contains("cargo ")
+                                        || r_inline.starts_with("cargo\t")
+                                    {
+                                        step.runs_cargo = true;
+                                    }
+                                    k += 1;
+                                    while k < job_body_end {
+                                        let rl = lines[k];
+                                        let rt = rl.trim();
+                                        let rind = rl.len() - rl.trim_start().len();
+                                        if !rt.is_empty() && rind <= 8 {
+                                            break;
+                                        }
+                                        if !rt.starts_with('#')
+                                            && (rt.starts_with("cargo ")
+                                                || rt.contains(" cargo ")
+                                                || rt == "cargo")
+                                        {
+                                            step.runs_cargo = true;
+                                        }
+                                        k += 1;
+                                    }
+                                    continue;
+                                }
+                            }
+                            k += 1;
+                        }
+                        steps.push(step);
+                        continue;
+                    }
+                    k += 1;
+                }
+                continue;
+            }
+            k += 1;
+        }
+
+        let effective_write = if job_overrides_permissions {
+            job_has_write_perm
+        } else {
+            workflow_has_write_perm
+        };
+        if !effective_write {
+            j = job_body_end;
+            continue;
+        }
+        write_jobs_checked += 1;
+
+        // Rule A (#37): In EVERY job with a write permission, compilation (`cargo ...`) must run in
+        // a step WITHOUT `GH_TOKEN` / `GITHUB_TOKEN` / `github.token` / `secrets.*`.
+        for (s_idx, step) in steps.iter().enumerate() {
+            if step.runs_cargo && step.has_token_env {
+                return Err(format!(
+                    "{file_label}: write-permission job `{job_name}` step #{} invokes `cargo` with a token in `env`",
+                    s_idx + 1
+                ));
+            }
+        }
+
+        // Rule B (#37): If the workflow triggers on `pull_request` / `pull_request_target` and this
+        // write-permission job is not restricted strictly to a non-PR event (`workflow_run` or `push`),
+        // every `actions/checkout` step MUST pin `ref: ${{ github.event.pull_request.base.sha }}`
+        // with `persist-credentials: false`.
+        let restricted_to_non_pr_event = job_if_expr
+            .contains("github.event_name == 'workflow_run'")
+            || job_if_expr.contains("github.event_name == 'push'");
+        let can_run_on_pr = triggers_pull_request && !restricted_to_non_pr_event;
+        if can_run_on_pr {
+            for (s_idx, step) in steps.iter().enumerate() {
+                let is_checkout = step
+                    .uses
+                    .as_deref()
+                    .is_some_and(|u| u.starts_with("actions/checkout@") || u == "actions/checkout");
+                if is_checkout {
+                    let Some(r) = step.with_ref.as_deref() else {
+                        return Err(format!(
+                            "{file_label}: pull_request write job `{job_name}` step #{} uses default checkout ref",
+                            s_idx + 1
+                        ));
+                    };
+                    if r != "${{ github.event.pull_request.base.sha }}" {
+                        return Err(format!(
+                            "{file_label}: pull_request write job `{job_name}` step #{} checks out `{r}` instead of `${{{{ github.event.pull_request.base.sha }}}}`",
+                            s_idx + 1
+                        ));
+                    }
+                    if step.persist_credentials.as_deref() != Some("false") {
+                        return Err(format!(
+                            "{file_label}: pull_request write job `{job_name}` step #{} must set `persist-credentials: false`",
+                            s_idx + 1
+                        ));
+                    }
+                }
+            }
+        }
+
+        j = job_body_end;
+    }
+    Ok(write_jobs_checked)
+}
+
+#[test]
+fn write_permission_workflow_jobs_build_base_commit_without_tokens_issue_37() {
+    let ws = workspace_root();
+    let wf_dir = ws.join(".github/workflows");
+    let mut total_write_jobs = 0usize;
+    for entry in fs::read_dir(&wf_dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("yml") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let count = check_workflow_write_job_safety(&text, &path.display().to_string())
+            .expect("repository workflow must satisfy #37 write-job isolation");
+        total_write_jobs += count;
+    }
+    assert_eq!(
+        total_write_jobs, 3,
+        "expected auto-merge, check-landed-merge and publish write jobs to be verified"
+    );
+
+    // `guidelines/delivery-and-ops.md` documents base-SHA checkout and tokenless build steps
+    let ops_md = fs::read_to_string(ws.join("guidelines/delivery-and-ops.md")).unwrap();
+    assert!(ops_md.contains("github.event.pull_request.base.sha"));
+    assert!(ops_md.contains("without"));
+    assert!(ops_md.contains("GH_TOKEN"));
+
+    // Counterexamples: every dangerous checkout ref and token-bearing cargo build MUST fail!
+    for (bad_label, bad_yaml, expected_err) in [
+        (
+            "checkout_workflow_sha",
+            "on:\n  pull_request:\njobs:\n  auto-merge:\n    permissions:\n      pull-requests: write\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.workflow_sha }}\n          persist-credentials: false\n",
+            "checks out `${{ github.workflow_sha }}`",
+        ),
+        (
+            "checkout_github_sha",
+            "on:\n  pull_request:\njobs:\n  auto-merge:\n    permissions:\n      contents: write\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.sha }}\n          persist-credentials: false\n",
+            "checks out `${{ github.sha }}`",
+        ),
+        (
+            "checkout_pr_head_sha",
+            "on:\n  pull_request:\njobs:\n  auto-merge:\n    permissions:\n      actions: write\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n          persist-credentials: false\n",
+            "checks out `${{ github.event.pull_request.head.sha }}`",
+        ),
+        (
+            "checkout_default_ref_omitted",
+            "on:\n  pull_request:\njobs:\n  auto-merge:\n    permissions:\n      pull-requests: write\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n",
+            "uses default checkout ref",
+        ),
+        (
+            "checkout_without_with_block",
+            "on:\n  pull_request:\njobs:\n  auto-merge:\n    permissions:\n      pull-requests: write\n    steps:\n      - uses: actions/checkout@v4\n",
+            "uses default checkout ref",
+        ),
+        (
+            "inherited_top_level_write_perm",
+            "on:\n  pull_request:\npermissions:\n  contents: write\njobs:\n  auto-merge:\n    steps:\n      - uses: actions/checkout@v4\n",
+            "uses default checkout ref",
+        ),
+        (
+            "cargo_run_with_gh_token_in_write_job",
+            "on:\n  push:\njobs:\n  publish:\n    if: github.event_name == 'push'\n    permissions:\n      contents: write\n    steps:\n      - name: Build and publish\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: |\n          cargo run --locked -- ci publish-release\n",
+            "invokes `cargo` with a token in `env`",
+        ),
+        (
+            "cargo_build_inheriting_job_level_token",
+            "on:\n  workflow_run:\njobs:\n  landed:\n    if: github.event_name == 'workflow_run'\n    permissions:\n      actions: write\n    env:\n      GH_TOKEN: ${{ github.token }}\n    steps:\n      - name: Build\n        run: cargo build --locked\n",
+            "invokes `cargo` with a token in `env`",
+        ),
+    ] {
+        let err = check_workflow_write_job_safety(bad_yaml, bad_label)
+            .expect_err(&format!("counterexample {bad_label} must fail"));
+        assert!(
+            err.contains(expected_err),
+            "counterexample {bad_label} expected '{expected_err}', got: {err}"
+        );
+    }
+}

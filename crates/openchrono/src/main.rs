@@ -1,11 +1,14 @@
 //! Thin command-line entry point for OpenChrono.
 
 use openchrono::VERSION;
+use openchrono::process_runner::{install_signal_handlers, interrupted_signal};
 use openchrono::verified_platform::{CommandRoute, classify_top_command, is_supported_platform};
 use std::process::ExitCode;
 
-// verus-boundary bd3e6530431ab2e355e01e7eb4aec80779bdfe51579473e008859edf2e351a2e Checks host OS/architecture via verified_platform::is_supported_platform and dispatches CLI subcommands via verified_platform::classify_top_command, writing bounded status output to stdout/stderr.
+// verus-boundary 0fffe6517504127a4cbe99fbbe7796ef2706ad3bf01da5009ca800041d95d9b3 Checks host OS/architecture via verified_platform::is_supported_platform, validates UTF-8 CLI arguments via `args_os` without printing raw bytes, and dispatches subcommands via verified_platform::classify_top_command.
 fn main() -> ExitCode {
+    install_signal_handlers();
+
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
     if !is_supported_platform(os, arch) {
@@ -15,8 +18,18 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match classify_top_command(args.first().map(String::as_str)) {
+    let mut args: Vec<String> = Vec::new();
+    for raw_arg in std::env::args_os().skip(1) {
+        match raw_arg.into_string() {
+            Ok(s) => args.push(s),
+            Err(_) => {
+                eprintln!("Stopped: invalid UTF-8 in command-line arguments");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let code = match classify_top_command(args.first().map(String::as_str)) {
         CommandRoute::Version => {
             println!("openchrono {VERSION}");
             ExitCode::SUCCESS
@@ -29,18 +42,20 @@ fn main() -> ExitCode {
         }
         CommandRoute::Gates => openchrono::gates::cli_main(&args[1..]),
         CommandRoute::Logs => openchrono::logs::cli_main(&args[1..]),
-        CommandRoute::Plan
-        | CommandRoute::Check
-        | CommandRoute::Verus
-        | CommandRoute::Rehearse
-        | CommandRoute::Kit => {
-            let sub = args.first().map_or("", String::as_str);
-            eprintln!("openchrono {sub}: subcommand migration scheduled in follow-up stage (#13).");
-            ExitCode::from(2)
-        }
+        CommandRoute::Plan => openchrono::local_ci::cli_main("plan", &args[1..]),
+        CommandRoute::Check => openchrono::local_ci::cli_main("check", &args[1..]),
+        CommandRoute::Verus => openchrono::verus_cmd::cli_main(&args[1..]),
+        CommandRoute::Rehearse => openchrono::rehearse::cli_main(&args[1..]),
+        CommandRoute::Kit => openchrono::kit::cli_main(&args[1..]),
         CommandRoute::Unknown => {
             eprintln!("Unknown openchrono command. Run `openchrono --help`.");
             ExitCode::from(2)
         }
+    };
+
+    if let Some(sig) = interrupted_signal() {
+        let sig_code = (128i32.saturating_add(sig)).clamp(1, 255) as u8;
+        return ExitCode::from(sig_code);
     }
+    code
 }

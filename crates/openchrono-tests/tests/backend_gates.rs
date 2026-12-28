@@ -766,6 +766,14 @@ fn boundary_flow_rejects_uncalled_proven_fn_scans_non_cargo_target_and_catches_h
             "is_some_and_combinator",
             "pub fn f(b: Option<u64>) -> bool { b.is_some_and(|_| true) }",
         ),
+        (
+            "select_macro_decision",
+            "pub async fn f() -> u32 { tokio::select! { a = one() => a, b = two() => b } }",
+        ),
+        (
+            "bool_return_from_library_method",
+            "pub fn f(role: &str) -> bool { [\"admin\", \"owner\"].contains(&role) }",
+        ),
     ];
     for (case_name, fn_code) in cases {
         fs::write(
@@ -807,4 +815,177 @@ fn boundary_flow_rejects_uncalled_proven_fn_scans_non_cargo_target_and_catches_h
         .as_array()
         .expect("mechanical_only_functions array");
     assert_eq!(mech, &[json!("crates/adapter/src/lib.rs::flush_chunks")]);
+}
+
+#[test]
+fn background_pipe_holder_preserves_stdout_and_sigint_sigterm_stop_child_group_issue_23() {
+    use openchrono::process_runner::run_bounded_process;
+    use std::time::{Duration, Instant};
+
+    // 1. A command that ends while a background child holds stdout open still returns its output,
+    //    and the background child is terminated immediately after normal end (#23 item 2).
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bg_pid_file = tmp.path().join("bg.pid");
+    let cmd_str = format!(
+        "sleep 10 & echo $! > {}; echo output-line; exit 0",
+        bg_pid_file.display()
+    );
+    let t0 = Instant::now();
+    let out = run_bounded_process(
+        &["/bin/sh".to_owned(), "-c".to_owned(), cmd_str],
+        Some(tmp.path()),
+        &[],
+        Duration::from_secs(5),
+        1024 * 1024,
+        1024 * 1024,
+    )
+    .expect("command with background pipe holder should succeed");
+    assert_eq!(out.exit_code, Some(0));
+    assert!(!out.timed_out);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "output-line\n");
+    assert!(
+        t0.elapsed() < Duration::from_secs(3),
+        "waited for background sleep instead of draining and stopping group: {:?}",
+        t0.elapsed()
+    );
+    let bg_pid: i32 = fs::read_to_string(&bg_pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let bg_probe = Command::new("/bin/kill")
+        .args(["-0", &bg_pid.to_string()])
+        .output()
+        .unwrap();
+    assert!(
+        !bg_probe.status.success(),
+        "background child {bg_pid} must be stopped after normal end"
+    );
+
+    // 2. Sending SIGINT or SIGTERM to `openchrono gates` stops the active child process group
+    //    and removes its temporary workspace (#23 item 1).
+    let workspace_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let build_st = Command::new("cargo")
+        .args([
+            "build",
+            "--quiet",
+            "--locked",
+            "--manifest-path",
+            "crates/openchrono/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/openchrono-cargo",
+        ])
+        .current_dir(&workspace_root)
+        .status()
+        .unwrap();
+    assert!(build_st.success());
+    let bin = workspace_root.join(".chrono-harness/state/openchrono-cargo/debug/openchrono");
+
+    for sig_flag in ["-INT", "-TERM"] {
+        let sample = setup_sample();
+        let isolated_tmp = tempfile::tempdir().unwrap();
+        let pid_marker = isolated_tmp.path().join("endless_test.pid");
+        let cfg_path = sample.path().join(".chrono-harness/backend-gates.json");
+        let helper_script = sample.path().join("endless_runner.sh");
+        fs::write(
+            &helper_script,
+            format!(
+                "#!/bin/sh\nif grep -F -q 'store.write_balance(account, remaining)' crates/adapter/src/lib.rs; then exit 0; fi\nsleep 60 &\necho $! > {}\nwait\n",
+                pid_marker.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            &cfg_path,
+            json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "signal-cleanup-mutant",
+                    "source": "crates/adapter/src/lib.rs",
+                    "find": "store.write_balance(account, remaining)?;",
+                    "replace": "let _ = (account, remaining);",
+                    "test_argv": ["/bin/sh", helper_script.to_str().unwrap()],
+                    "expect_test": "persists_verified_remainder",
+                    "expect_failure_output": "ASSERT_FAIL",
+                    "timeout_seconds": 30
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut gate_child = Command::new(&bin)
+            .args([
+                "gates",
+                "unit-mutants",
+                "--root",
+                sample.path().to_str().unwrap(),
+                "--config",
+                ".chrono-harness/backend-gates.json",
+            ])
+            .env("TMPDIR", isolated_tmp.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn openchrono gates for signal test");
+
+        let wait_deadline = Instant::now() + Duration::from_secs(10);
+        while !pid_marker.is_file() && Instant::now() < wait_deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let spawned_pid: i32 = fs::read_to_string(&pid_marker)
+            .expect("mutated runner should write grandchild pid")
+            .trim()
+            .parse()
+            .unwrap();
+
+        let send_sig = Command::new("/bin/kill")
+            .args([sig_flag, &gate_child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(send_sig.success());
+
+        let sig_wait = Instant::now();
+        let status = gate_child
+            .wait()
+            .expect("gate process should exit after signal");
+        assert!(!status.success());
+        assert!(
+            sig_wait.elapsed() < Duration::from_secs(5),
+            "gate took too long to stop on {sig_flag}: {:?}",
+            sig_wait.elapsed()
+        );
+
+        std::thread::sleep(Duration::from_millis(60));
+        let grandchild_alive = Command::new("/bin/kill")
+            .args(["-0", &spawned_pid.to_string()])
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(
+            !grandchild_alive,
+            "grandchild {spawned_pid} still running after {sig_flag}"
+        );
+
+        let leftover_mutant_dirs: Vec<_> = fs::read_dir(isolated_tmp.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("openchrono-unit-mutants-")
+            })
+            .collect();
+        assert!(
+            leftover_mutant_dirs.is_empty(),
+            "temporary workspace must be removed on {sig_flag}, found: {leftover_mutant_dirs:?}"
+        );
+    }
 }

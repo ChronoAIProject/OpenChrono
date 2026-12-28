@@ -18,6 +18,7 @@ pub struct BoundaryFunctionReport {
     pub fn_name: String,
     pub marker_line: usize,
     pub reason: String,
+    pub returns_bool: bool,
     pub control_flow: Vec<ControlFlowHit>,
     pub uncalled_proven_fns: Vec<String>,
     pub mechanical_only: bool,
@@ -419,7 +420,7 @@ fn evaluate_boundary_reason(
     }
 }
 
-// verus-boundary b789ff4177de1b6e1d33fad5eb9993a0660ee634edaa0883d19a8c8a8ab376b2 Scans syntax-tree sibling lists for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies and call sets, and adjudicates each function via verified_selection::decide_boundary_function.
+// verus-boundary f8ad29611f2a2935bd3d07af5b3a019fff419baaed9ecb7f4ac082f0907d08a6 Scans syntax-tree sibling lists for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies and call sets, and adjudicates each function via verified_selection::decide_boundary_function.
 pub fn inspect_boundary_functions_in_file(
     rel_path: &str,
     source: &str,
@@ -499,6 +500,10 @@ pub fn inspect_boundary_functions_in_file(
                     let body_node = fn_node.child_by_field_name("body").ok_or_else(|| {
                         format!("{rel_path}:{line}: missing body for fn {fn_name}.")
                     })?;
+                    let returns_bool = fn_node
+                        .child_by_field_name("return_type")
+                        .and_then(|rt| rt.utf8_text(source.as_bytes()).ok())
+                        .is_some_and(|txt| txt.trim_start_matches("->").trim() == "bool");
 
                     let (control_flow, called_in_body) =
                         collect_control_flow_and_calls_in_body(source, body_node);
@@ -506,6 +511,7 @@ pub fn inspect_boundary_functions_in_file(
                     let has_uncalled = !ra.uncalled_proven.is_empty();
                     let accepted = decide_boundary_function(
                         control_flow.len(),
+                        returns_bool,
                         ra.explains_flow,
                         ra.names_called_proven,
                         has_uncalled,
@@ -515,6 +521,7 @@ pub fn inspect_boundary_functions_in_file(
                         fn_name,
                         marker_line: line,
                         reason: reason.to_owned(),
+                        returns_bool,
                         control_flow,
                         uncalled_proven_fns: ra.uncalled_proven,
                         mechanical_only: ra.is_declared_mechanical && !ra.names_called_proven,

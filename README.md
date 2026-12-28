@@ -2,9 +2,10 @@
 
 **English** · [简体中文](README.zh.md)
 
-**OpenChrono** is ChronoAI's cross-platform agent engineering plugin for **Codex**, **Claude Code**, **Antigravity (`agy`)** and compatible plugin harnesses, built around **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)**, ChronoAI's shared infrastructure (`NyxID`, `chrono-cd`) and ChronoAI's standard Rust/Verus/Web stack.
+**OpenChrono** is ChronoAI's cross-platform agent engineering plugin and formally verified companion CLI (`openchrono`) for **Codex**, **Claude Code**, **Antigravity (`agy`)** and compatible plugin harnesses, built around **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)**, ChronoAI's shared infrastructure (`NyxID`, `chrono-cd`) and ChronoAI's standard Rust/Verus/Web stack.
 
-This repository contains pure plugin manifests, 4 shared guidelines and 8 non-overlapping lifecycle skills—no host `.agents`, `.claude`, `AGENTS.md` or `CLAUDE.md` files.
+- **Repository scope**: Generic language-agnostic change-graph scheduling, worktree lifecycle, PR policies and receipt execution live upstream in **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)**. `OpenChrono` layers ChronoAI-specific engineering conventions (`NyxID`, `chrono-cd`, Rust + strict Verus + Web architecture), the 8-skill agent plugin, and `openchrono` (`gates`, `logs`, `plan`, `check`, `verus`, `rehearse`, `kit`).
+- **Supported platforms & languages**: `openchrono` is written entirely in Rust with decisions proved in strict Verus (`.chrono-harness/ci/bootstrap.sh` is the sole `sh` script for tool installation; zero Python). Prebuilt binaries target **`linux-x86_64`** and **`macos-aarch64`** only; if `openchrono` is missing or run on an unsupported platform, skills report that gap and stop rather than treating unchecked gates as passed.
 
 ## What installing vs onboarding gives you
 
@@ -12,9 +13,9 @@ Installing the plugin does **not** by itself modify a client repository or turn 
 
 1. **Immediately after installing the plugin (zero repository changes):**
    - Your agent gains the 4 shared [guidelines](#shared-guidelines-guidelines) and 8 [lifecycle workflows](#lifecycle-workflows-skills).
-   - In repositories **without** `.chrono-harness/`, the skills work against your existing checkout, branches and native build/test tools (`local_ci.py` runs read-only conventional discovery), report explicitly which Chrono Harness and Verus gates were not checked, and **never** start an unrequested onboarding.
+   - In repositories **without** `.chrono-harness/`, `openchrono plan` and `openchrono check` stop cleanly (`[INPUT-MISSING]`). Skills work against your existing checkout, branches and native `--locked` build/test commands, report explicitly which Chrono Harness and Verus gates were not checked, and **never** start an unrequested onboarding.
 2. **After onboarding a repository via [project-setup](skills/project-setup/SKILL.md) (explicit opt-in):**
-   - **Chrono Harness CI & multi-agent governance** ([Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)): committed `.chrono-harness/` `FILEMAP.json` and `projects.json` change-graph test selection, identical local and GitHub Actions execution with SHA-256 process receipts, clean-snapshot checks, two-step `contract_freeze` thawing, Rust production contract inventories (`rust-contracts`), strict Verus proofs, `chrono-worktree` isolation and `chrono-pr` delivery.
+   - **Chrono Harness CI & multi-agent governance** ([Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)): committed `.chrono-harness/` `FILEMAP.json` and `projects.json` change-graph test selection, identical local and GitHub Actions execution with SHA-256 process receipts (`openchrono check`), clean-snapshot checks, two-step `contract_freeze` thawing, Rust production contract inventories (`rust-contracts`), strict Verus proofs (`openchrono verus`), `chrono-worktree` isolation and `chrono-pr` delivery.
    - **ChronoAI backend extension gates** ([sample setup](skills/verify/examples/chrono-harness-backend/README.md) · [Chrono Harness CI standard](guidelines/chrono-harness-ci.md#complete-backend-ci-gate-suite)): executed via `openchrono gates` (`crates/openchrono`, proved with strict Verus) to enforce internal and external crate dependency rules (`boundaries`, with `cargo-deny` / `cargo-semver-checks` opt-in via `external_checks`), `tree-sitter-verus` AST `verus-boundary` checks (`boundary-flow`), target-attributed Verus counterexample controls (`proof-controls`) and named unit mutants (`unit-mutants`).
    - **Server-enforced merge protection**: requires repository admin configuration (making `check` a required status check on the target branch and enabling GitHub **Allow auto-merge** if using Dependabot auto-merge).
 
@@ -48,9 +49,9 @@ Skills load the 1-page core guideline first and pull only the owning section a t
 | **2. Design** | [architect](skills/architect/SKILL.md) | Pre-code architecture specification for boundaries, auth, state/runtime selection, multi-replica coordination and migrations |
 | **3. Review** | [interrogate](skills/interrogate/SKILL.md) | Read-only adversarial review of designs, diffs, dependency updates and security/privacy boundaries using counterexamples |
 | **4. Build** | [implement](skills/implement/SKILL.md) | Feature implementation, refactoring or user-approved bug repair in ChronoAI repositories, followed automatically by `verify` |
-| **5. Verify** | [verify](skills/verify/SKILL.md) | Governed Chrono Harness local CI (or read-only discovery when unconfigured), strict Verus checks and real caller verification |
-| **6. Debug** | [whythishappened](skills/whythishappened/SKILL.md) | Local reproduction, Harness receipt diagnosis or opted-in read-only `chrono-cd` log inspection; explains root cause and asks before fixing |
-| **7. Run locally** | [deploy-local](skills/deploy-local/SKILL.md) | Local app preview (`mise run app-dev`), 3-replica failover acceptance (`mise run app-dev check`) or local `chrono-cd` rehearsal |
+| **5. Verify** | [verify](skills/verify/SKILL.md) | Governed Chrono Harness local CI (`openchrono check`), strict Verus checks (`openchrono verus`) and real caller verification |
+| **6. Debug** | [whythishappened](skills/whythishappened/SKILL.md) | Local reproduction, Harness receipt diagnosis or opted-in read-only `chrono-cd` log inspection (`openchrono logs`); explains root cause and asks before fixing |
+| **7. Run locally** | [deploy-local](skills/deploy-local/SKILL.md) | Local app preview (`mise run app-dev`), 3-replica failover acceptance (`mise run app-dev check`) or local `chrono-cd` rehearsal (`openchrono rehearse`) |
 | **8. Coordinate & ship** | [ship-change](skills/ship-change/SKILL.md) | Multi-agent `chrono-worktree` coordination, PR preparation, staging verification and `@sha256` digest promotion |
 
 ## Reference backend CI setup
@@ -59,13 +60,13 @@ See [skills/verify/examples/chrono-harness-backend](skills/verify/examples/chron
 
 ## Self-governance and validating this plugin repository
 
-OpenChrono applies its own rules to this repository (with one documented structural exception: as a pure multi-client plugin bundle, this repository omits host `.agents`, `.claude`, `AGENTS.md` and `CLAUDE.md` files so loading the plugin never injects host workspace wrappers).
+OpenChrono applies its own rules to this repository:
 
-- `.chrono-harness/` and `.github/workflows/check.yml` run Chrono Harness checks (`plugin.json` and marketplace manifests are protected under `contract_freeze` in `.chrono-harness/FILEMAP.json`).
+- `.chrono-harness/` and `.github/workflows/check.yml` run Chrono Harness checks (`plugin.json` and marketplace manifests are protected under `contract_freeze` in `.chrono-harness/FILEMAP.json`, and `crates/openchrono` passes strict Verus, `rust-contracts`, `rustfmt`, `clippy -D warnings`, `cargo-deny` and all `openchrono gates` self-checks).
 - A GitHub ruleset on `main` requires pull requests, a passing `check` status run and merge commits (`--no-ff`), blocks force pushes and deletion, and enables auto-merge for passing Dependabot updates.
 - Development happens in isolated `chrono-worktree` checkouts while keeping the main checkout clean on `main`.
 
 ```sh
 mise trust && mise run harness-setup
-python3 -B skills/verify/scripts/local_ci.py check --json
+mise exec -- cargo run --quiet --locked --manifest-path crates/openchrono/Cargo.toml --target-dir .chrono-harness/state/openchrono-cargo -- check --json
 ```

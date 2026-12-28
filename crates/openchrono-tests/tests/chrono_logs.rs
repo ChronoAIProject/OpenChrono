@@ -859,24 +859,32 @@ fn issue_11_ordinary_reads_group_declared_allowlists_and_withhold_secrets_tokens
     assert_eq!(with_lists["withheld_fields"]["status"], 1);
     assert_eq!(with_lists["withheld_records"], 0);
 
-    // 3. Second barrier also rejects poisoned declared allowlists (e.g. phone number or raw numeric path in allowlist)
+    // 3. Second barrier ignores unsafe/unusual entries in declared allowlists (`declared_entries_ignored`)
+    //    and never prints them even when present in both the file and log rows (#11, #25).
     let poisoned_events = tmp.path().join("poisoned_events.json");
-    fs::write(&poisoned_events, json!(["13800138000"]).to_string()).unwrap();
-    let err_poison = h.invoke_err(
-        &[
-            "history",
-            "--start",
-            START,
-            "--end",
-            END,
-            "--events-file",
-            poisoned_events.to_str().unwrap(),
-        ],
-        1,
-        None,
+    fs::write(
+        &poisoned_events,
+        json!(["13800138000", "order_failed"]).to_string(),
+    )
+    .unwrap();
+    let res_poison = h.invoke_ok(&[
+        "history",
+        "--start",
+        START,
+        "--end",
+        END,
+        "--events-file",
+        poisoned_events.to_str().unwrap(),
+    ]);
+    assert_eq!(res_poison["declared_entries_ignored"], 1);
+    assert!(!res_poison.to_string().contains("13800138000"));
+    assert!(
+        res_poison["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["event"] == "order_failed")
     );
-    assert!(err_poison.contains("allowlist"), "got: {err_poison}");
-    assert!(h.commands.is_empty());
 }
 
 #[test]
@@ -997,4 +1005,266 @@ esac
     let parsed: Value = serde_json::from_slice(&out.stdout).expect("parse cli json");
     assert_eq!(parsed["connection"], "present");
     assert_eq!(parsed["logs"], "not read");
+}
+
+#[test]
+fn issue_25_non_utf8_env_and_args_multibyte_dates_and_tolerant_openapi_routes() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let fake_nyxid = tmp.path().join("nyxid");
+    fs::write(
+        &fake_nyxid,
+        r#"#!/bin/sh
+case "$1" in
+  whoami)
+    printf '{"id":"sample-subject","credential_type":"agent_key","agent_key_id":"key","scopes":["proxy"],"allow_all_services":false,"status":"active","allowed_service_ids":["connection-a"]}'
+    ;;
+  service)
+    printf '{"keys":[{"id":"connection-a","catalog_service_slug":"chrono-cd","catalog_service_id":"chrono-catalog","service_type":"http","is_active":true,"credential_missing":false,"connected":true,"status":"active","credential_source":{"type":"personal"}}]}'
+    ;;
+  proxy)
+    case "$4" in
+      api/v1/account*)
+        printf '{"status":200,"body":{"subject":"sample-subject","owner_type":"person","namespace":"test-ns"}}'
+        ;;
+      *)
+        printf '{"status":200,"body":{"app_id":"catalog-id","name":"catalog","project":"sample","owner":"sample-subject","namespace":"test-ns"}}'
+        ;;
+    esac
+    ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_nyxid, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let workspace_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let build_st = Command::new("cargo")
+        .args([
+            "build",
+            "--quiet",
+            "--locked",
+            "--manifest-path",
+            "crates/openchrono/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/openchrono-cargo",
+        ])
+        .current_dir(&workspace_root)
+        .status()
+        .unwrap();
+    assert!(build_st.success());
+    let bin = workspace_root.join(".chrono-harness/state/openchrono-cargo/debug/openchrono");
+    let path_env = format!(
+        "{}:{}",
+        tmp.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let stdin_json = json!({
+        "environment": "preview",
+        "project": "sample",
+        "app": "catalog",
+        "service": "api",
+        "profile": "example",
+        "scope": "personal",
+        "subject": "sample-subject",
+        "agent_key_id": "key",
+        "catalog_service_id": "chrono-catalog",
+    })
+    .to_string();
+
+    // 1a. Unrelated non-UTF-8 environment variable does not crash or leak (#25 item 1)
+    let non_utf8_unrelated = OsString::from_vec(b"invented-unrelated-\xff".to_vec());
+    let mut child_unrelated = Command::new(&bin)
+        .args(["logs", "check", "--environment", "preview"])
+        .env("PATH", &path_env)
+        .env("SOME_UNRELATED_VAR", &non_utf8_unrelated)
+        .env_remove("NYXID_ACCESS_TOKEN")
+        .env_remove("NYXID_API_KEY")
+        .env_remove("NYXID_PROFILE")
+        .env_remove("NYXID_URL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child_unrelated
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin_json.as_bytes())
+        .unwrap();
+    let out_unrelated = child_unrelated.wait_with_output().unwrap();
+    assert!(out_unrelated.status.success());
+    assert!(
+        !String::from_utf8_lossy(&out_unrelated.stderr).contains("invented-unrelated")
+            && !String::from_utf8_lossy(&out_unrelated.stdout).contains("invented-unrelated")
+    );
+
+    // 1b. Non-UTF-8 NYXID_* variable stops with a fixed message and never prints the value
+    let non_utf8_nyxid = OsString::from_vec(b"invented-nyxid-\xff".to_vec());
+    let mut child_nyxid = Command::new(&bin)
+        .args(["logs", "check", "--environment", "preview"])
+        .env("PATH", &path_env)
+        .env("NYXID_ACCESS_TOKEN", &non_utf8_nyxid)
+        .env_remove("NYXID_API_KEY")
+        .env_remove("NYXID_PROFILE")
+        .env_remove("NYXID_URL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child_nyxid
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin_json.as_bytes())
+        .unwrap();
+    let out_nyxid = child_nyxid.wait_with_output().unwrap();
+    assert_eq!(out_nyxid.status.code(), Some(1));
+    let nyxid_err = String::from_utf8_lossy(&out_nyxid.stderr);
+    assert_eq!(
+        nyxid_err.trim(),
+        "Stopped: invalid UTF-8 in NYXID environment variable"
+    );
+    assert!(!nyxid_err.contains("invented-nyxid"));
+
+    // 1c. Non-UTF-8 CLI argument stops with a fixed message and never prints the value
+    let non_utf8_arg = OsString::from_vec(b"invented-arg-\xff".to_vec());
+    let out_arg = Command::new(&bin)
+        .arg("logs")
+        .arg("check")
+        .arg("--environment")
+        .arg(&non_utf8_arg)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(out_arg.status.code(), Some(2));
+    let arg_err = String::from_utf8_lossy(&out_arg.stderr);
+    assert_eq!(
+        arg_err.trim(),
+        "Stopped: invalid UTF-8 in command-line arguments"
+    );
+    assert!(!arg_err.contains("invented-arg"));
+
+    // 2. Multi-byte UTF-8 characters in every date field end with a fixed message (#25 item 2)
+    let mut h = LogsHarness::new();
+    for bad_cli_ts in ["2026-01-10T09:00:0éZ", "2026-01-10T09:00:00.12éZ"] {
+        let e1 = h.invoke_err(&["history", "--start", bad_cli_ts, "--end", END], 1, None);
+        assert_eq!(e1.trim(), "Stopped: expected a UTC timestamp ending in Z");
+        let e2 = h.invoke_err(&["history", "--start", START, "--end", bad_cli_ts], 1, None);
+        assert_eq!(e2.trim(), "Stopped: expected a UTC timestamp ending in Z");
+    }
+
+    h.result = history_rows(&[json!({"_time": "2026-01-10T09:04:0éZ", "_msg": "x"})]);
+    let e_row = h.invoke_err(&["history", "--start", START, "--end", END], 1, None);
+    assert_eq!(
+        e_row.trim(),
+        "Stopped: expected a UTC timestamp ending in Z"
+    );
+
+    // Viewer grant `expires_at` with multi-byte UTF-8 right across `len - 6` (`2027-01-01T00:00:00é00:00`)
+    let setup_viewer = |h: &mut LogsHarness| {
+        h.target["scope"] = json!("org:org-a");
+        h.target["app_id"] = json!("viewer-app");
+        h.target["viewer"] = json!(true);
+        h.account = json!({
+            "org_id": "org-a",
+            "app_id": "viewer-app",
+            "permissions": viewer_permissions(),
+            "grants": [grant_view("viewer-app", "viewer")]
+        });
+        h.app = json!({
+            "app_id": "viewer-app",
+            "name": "catalog",
+            "project": "sample",
+            "generation": 3,
+            "revision": 12,
+            "services": ["api"]
+        });
+    };
+    let mut hv = LogsHarness::new();
+    setup_viewer(&mut hv);
+    hv.account["grants"][0]["expires_at"] = json!("2027-01-01T00:00:00é00:00");
+    let e_grant = hv.invoke_err(&["check"], 1, None);
+    assert_eq!(
+        e_grant.trim(),
+        "Stopped: no matching app viewer grant for logs"
+    );
+
+    // Viewer history `time` with multi-byte UTF-8
+    let mut hv2 = LogsHarness::new();
+    setup_viewer(&mut hv2);
+    hv2.result = json!({
+        "lines": [{"level": "ERROR", "time": "2026-01-10T09:04:0éZ", "pod": "api-7d4b-xk2p9"}],
+        "count": 1,
+        "truncated": false
+    });
+    let e_vtime = hv2.invoke_err(&["history", "--start", START, "--end", END], 1, None);
+    assert_eq!(
+        e_vtime.trim(),
+        "Stopped: expected a UTC timestamp ending in Z"
+    );
+
+    // 3. OpenAPI allowlist with `{*path}`, `{user-id}`, >256 routes, and unusual routes (#25 item 3)
+    let mut h3 = LogsHarness::new();
+    let mut paths_map = serde_json::Map::new();
+    paths_map.insert("/files/{*path}".to_owned(), json!({}));
+    paths_map.insert("/users/{user-id}".to_owned(), json!({}));
+    for idx in 0..300 {
+        paths_map.insert(format!("/api/items/route-{idx}"), json!({}));
+    }
+    // 4 unusual routes that do not match the template pattern
+    for unusual in [
+        "/files/{id}:download",
+        "/files/{name}.{ext}",
+        "/api/users/",
+        "/errors/404",
+    ] {
+        paths_map.insert(unusual.to_owned(), json!({}));
+    }
+    let big_openapi = tmp.path().join("big_openapi.json");
+    fs::write(
+        &big_openapi,
+        json!({"openapi": "3.1.0", "paths": paths_map}).to_string(),
+    )
+    .unwrap();
+
+    h3.result = history_rows(&[
+        json!({
+            "_time": "2026-01-10T09:04:00Z",
+            "_msg": json!({"level": "ERROR", "method": "GET", "route": "/files/{*path}", "status": 500}).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:03:00Z",
+            "_msg": json!({"level": "WARN", "method": "PATCH", "route": "/users/{user-id}", "status": 429}).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:02:00Z",
+            "_msg": json!({"level": "ERROR", "method": "GET", "route": "/errors/404", "status": 404}).to_string()
+        }),
+    ]);
+    let summary = h3.invoke_ok(&[
+        "history",
+        "--start",
+        START,
+        "--end",
+        END,
+        "--routes-file",
+        big_openapi.to_str().unwrap(),
+    ]);
+    assert_eq!(summary["declared_entries_ignored"], 4);
+    let groups = summary["groups"].as_array().unwrap();
+    assert!(groups.iter().any(|g| g["route"] == "/files/{*path}"));
+    assert!(groups.iter().any(|g| g["route"] == "/users/{user-id}"));
+    assert!(!summary.to_string().contains("/errors/404"));
+    assert_eq!(summary["withheld_fields"]["route"], 1);
 }

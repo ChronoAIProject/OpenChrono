@@ -89,7 +89,6 @@
   "tools": [
     {"id": "git", "program": "git", "resolution": "PATH-once", "version_argv": ["--version"]},
     {"id": "mise", "program": "mise", "resolution": "PATH-once", "version_argv": ["--version"]},
-    {"id": "python3", "program": "python3", "resolution": "PATH-once", "version_argv": ["--version"]},
     {"id": "sh", "program": "/bin/sh", "resolution": "PATH-once", "version_argv": []},
     {"id": "cargo", "program": "cargo", "resolution": "PATH-once", "version_argv": ["--version"]},
     {"id": "cargo-deny", "program": "cargo-deny", "resolution": "PATH-once", "version_argv": ["--version"]},

@@ -18,7 +18,7 @@ Use a trusted NyxID connector or the CLI path below. Both paths require a non-pr
 
 ### Dedicated Agent Key through the CLI
 
-1. Use `openchrono logs` with a dedicated production profile on `https://api.nyxid.ai`. First verify the profile type and non-secret Agent Key ID through trusted account metadata. Obtain the chrono-cd catalog ID independently. Ordinary sessions can refresh on use. Never create a key for diagnosis.
+1. Use `openchrono logs` (`linux-x86_64` and `macos-aarch64` only; stop and report if `openchrono` is missing or the platform is unsupported) with a dedicated production profile on `https://api.nyxid.ai`. First verify the profile type and non-secret Agent Key ID through trusted account metadata. Obtain the chrono-cd catalog ID independently. Ordinary sessions can refresh on use. Never create a key for diagnosis.
 2. The helper checks `whoami`, the expected subject, key ID and proxy scope before checking the catalog ID, slug and route in `service list`. It refuses ordinary user inventory. Confirm an authorized dispatch path for a bound route. An unavailable node does not authorize a different connection.
 3. Each CLI call resolves the profile separately. The final identity check detects some changes but these calls are not atomic. Use a connector bound to a stable authenticated session if the profile can change while reading. A read can create an audit event or an approval request. Stop on a pending approval and check that request with the user before any retry.
 
@@ -48,7 +48,7 @@ Let `target` refer to the private record and `environment` to the confirmed sele
 openchrono logs check --environment "$environment" < "$target"
 ```
 
-For a past incident use a narrow UTC interval, for example `2026-01-10T09:00:00Z` to `2026-01-10T09:05:00Z`. The helper requests at most 100 lines through `/telemetry/logs`. Start with `all` for a successful comparison. Use `errors` or `warnings` only for the selected subset. To surface safe `(event, method, route, status)` error groups with `count`, `first_time` and `last_time` on ordinary (non-viewer) reads, pass reviewed repository files via `--routes-file` (an OpenAPI JSON document with `"paths"` or a JSON array of route templates) and `--events-file` (a JSON array of declared event names), or include `"known_routes"` / `"known_events"` in the private target record:
+For a past incident use a narrow UTC interval, for example `2026-01-10T09:00:00Z` to `2026-01-10T09:05:00Z`. The helper requests at most 100 lines through `/telemetry/logs`. Start with `all` for a successful comparison. Use `errors` or `warnings` only for the selected subset. To surface safe `(event, method, route, status)` error groups with `count`, `first_time` and `last_time` on ordinary (non-viewer) reads, pass reviewed repository files via `--routes-file` (an OpenAPI JSON document with `"paths"` or a JSON array of route templates; `{*path}` and `{user-id}` placeholders are accepted, and any non-matching OpenAPI routes are skipped and counted in `declared_entries_ignored`) and `--events-file` (a JSON array of declared event names), or include `"known_routes"` / `"known_events"` in the private target record:
 
 ```sh
 openchrono logs history --environment "$environment" \

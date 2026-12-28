@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh.md)
 
-**OpenChrono** is ChronoAI's cross-platform agent plugin built on **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)** and distilled directly from ChronoAI's production engineering across **NyxID**, **CMA** and **Lean4Human**.
+**OpenChrono** is ChronoAI's cross-platform agent engineering plugin built on **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)**, ChronoAI's shared infrastructure, and ChronoAI's standard tech stack and engineering methodology.
 
 Any client repository developed with OpenChrono automatically inherits:
 
@@ -23,11 +23,11 @@ This repository contains pure plugin manifests, shared guidelines and 8 non-over
 
 ## Shared guidelines (`guidelines/`)
 
-All workflows reference four centralized ChronoAI engineering standards distilled from NyxID, CMA and Lean4Human:
+All workflows reference four centralized ChronoAI engineering standards:
 
 - [guidelines/engineering-guidelines.md](guidelines/engineering-guidelines.md) — Foundational invariants, **crate/package boundary rules**, **package dependency rules**, official ChronoAI crates & SDKs table, and verification evidence matrix
 - [guidelines/standard-patterns.md](guidelines/standard-patterns.md) — "When to use what" recipes: NyxID dual-channel auth, 3 scheduled-job patterns, **4-layer idempotency**, **cross-system atomic long operations**, **high-concurrency backpressure**, multi-replica fencing, Redis/Valkey 5 rules & projections, 5-step zero-downtime migrations, **live event streams** and **long-running work with agents and people in the loop**
-- [guidelines/delivery-and-ops.md](guidelines/delivery-and-ops.md) — `dev` + `chrono-worktree` branching, Main Merge Guard staging-to-production `@sha256` promotion, evidence for merging and releasing, standard library releases & Dependabot upgrades, `chrono-cd` CD/telemetry setup, and rollouts with old and new versions side by side
+- [guidelines/delivery-and-ops.md](guidelines/delivery-and-ops.md) — `dev` + `chrono-worktree` branching, merge-guarded staging-to-production `@sha256` promotion, evidence for merging and releasing, standard library releases & Dependabot upgrades, `chrono-cd` CD/telemetry setup, and rollouts with old and new versions side by side
 - [guidelines/chrono-harness-ci.md](guidelines/chrono-harness-ci.md) — Chrono Harness onboarding, `.chrono-harness/` registrations and the 8-gate backend CI suite
 
 ## Lifecycle workflows (`skills/`)
@@ -40,7 +40,7 @@ All workflows reference four centralized ChronoAI engineering standards distille
 | **4. Build** | [implement](skills/implement/SKILL.md) | Implement features, refactors or approved bug fixes across web, Rust/Verus and MongoDB/Valkey, then automatically invoke `verify` |
 | **5. Verify** | [verify](skills/verify/SKILL.md) | Run Chrono Harness local CI, strict Verus proofs (`verus.sh`), `backend_gates.py` 4 extension gates and real caller/multi-replica checks |
 | **6. Debug** | [whythishappened](skills/whythishappened/SKILL.md) | Reproduce bugs locally, inspect Harness receipts or read hosted `chrono-cd` logs via production NyxID; explain root cause and ask before fixing |
-| **7. Run locally** | [deploy-local](skills/deploy-local/SKILL.md) | Preview the app (`mise run app-dev`), run 3-replica failover checks (`app-dev check` / `lab-up`) or rehearse against a local `chrono-cd` target |
+| **7. Run locally** | [deploy-local](skills/deploy-local/SKILL.md) | Preview the app (`mise run app-dev`), run 3-replica failover checks (`mise run app-dev check`) or rehearse against a local `chrono-cd` target |
 | **8. Coordinate & ship** | [ship-change](skills/ship-change/SKILL.md) | Coordinate multi-agent `chrono-worktree` tasks, open commit-bound `chrono-pr` PRs, verify staging and promote `@sha256` digests to `main` / hotfix |
 
 ## Reference backend CI setup

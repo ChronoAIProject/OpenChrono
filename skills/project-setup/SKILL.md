@@ -10,7 +10,7 @@ Follow [Engineering guidelines](../../guidelines/engineering-guidelines.md), [St
 ## Onboarding workflow
 
 1. **Choose the canonical starting template.**
-   - **Full-stack web + Rust API app** (like Lean4Human): create from [`chrono-app-template`](https://github.com/ChronoAIProject/chrono-app-template) and run `mise trust && mise run harness-setup`.
+   - **Full-stack web + Rust API app**: create from [`chrono-app-template`](https://github.com/ChronoAIProject/chrono-app-template) and run `mise trust && mise run harness-setup`.
    - **Standalone Rust service, CLI or standard library** (like `chrono-app-runtime` or `chrono-kameo-es`): create from [`chrono-harness-template`](https://github.com/chrono-harness/chrono-harness-template) and run `mise trust && mise run harness-setup`.
    - **Existing repository lacking `.chrono-harness/`**: run `uvx --from copier==9.19.1 copier copy --prereleases gh:chrono-harness/chrono-harness-copier . && mise trust && mise run harness-setup`.
    - **Already onboarded**: preserve managed `AGENTS.md` / `CLAUDE.md` blocks and pinned toolchains; append repo-specific commands below `<!-- chrono-instructions:end -->`.

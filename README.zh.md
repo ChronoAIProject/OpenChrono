@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-**OpenChrono** 是基于 **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)** 构建、并直接提炼自 **NyxID**、**CMA** 与 **Lean4Human** 生产实战经验的 ChronoAI 跨平台 Agent 工程插件。
+**OpenChrono** 是基于 **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)** 构建、整合 ChronoAI 共享基础设施、配套技术栈与研发方法论的跨平台 Agent 工程插件。
 
 任何加载并使用本插件的业务仓库（Client Repository）都将自动继承：
 
@@ -23,11 +23,11 @@
 
 ## 共享工程规范（`guidelines/`）
 
-所有工作流技能统一引用 `guidelines/` 下源自 NyxID、CMA 与 Lean4Human 的 4 份权威规范：
+所有工作流技能统一引用 `guidelines/` 下的 4 份集中式工程规范：
 
 - [guidelines/engineering-guidelines.md](guidelines/engineering-guidelines.md) — 核心架构不变量、**包边界与分层隔离规范**、**包依赖准入与统一规范**、ChronoAI 官方内部库/SDK 清单与变更验收证据矩阵
 - [guidelines/standard-patterns.md](guidelines/standard-patterns.md) — “遇到什么用什么”标准实现手册：NyxID 双通道鉴权、3 类定时任务、**四层端到端幂等**、**长事务跨系统原子操作（All-or-Nothing）**、**高并发背压与过载保护**、多副本 fence 互斥、Redis/Valkey 五铁律与查询投影、五步零停机数据迁移、**实时事件流**、**有 Agent 与人工参与的长时间任务**
-- [guidelines/delivery-and-ops.md](guidelines/delivery-and-ops.md) — `dev` + `chrono-worktree` 分支规范、Main Merge Guard 预发布到生产 `@sha256` 摘要免重编晋级、合并与发布的证据要求、标准库发版与 Dependabot 自动升级、`chrono-cd` 持续部署与日志追踪、新旧版本并存期间的上线规则
+- [guidelines/delivery-and-ops.md](guidelines/delivery-and-ops.md) — `dev` + `chrono-worktree` 分支规范、受合并守卫保护的预发布到生产 `@sha256` 摘要免重编晋级、合并与发布的证据要求、标准库发版与 Dependabot 自动升级、`chrono-cd` 持续部署与日志追踪、新旧版本并存期间的上线规则
 - [guidelines/chrono-harness-ci.md](guidelines/chrono-harness-ci.md) — Chrono Harness 接入方式、`.chrono-harness/` 必需登记清单与 8 道后端完整 CI 门禁
 
 ## 8 个核心生命周期技能（`skills/`）
@@ -40,7 +40,7 @@
 | **4. 编码实现** | [implement](skills/implement/SKILL.md) | 按 ChronoAI 标准完成前后端、Verus 契约与 MongoDB/Valkey 开发或重构，完成后自动触发 `verify` |
 | **5. 验证门禁** | [verify](skills/verify/SKILL.md) | 统一执行 Chrono Harness 本地 CI、严格 Verus 证明（`verus.sh`）、`backend_gates.py` 四道扩展门禁与调用方/多副本验收 |
 | **6. 故障排查** | [whythishappened](skills/whythishappened/SKILL.md) | 本地复现排障、Harness 回执诊断或经生产 NyxID 只读查 `chrono-cd` 线上日志；先讲清根因并请示确认后再进 `implement` |
-| **7. 本地运行** | [deploy-local](skills/deploy-local/SKILL.md) | 本地开发启动（`mise run app-dev`）、三副本故障接管验收（`app-dev check` / `lab-up`）及本地 `chrono-cd` 演练 |
+| **7. 本地运行** | [deploy-local](skills/deploy-local/SKILL.md) | 本地开发启动（`mise run app-dev`）、三副本故障接管验收（`mise run app-dev check`）及本地 `chrono-cd` 演练 |
 | **8. 协同交付** | [ship-change](skills/ship-change/SKILL.md) | 统筹多 Agent `chrono-worktree` 并行开发、`chrono-pr` 提单合并 `dev`、预发布验收、生产 `@sha256` 摘要晋级与紧急 `hotfix/` |
 
 ## 后端 CI 样板工程

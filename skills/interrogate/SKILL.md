@@ -9,7 +9,7 @@ Read [Engineering guidelines](../../guidelines/engineering-guidelines.md), [Stan
 
 ## Reconstruct and attack each consequential claim
 
-Rewrite every material claim as `(precondition, input/schedule, observable result)` at the exact pinned revision, then try the smallest discriminating counterexample from real NyxID, CMA and Lean4Human failure modes:
+Rewrite every material claim as `(precondition, input/schedule, observable result)` at the exact pinned revision, then try the smallest discriminating counterexample across distributed systems, auth and storage failure modes:
 
 | Claim or surface | Counterexample to test |
 | --- | --- |

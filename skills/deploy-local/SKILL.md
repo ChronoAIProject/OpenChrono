@@ -10,7 +10,7 @@ Read [Engineering guidelines](../../guidelines/engineering-guidelines.md), [Stan
 | Local goal | Standard ChronoAI path | Required evidence |
 | --- | --- | --- |
 | **Interactive local app preview** | `mise run app-dev` (or the repo's documented Compose / native dev start) binding loopback ports (`5173` web, `3001..3003` API replicas, `13921`/`3000` local NyxID, isolated MongoDB replica set & AOF Redis) | Reach the active revision, verify `/api/app` and exercise the changed journey without touching shared/remote databases. |
-| **Multi-replica & failover acceptance** | `mise run app-dev check` (or k3d `mise run app-dev lab-up` + `lab-*` fault actions on repos like Lean4Human) | Login on replica A → callback on B → session read on C, concurrent conflicting writes, WebSocket first-frame snapshot, and single-replica stop/restart recovery with zero duplicate commits. |
+| **Multi-replica & failover acceptance** | `mise run app-dev check` (plus any repo-defined local cluster / fault-injection targets) | Login on replica A → callback on B → session read on C, concurrent conflicting writes, WebSocket first-frame snapshot, and single-replica stop/restart recovery with zero duplicate commits. |
 | **Local `chrono-cd` API or cluster rehearsal** | [Local Chrono CD procedure](references/chrono-cd.md) and [rehearse.sh](scripts/rehearse.sh) against a verified **local** control plane and local Docker/k3d context | Generation `If-Match: 0` create, `If-Match: 1` update, `409 stale_generation` refusal, running `@sha256` digest readback and `/status` `phase: ready`. |
 
 ## Safety and execution rules

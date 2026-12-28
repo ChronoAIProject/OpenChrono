@@ -1,14 +1,14 @@
 # ChronoAI Delivery, Branching, Package Updates and Chrono CD Standard
 
-Operational standards shared across **NyxID**, **CMA**, **Lean4Human** and ChronoAI standard libraries. Pair with [Engineering guidelines](engineering-guidelines.md), [Standard patterns](standard-patterns.md) and [Chrono Harness CI](chrono-harness-ci.md).
+Operational standards for ChronoAI applications, backend services and standard libraries. Pair with [Engineering guidelines](engineering-guidelines.md), [Standard patterns](standard-patterns.md) and [Chrono Harness CI](chrono-harness-ci.md).
 
 ## 1. Branching, worktrees and merge guards
 
 ### Repository branch topology
 
-- **Deployed applications and services** (`chrono-app-template`, NyxID, Lean4Human, CMA):
-  - Integration branch: **`dev`** (`target_branch: "dev"` in `.chrono-harness/workflow.json`; `develop` in legacy CMA). Pushes/merges to `dev` deploy automatically to **staging**.
-  - Production branch: **`main`**, protected by GitHub Rulesets and **Main Merge Guard**.
+- **Deployed applications and services** (e.g., apps scaffolded from `chrono-app-template`):
+  - Integration branch: **`dev`** (`target_branch: "dev"` in `.chrono-harness/workflow.json`). Pushes/merges to `dev` deploy automatically to **staging**.
+  - Production branch: **`main`**, protected by GitHub Rulesets and a main-branch merge guard.
 - **Single-track plugins or standalone libraries** (e.g., `OpenChrono`, `chrono-kameo-es`, `chrono-app-runtime`): Register **`main`** (or `dev`) as `target_branch` and release via immutable annotated Git tags.
 
 ### `chrono-worktree` task isolation and PR merge rules
@@ -16,8 +16,8 @@ Operational standards shared across **NyxID**, **CMA**, **Lean4Human** and Chron
 1. **Main checkout stays clean and read-only on `target_branch`.** Two agents or developers never share a working tree. Create an isolated task worktree from the latest `origin/<target_branch>` via `chrono-worktree` (`.chrono-harness/worktree.json`):
    - **`feature/<topic>`**: A single, independently testable feature, bug repair or documentation change.
    - **`integration/<topic>`**: Cross-crate/cross-service changes, CI/judge/policy edits, dependency migrations or semantic contract updates (`"semantic_changes_require_integration": true`).
-2. **Staleness & merge commits**: Keep branches within `workflow.json` staleness bounds (`max_behind_commits: 3`, `max_age_hours: 24`). Merge into `dev` and `main` using **merge commits (`--no-ff` / Create a merge commit)**—never squash release branches, because staging-to-production digest promotion and Main Merge Guard verify exact Git commit ancestry.
-3. **Commit-pinned PRs & DCO**: Open and inspect PRs at exact commit SHAs via `chrono-pr` (`.chrono-harness/pr-policy.json`, required status check `check`). Add `Signed-off-by: Name <public-address>` on repos enforcing DCO (such as CMA). Separate mechanical moves from behavioral changes into distinct PRs.
+2. **Staleness & merge commits**: Keep branches within `workflow.json` staleness bounds (`max_behind_commits: 3`, `max_age_hours: 24`). Merge into `dev` and `main` using **merge commits (`--no-ff` / Create a merge commit)**—never squash release branches, because staging-to-production digest promotion and the main-branch merge guard verify exact Git commit ancestry.
+3. **Commit-pinned PRs & DCO**: Open and inspect PRs at exact commit SHAs via `chrono-pr` (`.chrono-harness/pr-policy.json`, required status check `check`). Add `Signed-off-by: Name <public-address>` on repositories enforcing DCO. Separate mechanical moves from behavioral changes into distinct PRs.
 
 ### Evidence for merging and releasing
 
@@ -29,12 +29,12 @@ Operational standards shared across **NyxID**, **CMA**, **Lean4Human** and Chron
 
 ### Promoting `dev` (staging) to `main` (production) and urgent hotfixes
 
-Follow the unified NyxID (`main-merge-guard.yml` + `cut-release.sh`), CMA (`staging-cd.yml` → `prod-cd.yml`) and Lean4Human (`release/current` / `hotfix/<topic>`) release flow:
+Use a two-stage staging-to-production digest promotion flow enforced by a main-branch merge guard:
 
 | Release path | Branch & Guard Rule | Image & Rollout Behavior |
 | --- | --- | --- |
-| **Batch promotion** | Freeze a staging-verified `dev` commit SHA as `release/current` (Lean4Human) or `release/YYYY-MM-DD` (NyxID) and open a PR into `main`. | **Never rebuilds.** Promotes the exact immutable GHCR `@sha256:...` digests already verified on staging. Delete `release/current` with `--force-with-lease` only after production readback passes. |
-| **Single urgent fix** | Branch `hotfix/<name>` from `main` carrying only the minimal fix and required dependencies; never merge `dev` into it. The repository's guard decides when `dev` receives the fix: first, so that staging proves it, or after the release, because the guard refuses commits that exist only in `dev`. Release as soon as the fix is proven, without waiting for a planned release, and **merge `main` back into `dev`** before the next release is frozen. | Main Merge Guard verifies that `hotfix/<name>` contains the current `main` tip and, depending on the repository, that `dev` already holds the change or that no unreleased `dev` commit slipped in. The merge back stops `main` and `dev` from diverging. |
+| **Batch promotion** | Freeze a staging-verified `dev` commit SHA into a release branch (`release/current` or `release/YYYY-MM-DD`) and open a PR into `main`. | **Never rebuilds.** Promotes the exact immutable GHCR `@sha256:...` digests already verified on staging. Delete or advance the temporary release pointer with `--force-with-lease` only after production readback passes. |
+| **Single urgent fix** | Branch `hotfix/<name>` from `main` carrying only the minimal fix and required dependencies; never merge `dev` into it. The repository's guard decides when `dev` receives the fix: first, so that staging proves it, or after the release, because the guard refuses commits that exist only in `dev`. Release as soon as the fix is proven, without waiting for a planned release, and **merge `main` back into `dev`** before the next release is frozen. | The main-branch merge guard verifies that `hotfix/<name>` contains the current `main` tip and, depending on the repository, that `dev` already holds the change or that no unreleased `dev` commit slipped in. The merge back stops `main` and `dev` from diverging. |
 
 ## 2. Standard library releases and package updates
 
@@ -60,12 +60,12 @@ Pure libraries and plugins run `chrono-harness` CI and tag releases without `chr
 1. **Same-origin container & probe contract**:
    - `web`: route `/`, container port `8080`, health probe `/healthz`, non-root numeric UID.
    - `api`: route `/api` (longest-prefix ingress on the same HTTPS origin), container port `8080`, health probe `/api/healthz` (readiness separate from liveness), non-root numeric UID.
-   - **Multi-replica floor**: Staging and production run multi-replica floors (e.g., Lean4Human: **2 Web + 3 API replicas**, CPU HPA `60%` scaling `Web 2..10` and `API 3..10`; CMA: >=2 control-plane replicas with rolling overlap).
+   - **Multi-replica floor**: Staging and production run multi-replica floors with rolling overlap (for example, **>=2 Web and >=3 API replicas** with CPU HPA scaling within the MongoDB connection budget).
 2. **Managed add-ons, secrets & immutable digests**:
    - Declare `addons: { mongodb: {} }` (and `redis: {}` only when required) so `chrono-cd` provisions isolated credentials and injects `MONGODB_URI` / `MONGODB_DATABASE` directly into `api`—store **zero** database passwords in GitHub. Put OAuth secrets (`NYXID_OAUTH_CLIENT_SECRET`, `NYXID_OAUTH_ENCRYPTION_KEY`) in `chrono-cd` service `secrets` using `If-Match: <generation>`.
    - Copy CI-tested container artifacts to `ghcr.io` with `skopeo copy --all --preserve-digests`, verify `skopeo manifest-digest` on readback, and deploy exclusively by **`@sha256:...` digest**.
 3. **Environment isolation & least-privilege `CHRONO_CD_API_KEY`**:
-   - First deployment: run `Publish Nyx app` manually with full `candidate` and `base` SHAs, then create the app from the owner's `nyxid` CLI with `PUT` and **`If-Match: 0`** (preventing accidental overwrite).
+   - First deployment: trigger the release workflow manually with full `candidate` and `base` SHAs, then create the app from the owner's `nyxid` CLI with `PUT` and **`If-Match: 0`** (preventing accidental overwrite).
    - Automated CD: isolate `staging` (`dev` branch, `STAGING_CD_ORG`) and `production` (`main` branch, `CD_ORG`) in separate GitHub Environments with independent databases. Both trust the production NyxID issuer/JWKS while verifying distinct target `serviceId` and JWT `audience`.
    - Mint a 90-day expiring NyxID Agent Key (`nyxid api-key create --allowed-services chrono-cd --expires-in-days 90`) and narrow it via `nyxid api-key operations --inputs` to **only** the two exact `GET` endpoints (app spec + `/status`) and one `PUT` endpoint for that `(project, app, org_id)`. Refresh operation scopes whenever the deployment spec changes; rotate by verifying the new key live before revoking the old key.
 4. **Concurrency-locked rollout & readback verification**:

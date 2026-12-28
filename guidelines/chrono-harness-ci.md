@@ -4,7 +4,7 @@ Every client repository using OpenChrono standardizes local and GitHub CI on **[
 
 ## Host onboarding and layout
 
-1. **Bootstrap Chrono Harness.** New full-stack apps start from [`chrono-app-template`](https://github.com/ChronoAIProject/chrono-app-template) (same foundation as Lean4Human); standalone services, CLIs and standard libraries start from [`chrono-harness-template`](https://github.com/chrono-harness/chrono-harness-template); existing repositories adopt Harness at the root with:
+1. **Bootstrap Chrono Harness.** New full-stack apps start from [`chrono-app-template`](https://github.com/ChronoAIProject/chrono-app-template); standalone services, CLIs and standard libraries start from [`chrono-harness-template`](https://github.com/chrono-harness/chrono-harness-template); existing repositories adopt Harness at the root with:
 
 ```sh
 uvx --from copier==9.19.1 copier copy --prereleases gh:chrono-harness/chrono-harness-copier .

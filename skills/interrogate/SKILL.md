@@ -1,30 +1,29 @@
 ---
 name: interrogate
-description: Adversarially review a design proposal, pull request diff, dependency upgrade or security/privacy boundary using concrete counterexamples. Leaves project code and live services untouched.
+description: Adversarially review a design proposal, pull request diff, dependency upgrade or security/privacy boundary using concrete counterexamples without modifying code or live services. Not for implementing fixes (use implement) or debugging unexplained runtime incidents (use whythishappened).
 ---
 
 # Challenge a design, diff or security boundary with evidence
 
-Read [Engineering guidelines](../../guidelines/engineering-guidelines.md), [Standard patterns](../../guidelines/standard-patterns.md) and [Delivery and operations](../../guidelines/delivery-and-ops.md) first. Keep project files and services untouched on review-only tasks; run scratch experiments only in disposable copies. For a patch, pull request or dependency upgrade also apply [change review](references/change-review.md).
+Read [Engineering guidelines](../../guidelines/engineering-guidelines.md) first, then load **only** the owning topic section(s) from its [routing table](../../guidelines/engineering-guidelines.md#match-evidence-to-the-change) that the reviewed change touches. Keep project files and live services untouched; run scratch checks only in disposable copies. For a patch, pull request or dependency upgrade also apply [change review](references/change-review.md).
 
 ## Reconstruct and attack each consequential claim
 
-Rewrite every material claim as `(precondition, input/schedule, observable result)` at the exact pinned revision, then try the smallest discriminating counterexample across distributed systems, auth and storage failure modes:
+Rewrite every material claim as `(precondition, input/schedule, observable result)` at the exact pinned revision, then test the smallest discriminating counterexample for the affected surface:
 
-| Claim or surface | Counterexample to test |
+| Affected surface | Counterexample to test |
 | --- | --- |
-| **Crate & boundary layering** | Trace re-exports and `cargo metadata --locked` against `allowed_dependencies` (`boundaries`); scan `// verus-boundary` wrappers for hidden `if / match / loop` policy (`boundary-flow`). |
-| **Verus proof strength** | Mutate the production function to return a plausible wrong outcome in a temp copy (`proof-controls`); verify the intended `ensures` postcondition fails rather than passing vacuously. |
-| **NyxID auth, delegation & revocation** | Test revoked session/key/sub-credential mid-flight (must fail closed live without waiting for cache TTL), Personal Key vs Org Key vs General Service Account (`groups = []`, `sub = service_account_id`) confusion, replayed `X-NyxID-Identity-Token` `jti` across replicas, and browser account switch while an assistant/TanStack Query request is in flight. |
-| **Multi-replica race, retry & takeover** | Race two replicas on the last capacity unit, drop the commit reply and replay the `Idempotency-Key` on another replica, pause a worker past lease expiry then resume its stale write against the higher fence `(instance_name, generation_id, connection_id)`, and kill Valkey/Redis to verify MongoDB fallback and `governor` per-pod caps. |
-| **Rolling upgrade & BSON migration** | Feed new writes (e.g., new enum variant or optional field) to an old-version reader pod during a `chrono-cd` rolling overlap; check deep-page MongoDB queries with `.explain("executionStats")` for unexpected `SORT` or full scans. |
-| **Live events & long-running work** | Change state while a client is disconnected and between its first read and its subscription; expire its position and expect `gap`; revoke access with the stream open; suspend a worker past its lease; fail one child while its siblings run; let an agent start work that starts work. |
-| **Secrets, user URLs, webhooks & PII** | Inspect logs, metrics, `Debug` impls, error payloads and CLI argv for leaked tokens, prompts or bodies; check user-supplied URLs for HTTPS-only, DNS-resolved private-range refusal, no redirects and size/time bounds; verify webhook HMAC over raw bytes before parsing with age + replay bounds; verify every new PII field has an owner, encryption-at-rest inventory entry and export/erasure path. |
+| **Boundaries & Verus proofs** | Check internal + external crate edges (`boundaries`), hidden combinators or unlisted markers in `// verus-boundary` functions ([scan limits](../../guidelines/chrono-harness-ci.md#mechanical-io-in-verus-boundary-functions-and-scan-limits)), and whether mutating the target function fails its intended `ensures` clause (`proof-controls`). |
+| **Auth, delegation & revocation** | Revoke session/key mid-flight, test Personal Key vs Org Key vs Service Account (`groups = []`, `sub = service_account_id`) separation, replay `X-NyxID-Identity-Token` `jti` across replicas, and switch browser accounts during an in-flight query ([NyxID §1](../../guidelines/standard-patterns.md#1-nyxid-authentication-oauth-and-agent-delegation)). |
+| **Concurrency, retries & multi-replica** | Race two replicas on the last capacity unit, drop a post-send reply and replay `Idempotency-Key` on another replica, pause a worker past lease expiry and attempt a stale-fence write, and stop Valkey/Redis to verify MongoDB fallback ([Standard patterns §§3–7](../../guidelines/standard-patterns.md#3-four-layer-idempotency-standard)). |
+| **Rollouts, BSON & queries** | Feed new writes to an old-version reader pod ([Rollouts](../../guidelines/delivery-and-ops.md#4-rollouts-while-old-and-new-versions-run-together)) and inspect deep-page `.explain("executionStats")` for missing `IXSCAN` or unexpected `SORT`. |
+| **Live events & long-running work** | Mutate state while a client is disconnected and between initial read and stream subscribe; force `gap`; revoke access mid-stream; pause a worker past its lease; fail one child among running siblings; chain nested agent spawns ([Standard patterns §§9–10](../../guidelines/standard-patterns.md#9-live-events-for-boards-progress-and-activity)). |
+| **Secrets, URLs, webhooks & PII** | Check logs, metrics, `Debug` impls, error bodies and CLI argv for leaked secrets/PII; verify user URLs enforce HTTPS, DNS private-range refusal, no redirects and byte/time caps; verify raw-byte webhook HMAC + replay bounds; confirm new PII fields have encryption-at-rest and erasure coverage. |
 
 ## Private vulnerability handling
 
-When a review uncovers or fixes an exploitable weakness, including a way to exhaust the service or to use it without being charged: report through the repository's private security channel; keep exploit details out of public issues, branch names, commit messages, PR titles, test names and CI logs until the fixed version runs everywhere; describe the patch neutrally; check every transport (REST, SSE/WS, NyxID MCP/proxy, CLI, workers) for the same gap; and rotate any exposed secret immediately (git history removal never restores safety).
+When a review uncovers or fixes an exploitable weakness, including a way to exhaust the service or to use it without being charged: report through the repository's private security channel; keep exploit details out of public issues, branch names, commit messages, PR titles, test names and CI logs until the fixed version runs everywhere; describe the patch neutrally; check every transport (REST, SSE/WS, NyxID proxy, CLI, workers) for the same gap; and rotate any exposed secret immediately (git history removal never restores safety).
 
 ## Return a verdict
 
-Lead with the verdict and exact revision reviewed. Number each confirmed finding with its file/line, concrete schedule or input, user/security impact and smallest fix. Separate reproduced defects, design counterexamples, open unknowns and claims that survived testing; drop disproved suspicions.
+Lead with the verdict and exact revision reviewed. Number each confirmed finding with its file/line, concrete input or schedule, user/security impact and smallest fix. Separate reproduced defects, design counterexamples, unverified items (including absent `.chrono-harness/` gates) and claims that survived testing; drop disproved suspicions.

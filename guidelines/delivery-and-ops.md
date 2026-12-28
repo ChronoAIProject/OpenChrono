@@ -1,23 +1,14 @@
-# ChronoAI Delivery, Branching, Package Updates and Chrono CD Standard
+# ChronoAI Delivery, Dependencies, Official Packages and Chrono CD
 
-Operational standards for ChronoAI applications, backend services and standard libraries. Pair with [Engineering guidelines](engineering-guidelines.md), [Standard patterns](standard-patterns.md) and [Chrono Harness CI](chrono-harness-ci.md).
+Owns branching and merge evidence, dependency admission, official ChronoAI package maturity and pins, `chrono-cd` deployment, and side-by-side version rollouts. Pair with [Engineering guidelines](engineering-guidelines.md).
 
 ## 1. Branching, worktrees and merge guards
 
-### Repository branch topology
+### Branch topology and `chrono-worktree` isolation
 
-- **Deployed applications and services** (e.g., apps scaffolded from `chrono-app-template`):
-  - Integration branch: **`dev`** (`target_branch: "dev"` in `.chrono-harness/workflow.json`). Pushes/merges to `dev` deploy automatically to **staging**.
-  - Production branch: **`main`**, protected by GitHub Rulesets and a main-branch merge guard.
-- **Single-track plugins or standalone libraries** (e.g., `OpenChrono`, `chrono-kameo-es`, `chrono-app-runtime`): Register **`main`** (or `dev`) as `target_branch` and release via immutable annotated Git tags.
-
-### `chrono-worktree` task isolation and PR merge rules
-
-1. **Main checkout stays clean and read-only on `target_branch`.** Two agents or developers never share a working tree. Create an isolated task worktree from the latest `origin/<target_branch>` via `chrono-worktree` (`.chrono-harness/worktree.json`):
-   - **`feature/<topic>`**: A single, independently testable feature, bug repair or documentation change.
-   - **`integration/<topic>`**: Cross-crate/cross-service changes, CI/judge/policy edits, dependency migrations or semantic contract updates (`"semantic_changes_require_integration": true`).
-2. **Staleness & merge commits**: Keep branches within `workflow.json` staleness bounds (`max_behind_commits: 3`, `max_age_hours: 24`). Merge into `dev` and `main` using **merge commits (`--no-ff` / Create a merge commit)**—never squash release branches, because staging-to-production digest promotion and the main-branch merge guard verify exact Git commit ancestry.
-3. **Commit-pinned PRs & DCO**: Open and inspect PRs at exact commit SHAs via `chrono-pr` (`.chrono-harness/pr-policy.json`, required status check `check`). Add `Signed-off-by: Name <public-address>` on repositories enforcing DCO. Separate mechanical moves from behavioral changes into distinct PRs.
+- **Deployed applications and services** (e.g., apps created from `chrono-app-template`): integrate on **`dev`** (`target_branch: "dev"`, auto-deployed to **staging**) and promote verified digests to **`main`** (**production**) through a main-branch merge guard.
+- **Single-track plugins or standalone libraries** (e.g., `OpenChrono`, `chrono-kameo-es`, `chrono-app-runtime`): integrate on **`main`** (or `dev`) and release via immutable annotated Git tags.
+- **Isolated worktrees**: Keep the main checkout clean on `target_branch`. In Chrono Harness repositories, create an isolated `chrono-worktree` per task (`feature/<topic>` for single deliverables; `integration/<topic>` for multi-crate, CI/policy, dependency or contract changes) within `.chrono-harness/workflow.json` staleness bounds (`max_behind_commits: 3`, `max_age_hours: 24`). Merge into `dev` and `main` with **merge commits (`--no-ff`)**—never squash release branches. Add `Signed-off-by` where DCO is required, and separate mechanical moves from behavioral changes.
 
 ### Evidence for merging and releasing
 
@@ -29,51 +20,52 @@ Operational standards for ChronoAI applications, backend services and standard l
 
 ### Promoting `dev` (staging) to `main` (production) and urgent hotfixes
 
-Use a two-stage staging-to-production digest promotion flow enforced by a main-branch merge guard:
-
 | Release path | Branch & Guard Rule | Image & Rollout Behavior |
 | --- | --- | --- |
-| **Batch promotion** | Freeze a staging-verified `dev` commit SHA into a release branch (`release/current` or `release/YYYY-MM-DD`) and open a PR into `main`. | **Never rebuilds.** Promotes the exact immutable GHCR `@sha256:...` digests already verified on staging. Delete or advance the temporary release pointer with `--force-with-lease` only after production readback passes. |
+| **Batch promotion** | Freeze a staging-verified `dev` commit SHA into `release/current` or `release/YYYY-MM-DD` and open a PR into `main`. | **Never rebuilds.** Promotes the exact immutable GHCR `@sha256:...` digests already verified on staging. Delete or advance the temporary release pointer with `--force-with-lease` only after production readback passes. |
 | **Single urgent fix** | Branch `hotfix/<name>` from `main` carrying only the minimal fix and required dependencies; never merge `dev` into it. The repository's guard decides when `dev` receives the fix: first, so that staging proves it, or after the release, because the guard refuses commits that exist only in `dev`. Release as soon as the fix is proven, without waiting for a planned release, and **merge `main` back into `dev`** before the next release is frozen. | The main-branch merge guard verifies that `hotfix/<name>` contains the current `main` tip and, depending on the repository, that `dev` already holds the change or that no unreleased `dev` commit slipped in. The merge back stops `main` and `dev` from diverging. |
 
-## 2. Standard library releases and package updates
+## 2. Dependencies, official packages and standard library releases
 
-### Releasing a ChronoAI standard library
+### Dependency admission and existing-service preservation rules
 
-1. **Contract freeze & SemVer check**: Keep internal Rust crates `publish = false` (or publish a dedicated lightweight library branch like `NyxID`'s `nyxid-client` branch so downstream Cargo fetches stay tiny). Register public Rust APIs, wire schemas and BSON formats under `contract_freeze` in `.chrono-harness/FILEMAP.json`. Run `cargo-semver-checks` via `backend-gates.json` `external_checks` for Rust crates, and build/install TypeScript packages (`@nyxids/oauth-*`, `@chronoai/nyx-assistant-sdk`) into a minimal scratch consumer with `tsc --noEmit` before tagging.
-2. **Immutable tags**: Incompatible changes require a dedicated `thaw` PR first. Once `chrono-harness check` passes on the default branch, cut an annotated `vMAJOR.MINOR.PATCH` tag.
+1. **Third-party packages require two gates:**
+   - **Maturity & license gate**: Production-proven stable release, active maintenance and permissive/compatible license (e.g., BSD-3 Valkey over RSAL/SSPL/AGPL Redis 8). No alpha third-party saga, ORM or lock crates. Commit lockfile updates, pass `cargo-deny` / license checks and update NOTICE inventories.
+   - **No second stateful system on the core path**: Reject dependencies that place an extra stateful coordinator or database on the core correctness path.
+2. **First-party ChronoAI packages declare explicit maturity (`stable` vs `pilot`):**
+   - Internal ChronoAI packages that have not yet accumulated long multi-service production history are marked **`pilot`** below rather than treated as third-party `stable`. They are admitted for **new ChronoAI applications** only when pinned to an exact commit/tag and covered by strict Verus proofs and fault/recovery tests in their owning repository.
+   - **Do not churn working services:** When an existing service already has a working, tested mechanism (for example, its own bounded JWKS cache, lease loop or Summer/Axum wiring), **keep it**. Migrating an existing service onto a `pilot` or newer internal package requires its own concrete defect, missing guarantee or measured operational reason—never migrate solely for uniformity.
+3. **Minimal features, `rustls`, single crate versions and `--locked` CI:**
+   - Set `default-features = false` on heavy crates (`reqwest`, `mongodb`, `redis`, `kameo`, `summer-web`, `jsonwebtoken`, `opentelemetry*`), use `rustls`, and unify workspace features (`aws-lc-rs` across `nyxid-client` and `jsonwebtoken` 12; coupled `opentelemetry = "=0.31.0"`).
+   - Pin Git dependencies to an **exact release tag or full 40-char commit SHA** (never floating branches). Keep [`chrono-app-template`](https://github.com/ChronoAIProject/chrono-app-template) ([`api/Cargo.toml`](https://github.com/ChronoAIProject/chrono-app-template/blob/dev/api/Cargo.toml) and [`web/package.json`](https://github.com/ChronoAIProject/chrono-app-template/blob/dev/web/package.json)) as the canonical version reference so transitive crates (such as `chrono-kameo-es` shared with `chrono-app-runtime`) resolve to **one copy** in `Cargo.lock` (`cargo tree -d`).
 
-### Updating dependencies in downstream repositories
+### Official ChronoAI packages and stack maturity table
 
-1. **Pinning & lockfiles**: Pin ChronoAI Git dependencies to exact tags or full 40-char commit SHAs, commit `Cargo.lock` / `package-lock.json`, enforce `--locked` across all builds/tests, and verify third-party licenses/NOTICE inventories + `cargo-deny` advisories.
-2. **Daily Dependabot + `check`-gated auto-merge**: Configure `.github/dependabot.yml` across:
-   - `github-actions` (daily, grouping `chrono-harness/*` bootstrap/pr/release actions),
-   - `cargo` (daily on `/api` or workspace root),
-   - `npm` (daily on `/web` or `/frontend` with a **3-day `cooldown`** for third-party npm packages to mitigate supply-chain compromise, excluding internal `@chronoai/*` and `@nyxids/*` packages).
-   Pair with `dependabot-auto-merge.yml` using `enablePullRequestAutoMerge` bound to `expectedHeadOid: $HEAD_SHA` so compatible updates merge automatically **only** after the required `check` gate passes. Auto-merge waits only for checks that the repository requires: allow auto-merge and make `check` a required status check on the target branch first, otherwise the request is refused or the update merges without waiting for it.
-3. **Breaking, BSON or toolchain upgrades**: Handle Cargo major/0.x breaks (`0.20` → `0.21`), MongoDB/BSON major transitions (`bson-2` vs `bson-3`), and `rust-toolchain.toml` / `.mise.toml` updates on an `integration/` branch with stored-format BSON fixtures tested across old and new readers.
+Exact dependency revisions and release tags live in **one canonical place**—[`chrono-app-template/api/Cargo.toml`](https://github.com/ChronoAIProject/chrono-app-template/blob/dev/api/Cargo.toml) for Rust and [`chrono-app-template/web/package.json`](https://github.com/ChronoAIProject/chrono-app-template/blob/dev/web/package.json) (plus each package's GitHub Releases page) for web SDKs—so guidelines never drift from the tested template lockfiles:
 
-## 3. Setting up CD and observability with `chrono-cd`
+| Need | Package | Status & Maturity Evidence | Canonical Source & Pinning Rule |
+| --- | --- | --- | --- |
+| **Rust NyxID OAuth, ID-token & device auth** | **`nyxid-client`** (and **`nyxid-api`** for typed catalog/key setup) | **`stable`** (production OAuth/PKCE, ID-token & replay client; note `NyxId::identity` uses fixed 60s/5s JWKS limits, so services needing longer read budgets keep `OnDemandRefresh`) | Pin `git = "https://github.com/ChronoAIProject/NyxID", rev = "<40-char-sha>"` (`nyxid-client` branch for client-only fetches), `default-features = false, features = ["aws-lc-rs"]`. |
+| **Web / React NyxID OAuth 2.0 + PKCE** | **`@nyxids/oauth-core`** & **`@nyxids/oauth-react`** | **`stable`** (production browser PKCE S256 + Web Locks refresh SDKs) | Pin from [`ChronoAIProject/NyxID`](https://github.com/ChronoAIProject/NyxID) (`sdk/oauth-core`, `sdk/oauth-react`). |
+| **Embedded Nyx Assistant (text + WebRTC voice)** | **`@chronoai/nyx-assistant-sdk`** | **`stable`** (shipped in hosted portals & template, `v0.4.0`+ release line tracked daily by Dependabot) | Copy the release tag from [`nyx-assistant-sdk/releases`](https://github.com/ChronoAIProject/nyx-assistant-sdk/releases) or [`chrono-app-template/web/package.json`](https://github.com/ChronoAIProject/chrono-app-template/blob/dev/web/package.json). |
+| **Rust runtime contracts (refresh, snapshots, exclusive jobs, workflows)** | **`chrono-app-runtime`** | **`pilot`** (initial `v0.1.x` stable release 2026-12-28; 5 strict Verus modules + fault/recovery suites in `chrono-app-template`) | Copy the exact verified `rev` / tag from [`chrono-app-template/api/Cargo.toml`](https://github.com/ChronoAIProject/chrono-app-template/blob/dev/api/Cargo.toml) for new apps; migrate existing working services only with a concrete need. |
+| **Kameo event-sourced actors & projections** | **`chrono-kameo-es`** + **`kameo`** | **`pilot`** (created 2026-12, `v0.7.0`+ release line paired directly with `chrono-app-runtime` `commands` feature) | Copy the exact tag (`v0.7.0`+) and `kameo` version from [`chrono-app-template/api/Cargo.toml`](https://github.com/ChronoAIProject/chrono-app-template/blob/dev/api/Cargo.toml) so `chrono-app-runtime` and the app share one crate copy (`cargo tree -d`). |
+| **Rust HTTP, DI host, WebSockets, OpenAPI & cron** | **`axum`**, **`meteroid-utoipa`**, **`summer` / `summer-web` / `summer-job`** | **`axum` / `utoipa`: `stable`**; **`summer*`: `pilot`** (crates.io since 2026-03, ~2k–12k downloads; default host in `chrono-app-template`) | Copy major/minor versions from [`chrono-app-template/api/Cargo.toml`](https://github.com/ChronoAIProject/chrono-app-template/blob/dev/api/Cargo.toml) for new template apps; existing pure-`axum` services keep their working router/lifecycle host without forced migration. |
+| **`chrono-cd` telemetry, pubsub, analytics & storage** | **`chrono-cd-telemetry`**, **`chrono-pubsub`**, **`chrono-analytics`**, **`chrono-cd-storage`** | **`pilot` / `stable` host integration** (paired with `chrono-cd` VictoriaLogs & OpenTelemetry) | Pin by exact tag/`rev` and align coupled `opentelemetry` crate versions workspace-wide; emit JSON `http_request` stdout lines correlated by `X-Request-Id` and W3C `traceparent`. |
+| **Persistence, disposable cache, rate limits & retries** | **`mongodb`**, **`redis`**, **`moka`**, **`governor`**, **`backon`**, **`rusqlite`** | **`stable`** (battle-tested crates.io releases with `rustls`) | Copy major versions and `rustls` feature flags from [`chrono-app-template/api/Cargo.toml`](https://github.com/ChronoAIProject/chrono-app-template/blob/dev/api/Cargo.toml); `rusqlite` only for single-node fenced local ledgers. |
+| **Web, Mobile & Native CLI** | **React**, **TypeScript**, **Vite**, **TanStack Query**, **Zustand**, **clap** | **`stable`** (industry-standard releases) | Copy web major versions from [`chrono-app-template/web/package.json`](https://github.com/ChronoAIProject/chrono-app-template/blob/dev/web/package.json) (`strict`, `noUncheckedIndexedAccess`); Expo + SecureStore for mobile; Rust + `clap` + `cargo-dist` for CLIs. |
 
-Pure libraries and plugins run `chrono-harness` CI and tag releases without `chrono-cd`. Full-stack apps and backend services deploy through **`chrono-cd`**:
+### Releasing libraries and running Dependabot updates
 
-1. **Same-origin container & probe contract**:
-   - `web`: route `/`, container port `8080`, health probe `/healthz`, non-root numeric UID.
-   - `api`: route `/api` (longest-prefix ingress on the same HTTPS origin), container port `8080`, health probe `/api/healthz` (readiness separate from liveness), non-root numeric UID.
-   - **Multi-replica floor**: Staging and production run multi-replica floors with rolling overlap (for example, **>=2 Web and >=3 API replicas** with CPU HPA scaling within the MongoDB connection budget).
-2. **Managed add-ons, secrets & immutable digests**:
-   - Declare `addons: { mongodb: {} }` (and `redis: {}` only when required) so `chrono-cd` provisions isolated credentials and injects `MONGODB_URI` / `MONGODB_DATABASE` directly into `api`—store **zero** database passwords in GitHub. Put OAuth secrets (`NYXID_OAUTH_CLIENT_SECRET`, `NYXID_OAUTH_ENCRYPTION_KEY`) in `chrono-cd` service `secrets` using `If-Match: <generation>`.
-   - Copy CI-tested container artifacts to `ghcr.io` with `skopeo copy --all --preserve-digests`, verify `skopeo manifest-digest` on readback, and deploy exclusively by **`@sha256:...` digest**.
-3. **Environment isolation & least-privilege `CHRONO_CD_API_KEY`**:
-   - First deployment: trigger the release workflow manually with full `candidate` and `base` SHAs, then create the app from the owner's `nyxid` CLI with `PUT` and **`If-Match: 0`** (preventing accidental overwrite).
-   - Automated CD: isolate `staging` (`dev` branch, `STAGING_CD_ORG`) and `production` (`main` branch, `CD_ORG`) in separate GitHub Environments with independent databases. Both trust the production NyxID issuer/JWKS while verifying distinct target `serviceId` and JWT `audience`.
-   - Mint a 90-day expiring NyxID Agent Key (`nyxid api-key create --allowed-services chrono-cd --expires-in-days 90`) and narrow it via `nyxid api-key operations --inputs` to **only** the two exact `GET` endpoints (app spec + `/status`) and one `PUT` endpoint for that `(project, app, org_id)`. Refresh operation scopes whenever the deployment spec changes; rotate by verifying the new key live before revoking the old key.
-4. **Concurrency-locked rollout & readback verification**:
-   - Under GitHub `concurrency` lock, re-fetch the branch tip and skip deployment if a newer commit already modified release inputs (`web`, `api` or `spec`).
-   - Submit updates with **`If-Match: <current_generation>`**, then verify `/status` (`phase: ready`, expected ready replicas, every pod's `app_container.image_id` matching the target `@sha256:...` digest, `route.serving: true`) and hit `/api/app`. On rollout timeout, run read-only `CD_VERIFY_GENERATION=<N>` and inspect `/status` before any retry.
-5. **Standard `chrono-cd` logging & telemetry**:
-   - Emit structured JSON `http_request` stdout lines correlated by `X-Request-Id` (`fields.event`, `fields.request_id`, `fields.method`, `fields.route` template without raw URLs/tokens/PII, `fields.status`, `fields.duration_ms`) and wire `chrono-cd-telemetry` (`opentelemetry = "=0.31.0"`).
-   - Diagnose hosted incidents read-only through production NyxID (`nyxid proxy request chrono-cd .../logs` with `previous=true` when `app_restarts > 0`, and `.../telemetry/logs` over 90-day VictoriaLogs history).
+1. **Standard library releases**: Keep internal Rust crates `publish = false` (or export a lightweight client branch), guard public APIs/schemas under `contract_freeze` (`thaw` PR required before incompatible edits), run `cargo-semver-checks` (or build TS packages in a scratch consumer with `tsc --noEmit`), and push an immutable annotated `vMAJOR.MINOR.PATCH` tag after `chrono-harness check` passes.
+2. **Daily Dependabot + `check`-gated auto-merge**: Configure `.github/dependabot.yml` (`github-actions`, `cargo`, and `npm` with a 3-day `cooldown` on third-party npm packages, excluding `@chronoai/*` and `@nyxids/*`). Pair with `dependabot-auto-merge.yml` bound to `expectedHeadOid: $HEAD_SHA`. **Prerequisite**: enable GitHub **Allow auto-merge** and make `check` a required status check on the target branch first; otherwise GitHub refuses the auto-merge request or merges without waiting. Test breaking/BSON/toolchain upgrades on an `integration/` branch with old/new BSON fixtures.
+
+## 3. Setting up CD and observability with chrono-cd
+
+1. **Same-origin container & probe contract**: `web` serves `/` on `:8080` (`/healthz`), `api` serves `/api` on `:8080` (`/api/healthz`, readiness separate from liveness), both running as non-root numeric UIDs with multi-replica floors (e.g., >=2 Web and >=3 API replicas within the MongoDB connection budget).
+2. **Managed add-ons & `@sha256` digests**: Declare `addons: { mongodb: {} }` (and `redis: {}` only when needed) so `chrono-cd` injects `MONGODB_URI` / `MONGODB_DATABASE` with zero DB passwords in GitHub. Store OAuth secrets in `chrono-cd` `secrets` (`If-Match: <generation>`). Copy tested images with `skopeo copy --all --preserve-digests` and deploy solely by `@sha256:...` digest.
+3. **Environment isolation & scoped 90-day `CHRONO_CD_API_KEY`**: Trigger first creation with `PUT` + `If-Match: 0` from the owner's `nyxid` CLI. Isolate `staging` (`dev`) and `production` (`main`) in separate GitHub Environments trusting production NyxID JWKS with distinct `serviceId` and `audience`. Narrow a 90-day NyxID Agent Key (`nyxid api-key operations --inputs`) to only the two `GET`s (app + `/status`) and one `PUT` for that `(project, app, org_id)`; verify a new key live before revoking the old key.
+4. **Locked rollout, readback & structured logs**: Under GitHub `concurrency` lock, skip superseded commits, update with `If-Match: <generation>`, and verify `/status` (`phase: ready`, pod `image_id` `@sha256` digests, `route.serving: true`) plus `/api/app`. On timeout, inspect `/status` read-only (`CD_VERIFY_GENERATION=<N>`) before retrying. Emit structured JSON `http_request` stdout logs (`event`, `request_id`, `method`, `route` template without raw URLs/tokens/PII, `status`, `duration_ms`) and inspect hosted incidents read-only via [whythishappened](../skills/whythishappened/SKILL.md).
 
 ## 4. Rollouts while old and new versions run together
 

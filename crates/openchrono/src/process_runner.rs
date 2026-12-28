@@ -17,7 +17,7 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -44,11 +44,13 @@ const CHILD_TERM_GRACE_INTERRUPTED: Duration = Duration::from_millis(500);
 const ZERO_PGID: AtomicI32 = AtomicI32::new(0);
 static ACTIVE_PGIDS: [AtomicI32; MAX_TRACKED_PGIDS] = [ZERO_PGID; MAX_TRACKED_PGIDS];
 static INTERRUPTED_SIGNAL: AtomicI32 = AtomicI32::new(0);
+static SIGNAL_EPOCH: AtomicUsize = AtomicUsize::new(0);
 static SIGNAL_INIT: Once = Once::new();
 
-// verus-boundary 5e78606103f8ae2100ecaf2d9fc795ea158bd586b69eabe7940b87cf21759fbb mechanical: async-signal-safe POSIX handler for SIGINT, SIGTERM and SIGHUP that scans active child process groups and dispatches SIGTERM on first arrival (escalating to SIGKILL on repeated signal) so nested tools can clean up their own child groups.
+// verus-boundary 32485dac09485975b366f597ac48bc4ad41d6ff176f8d52f2e1c6022acb6a48c mechanical: async-signal-safe POSIX handler for SIGINT, SIGTERM and SIGHUP that increments `SIGNAL_EPOCH`, scans active child process groups, and dispatches SIGTERM on first arrival (escalating to SIGKILL on repeated signal) while allowing post-interrupt cleanup to run unless signalled a third time.
 extern "C" fn termination_signal_handler(sig: libc::c_int) {
     let prev = INTERRUPTED_SIGNAL.swap(sig, Ordering::SeqCst);
+    let epoch_prev = SIGNAL_EPOCH.fetch_add(1, Ordering::SeqCst);
     let forward_sig = if prev == 0 {
         libc::SIGTERM
     } else {
@@ -63,8 +65,8 @@ extern "C" fn termination_signal_handler(sig: libc::c_int) {
             }
         }
     }
-    if prev != 0 {
-        // Second signal while unwinding: restore default disposition and re-raise immediately.
+    if epoch_prev >= 2 {
+        // Third signal while unwinding/cleaning up: restore default disposition and re-raise.
         unsafe {
             let _ = libc::signal(sig, libc::SIG_DFL);
             let _ = libc::raise(sig);
@@ -152,8 +154,8 @@ struct ActivePgidGuard {
 }
 
 impl ActivePgidGuard {
-    // verus-boundary e063cd98288d0e1702e74fb8de2ffdb56f279221dd78ea21675e2ebdffde9916 mechanical: scans the lock-free `ACTIVE_PGIDS` table to register a spawned child process group and immediately terminates it if a signal raced with `spawn`.
-    fn register(pgid: u32) -> Self {
+    // verus-boundary 0e985d44f717aee57abfa2a761b411563b018ac75eb3f072caf2f1ae46dd9076 mechanical: scans the lock-free `ACTIVE_PGIDS` table to register a spawned child process group and immediately terminates it if an applicable signal raced with `spawn`.
+    fn register(pgid: u32, allow_after_interrupt: bool, start_epoch: usize) -> Self {
         let mut slot_idx = None;
         if let Ok(pid_i32) = i32::try_from(pgid) {
             if pid_i32 > 0 {
@@ -168,7 +170,12 @@ impl ActivePgidGuard {
                 }
             }
         }
-        if interrupted_signal().is_some() {
+        let raced = if allow_after_interrupt {
+            SIGNAL_EPOCH.load(Ordering::SeqCst) != start_epoch
+        } else {
+            interrupted_signal().is_some()
+        };
+        if raced {
             kill_process_group(pgid);
         }
         Self { pgid, slot_idx }
@@ -219,7 +226,7 @@ fn drain_stream_incremental<R: Read>(
     let _ = done_tx.send(());
 }
 
-// verus-boundary 83d645d0b24a86e2c12a4fe7b16ce14bd728ca39a92424a9d8f4c5190878425e mechanical: spawns a command in its own process group (`process_group(0)`), tracks it for POSIX signal cleanup, streams stdout/stderr incrementally into shared buffers, and terminates the entire process group with SIGTERM -> SIGKILL escalation on normal exit, timeout, overflow or interruption.
+// verus-boundary 5bc4e22f874a67fcb8249023cb527e151db4e5357fdfd4decfb1c4976b25f8cf mechanical: spawns a command in its own process group (`process_group(0)`), tracks it for POSIX signal cleanup, streams stdout/stderr incrementally into shared buffers, and terminates the entire process group with SIGTERM -> SIGKILL escalation on normal exit, timeout, overflow or interruption.
 pub fn run_bounded_process(
     argv: &[String],
     cwd: Option<&Path>,
@@ -228,9 +235,53 @@ pub fn run_bounded_process(
     max_stdout_bytes: usize,
     max_stderr_bytes: usize,
 ) -> Result<BoundedProcessOutput, String> {
+    run_bounded_process_inner(
+        argv,
+        cwd,
+        extra_env,
+        timeout,
+        max_stdout_bytes,
+        max_stderr_bytes,
+        false,
+    )
+}
+
+// verus-boundary 6b77052f333c6f4977a77276fcb539f291352c6356ddc308493cd2d70dc24e6d mechanical: spawns a bounded teardown command (such as `docker compose down`) even after an earlier `SIGINT`/`SIGTERM` was recorded, aborting early only if a new signal arrives during cleanup.
+pub fn run_bounded_cleanup_process(
+    argv: &[String],
+    cwd: Option<&Path>,
+    extra_env: &[(&str, &str)],
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+) -> Result<BoundedProcessOutput, String> {
+    run_bounded_process_inner(
+        argv,
+        cwd,
+        extra_env,
+        timeout,
+        max_stdout_bytes,
+        max_stderr_bytes,
+        true,
+    )
+}
+
+// verus-boundary e49959afafc10aa63afd4cf90c21b55455da0b14bffef6e635d8d0d865f301b9 mechanical: executes a bounded subprocess in its own process group with incremental stream draining, `SIGNAL_EPOCH`-aware interrupt tracking and two-stage SIGTERM -> SIGKILL group cleanup.
+fn run_bounded_process_inner(
+    argv: &[String],
+    cwd: Option<&Path>,
+    extra_env: &[(&str, &str)],
+    timeout: Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+    allow_after_interrupt: bool,
+) -> Result<BoundedProcessOutput, String> {
     install_signal_handlers();
-    if let Some(sig) = interrupted_signal() {
-        return Err(format!("Interrupted by signal {sig}"));
+    let start_epoch = SIGNAL_EPOCH.load(Ordering::SeqCst);
+    if !allow_after_interrupt {
+        if let Some(sig) = interrupted_signal() {
+            return Err(format!("Interrupted by signal {sig}"));
+        }
     }
     if argv.is_empty() || argv.iter().any(|a| a.trim().is_empty()) {
         return Err("Command must be a non-empty string argument array.".to_owned());
@@ -252,7 +303,7 @@ pub fn run_bounded_process(
         .spawn()
         .map_err(|e| format!("Required executable unavailable ({}): {e}", argv[0]))?;
     let pgid = child.id();
-    let _pgid_guard = ActivePgidGuard::register(pgid);
+    let _pgid_guard = ActivePgidGuard::register(pgid, allow_after_interrupt, start_epoch);
 
     let out_pipe = child
         .stdout
@@ -294,14 +345,33 @@ pub fn run_bounded_process(
         );
     });
 
+    let active_interrupt = || -> Option<i32> {
+        if allow_after_interrupt {
+            if SIGNAL_EPOCH.load(Ordering::SeqCst) != start_epoch {
+                interrupted_signal()
+            } else {
+                None
+            }
+        } else {
+            interrupted_signal()
+        }
+    };
+    let effective_grace = || -> Duration {
+        if active_interrupt().is_some() {
+            CHILD_TERM_GRACE_INTERRUPTED
+        } else {
+            CHILD_TERM_GRACE_NORMAL
+        }
+    };
+
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
     let mut out_eof = false;
     let mut err_eof = false;
 
     let exit_code = loop {
-        if let Some(sig) = interrupted_signal() {
-            terminate_child_and_group(Some(&mut child), pgid, current_term_grace());
+        if let Some(sig) = active_interrupt() {
+            terminate_child_and_group(Some(&mut child), pgid, effective_grace());
             return Err(format!("Interrupted by signal {sig}"));
         }
         if out_done_rx.try_recv().is_ok() {
@@ -311,14 +381,14 @@ pub fn run_bounded_process(
             err_eof = true;
         }
         if out_exceeded.load(Ordering::SeqCst) || err_exceeded.load(Ordering::SeqCst) {
-            terminate_child_and_group(Some(&mut child), pgid, current_term_grace());
+            terminate_child_and_group(Some(&mut child), pgid, effective_grace());
             break None;
         }
 
         match child.try_wait() {
             Ok(Some(status)) => {
-                if let Some(sig) = interrupted_signal() {
-                    terminate_child_and_group(None, pgid, current_term_grace());
+                if let Some(sig) = active_interrupt() {
+                    terminate_child_and_group(None, pgid, effective_grace());
                     return Err(format!("Interrupted by signal {sig}"));
                 }
                 break status.code();
@@ -326,13 +396,13 @@ pub fn run_bounded_process(
             Ok(None) => {
                 if Instant::now() >= deadline {
                     timed_out = true;
-                    terminate_child_and_group(Some(&mut child), pgid, current_term_grace());
+                    terminate_child_and_group(Some(&mut child), pgid, effective_grace());
                     break None;
                 }
                 thread::sleep(Duration::from_millis(10));
             }
             Err(e) => {
-                terminate_child_and_group(Some(&mut child), pgid, current_term_grace());
+                terminate_child_and_group(Some(&mut child), pgid, effective_grace());
                 return Err(format!("Failed waiting on {}: {e}", argv[0]));
             }
         }
@@ -346,7 +416,7 @@ pub fn run_bounded_process(
     if !err_eof {
         err_eof = err_done_rx.recv_timeout(GRACE_DRAIN_AFTER_EXIT).is_ok();
     }
-    terminate_child_and_group(None, pgid, current_term_grace());
+    terminate_child_and_group(None, pgid, effective_grace());
     let final_deadline = Instant::now() + FINAL_DRAIN_AFTER_KILL;
     if !out_eof {
         let rem = final_deadline.saturating_duration_since(Instant::now());

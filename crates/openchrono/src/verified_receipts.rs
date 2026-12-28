@@ -1786,4 +1786,492 @@ pub fn admit_license_inventory(f: &LicenseInventoryFacts) -> (ok: bool)
         && f.mismatched_licenses == 0
 }
 
+pub open spec fn is_ascii_digit_byte_spec(b: u8) -> bool {
+    48u8 <= b && b <= 57u8
+}
+
+pub open spec fn is_prerelease_tag_byte_spec(b: u8) -> bool {
+    (48u8 <= b && b <= 57u8)
+        || (65u8 <= b && b <= 90u8)
+        || (97u8 <= b && b <= 122u8)
+        || b == 46u8
+        || b == 45u8
+}
+
+pub open spec fn valid_release_tag_at_spec(
+    b: Seq<u8>,
+    dot1: int,
+    dot2: int,
+    dash: int,
+) -> bool {
+    b.len() >= 6
+        && b[0] == 118u8
+        && 2 <= dot1
+        && dot1 + 1 < dot2
+        && dot2 + 1 < dash
+        && dash <= b.len()
+        && b[dot1] == 46u8
+        && b[dot2] == 46u8
+        && (forall|i: int| 1 <= i < dot1 ==> is_ascii_digit_byte_spec(#[trigger] b[i]))
+        && (forall|i: int| dot1 + 1 <= i < dot2 ==> is_ascii_digit_byte_spec(#[trigger] b[i]))
+        && (forall|i: int| dot2 + 1 <= i < dash ==> is_ascii_digit_byte_spec(#[trigger] b[i]))
+        && (dash == b.len()
+            || (dash + 1 < b.len()
+                && b[dash] == 45u8
+                && (forall|i: int|
+                    dash + 1 <= i < b.len() ==> is_prerelease_tag_byte_spec(#[trigger] b[i]))))
+}
+
+pub open spec fn valid_release_tag_bytes_spec(b: Seq<u8>) -> bool {
+    exists|dot1: int, dot2: int, dash: int| #[trigger]
+        valid_release_tag_at_spec(b, dot1, dot2, dash)
+}
+
+pub open spec fn release_tag_is_prerelease_bytes_spec(b: Seq<u8>) -> bool {
+    exists|dot1: int, dot2: int, dash: int|
+        #[trigger] valid_release_tag_at_spec(b, dot1, dot2, dash) && dash < b.len()
+}
+
+pub fn parse_release_tag_bytes(bytes: &[u8]) -> (res: (bool, bool))
+    ensures
+        res.0 == valid_release_tag_bytes_spec(bytes@),
+        res.0 ==> (res.1 == release_tag_is_prerelease_bytes_spec(bytes@)),
+        !res.0 ==> !res.1,
+{
+    if bytes.len() < 6 || bytes[0] != 118u8 {
+        return (false, false);
+    }
+    let mut p1: usize = 1;
+    while p1 < bytes.len() && 48u8 <= bytes[p1] && bytes[p1] <= 57u8
+        invariant
+            1 <= p1 <= bytes.len(),
+            bytes.len() >= 6,
+            bytes@[0] == 118u8,
+            forall|j: int| 1 <= j < p1 ==> is_ascii_digit_byte_spec(#[trigger] bytes@[j]),
+        decreases bytes.len() - p1,
+    {
+        p1 = p1 + 1;
+    }
+    if p1 < 2 || p1 >= bytes.len() || bytes[p1] != 46u8 {
+        proof {
+            assert forall|d1: int, d2: int, dsh: int|
+                !#[trigger] valid_release_tag_at_spec(bytes@, d1, d2, dsh) by {
+                if valid_release_tag_at_spec(bytes@, d1, d2, dsh) {
+                    if d1 < p1 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[d1]));
+                    } else if d1 > p1 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[p1 as int]));
+                    }
+                }
+            };
+        }
+        return (false, false);
+    }
+
+    let mut p2: usize = p1 + 1;
+    while p2 < bytes.len() && 48u8 <= bytes[p2] && bytes[p2] <= 57u8
+        invariant
+            p1 + 1 <= p2 <= bytes.len(),
+            2 <= p1 < bytes.len(),
+            bytes@[0] == 118u8,
+            bytes@[p1 as int] == 46u8,
+            forall|j: int| 1 <= j < p1 ==> is_ascii_digit_byte_spec(#[trigger] bytes@[j]),
+            forall|j: int| p1 + 1 <= j < p2 ==> is_ascii_digit_byte_spec(#[trigger] bytes@[j]),
+        decreases bytes.len() - p2,
+    {
+        p2 = p2 + 1;
+    }
+    if p2 <= p1 + 1 || p2 >= bytes.len() || bytes[p2] != 46u8 {
+        proof {
+            assert forall|d1: int, d2: int, dsh: int|
+                !#[trigger] valid_release_tag_at_spec(bytes@, d1, d2, dsh) by {
+                if valid_release_tag_at_spec(bytes@, d1, d2, dsh) {
+                    if d1 < p1 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[d1]));
+                    } else if d1 > p1 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[p1 as int]));
+                    } else {
+                        if d2 < p2 as int {
+                            assert(is_ascii_digit_byte_spec(bytes@[d2]));
+                        } else if d2 > p2 as int {
+                            assert(is_ascii_digit_byte_spec(bytes@[p2 as int]));
+                        }
+                    }
+                }
+            };
+        }
+        return (false, false);
+    }
+
+    let mut p3: usize = p2 + 1;
+    while p3 < bytes.len() && 48u8 <= bytes[p3] && bytes[p3] <= 57u8
+        invariant
+            p2 + 1 <= p3 <= bytes.len(),
+            2 <= p1 < p2,
+            p2 < bytes.len(),
+            bytes@[0] == 118u8,
+            bytes@[p1 as int] == 46u8,
+            bytes@[p2 as int] == 46u8,
+            forall|j: int| 1 <= j < p1 ==> is_ascii_digit_byte_spec(#[trigger] bytes@[j]),
+            forall|j: int| p1 + 1 <= j < p2 ==> is_ascii_digit_byte_spec(#[trigger] bytes@[j]),
+            forall|j: int| p2 + 1 <= j < p3 ==> is_ascii_digit_byte_spec(#[trigger] bytes@[j]),
+        decreases bytes.len() - p3,
+    {
+        p3 = p3 + 1;
+    }
+    if p3 <= p2 + 1 {
+        proof {
+            assert forall|d1: int, d2: int, dsh: int|
+                !#[trigger] valid_release_tag_at_spec(bytes@, d1, d2, dsh) by {
+                if valid_release_tag_at_spec(bytes@, d1, d2, dsh) {
+                    if d1 < p1 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[d1]));
+                    } else if d1 > p1 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[p1 as int]));
+                    } else if d2 < p2 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[d2]));
+                    } else if d2 > p2 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[p2 as int]));
+                    } else {
+                        assert(is_ascii_digit_byte_spec(bytes@[p3 as int]));
+                    }
+                }
+            };
+        }
+        return (false, false);
+    }
+
+    if p3 == bytes.len() {
+        proof {
+            assert(valid_release_tag_at_spec(bytes@, p1 as int, p2 as int, p3 as int));
+            assert forall|d1: int, d2: int, dsh: int|
+                #[trigger] valid_release_tag_at_spec(bytes@, d1, d2, dsh)
+                implies dsh == bytes@.len() by {
+                if d1 < p1 as int {
+                    assert(is_ascii_digit_byte_spec(bytes@[d1]));
+                } else if d1 > p1 as int {
+                    assert(is_ascii_digit_byte_spec(bytes@[p1 as int]));
+                } else if d2 < p2 as int {
+                    assert(is_ascii_digit_byte_spec(bytes@[d2]));
+                } else if d2 > p2 as int {
+                    assert(is_ascii_digit_byte_spec(bytes@[p2 as int]));
+                } else if dsh < p3 as int {
+                    assert(is_ascii_digit_byte_spec(bytes@[dsh]));
+                }
+            };
+        }
+        return (true, false);
+    }
+
+    if bytes[p3] != 45u8 || p3 + 1 >= bytes.len() {
+        proof {
+            assert forall|d1: int, d2: int, dsh: int|
+                !#[trigger] valid_release_tag_at_spec(bytes@, d1, d2, dsh) by {
+                if valid_release_tag_at_spec(bytes@, d1, d2, dsh) {
+                    if d1 < p1 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[d1]));
+                    } else if d1 > p1 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[p1 as int]));
+                    } else if d2 < p2 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[d2]));
+                    } else if d2 > p2 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[p2 as int]));
+                    } else if dsh < p3 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[dsh]));
+                    } else if dsh > p3 as int {
+                        assert(is_ascii_digit_byte_spec(bytes@[p3 as int]));
+                    }
+                }
+            };
+        }
+        return (false, false);
+    }
+
+    let mut k: usize = p3 + 1;
+    while k < bytes.len()
+        invariant
+            p3 + 1 <= k <= bytes.len(),
+            2 <= p1 < p2,
+            p2 + 1 < p3,
+            p3 + 1 < bytes.len(),
+            bytes@[0] == 118u8,
+            bytes@[p1 as int] == 46u8,
+            bytes@[p2 as int] == 46u8,
+            bytes@[p3 as int] == 45u8,
+            forall|j: int| 1 <= j < p1 ==> is_ascii_digit_byte_spec(#[trigger] bytes@[j]),
+            forall|j: int| p1 + 1 <= j < p2 ==> is_ascii_digit_byte_spec(#[trigger] bytes@[j]),
+            forall|j: int| p2 + 1 <= j < p3 ==> is_ascii_digit_byte_spec(#[trigger] bytes@[j]),
+            forall|j: int| p3 + 1 <= j < k ==> is_prerelease_tag_byte_spec(#[trigger] bytes@[j]),
+        decreases bytes.len() - k,
+    {
+        let b = bytes[k];
+        let ok_b = (48u8 <= b && b <= 57u8)
+            || (65u8 <= b && b <= 90u8)
+            || (97u8 <= b && b <= 122u8)
+            || b == 46u8
+            || b == 45u8;
+        if !ok_b {
+            proof {
+                assert forall|d1: int, d2: int, dsh: int|
+                    !#[trigger] valid_release_tag_at_spec(bytes@, d1, d2, dsh) by {
+                    if valid_release_tag_at_spec(bytes@, d1, d2, dsh) {
+                        if d1 < p1 as int {
+                            assert(is_ascii_digit_byte_spec(bytes@[d1]));
+                        } else if d1 > p1 as int {
+                            assert(is_ascii_digit_byte_spec(bytes@[p1 as int]));
+                        } else if d2 < p2 as int {
+                            assert(is_ascii_digit_byte_spec(bytes@[d2]));
+                        } else if d2 > p2 as int {
+                            assert(is_ascii_digit_byte_spec(bytes@[p2 as int]));
+                        } else if dsh < p3 as int {
+                            assert(is_ascii_digit_byte_spec(bytes@[dsh]));
+                        } else if dsh > p3 as int {
+                            assert(is_ascii_digit_byte_spec(bytes@[p3 as int]));
+                        } else {
+                            assert(is_prerelease_tag_byte_spec(bytes@[k as int]));
+                        }
+                    }
+                };
+            }
+            return (false, false);
+        }
+        k = k + 1;
+    }
+
+    proof {
+        assert(valid_release_tag_at_spec(bytes@, p1 as int, p2 as int, p3 as int));
+    }
+    (true, true)
+}
+
+pub fn parse_release_tag(tag: &str) -> (res: (bool, bool))
+    ensures
+        res.0 == valid_release_tag_bytes_spec(vstd::utf8::encode_utf8(tag@)),
+        res.0 ==> (res.1 == release_tag_is_prerelease_bytes_spec(vstd::utf8::encode_utf8(tag@))),
+        !res.0 ==> !res.1,
+{
+    parse_release_tag_bytes(tag.as_bytes())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReleaseTagFacts {
+    pub tag_format_valid: bool,
+    pub tag_is_prerelease: bool,
+    pub plugin_manifest_matches_tag: bool,
+    pub claude_manifest_matches_tag: bool,
+    pub crate_version_matches_tag: bool,
+    pub git_object_is_annotated_tag: bool,
+    pub head_oid_valid: bool,
+    pub tagged_commit_matches_head: bool,
+    pub head_is_main_ancestor: bool,
+    pub has_completed_passing_check_run: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseTagVerdict {
+    AdmitStable,
+    AdmitPrerelease,
+    Refuse,
+}
+
+pub open spec fn release_tag_admitted_spec(f: &ReleaseTagFacts) -> bool {
+    f.tag_format_valid
+        && f.plugin_manifest_matches_tag
+        && f.claude_manifest_matches_tag
+        && f.crate_version_matches_tag
+        && f.git_object_is_annotated_tag
+        && f.head_oid_valid
+        && f.tagged_commit_matches_head
+        && f.head_is_main_ancestor
+        && f.has_completed_passing_check_run
+}
+
+pub fn decide_release_tag(f: &ReleaseTagFacts) -> (verdict: ReleaseTagVerdict)
+    ensures
+        (verdict == ReleaseTagVerdict::AdmitStable)
+            <==> (release_tag_admitted_spec(f) && !f.tag_is_prerelease),
+        (verdict == ReleaseTagVerdict::AdmitPrerelease)
+            <==> (release_tag_admitted_spec(f) && f.tag_is_prerelease),
+        (verdict == ReleaseTagVerdict::Refuse) <==> !release_tag_admitted_spec(f),
+{
+    let ok = f.tag_format_valid
+        && f.plugin_manifest_matches_tag
+        && f.claude_manifest_matches_tag
+        && f.crate_version_matches_tag
+        && f.git_object_is_annotated_tag
+        && f.head_oid_valid
+        && f.tagged_commit_matches_head
+        && f.head_is_main_ancestor
+        && f.has_completed_passing_check_run;
+    if !ok {
+        ReleaseTagVerdict::Refuse
+    } else if f.tag_is_prerelease {
+        ReleaseTagVerdict::AdmitPrerelease
+    } else {
+        ReleaseTagVerdict::AdmitStable
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReleasePublishFacts {
+    pub tag_format_valid: bool,
+    pub tag_is_prerelease: bool,
+    pub prerelease_arg_valid: bool,
+    pub prerelease_arg_matches_tag: bool,
+    pub linux_binary_present: bool,
+    pub linux_sha256_matches: bool,
+    pub macos_binary_present: bool,
+    pub macos_sha256_matches: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleasePublishVerdict {
+    PublishStable,
+    PublishPrerelease,
+    Refuse,
+}
+
+pub open spec fn release_publish_admitted_spec(f: &ReleasePublishFacts) -> bool {
+    f.tag_format_valid
+        && f.prerelease_arg_valid
+        && f.prerelease_arg_matches_tag
+        && f.linux_binary_present
+        && f.linux_sha256_matches
+        && f.macos_binary_present
+        && f.macos_sha256_matches
+}
+
+pub fn decide_release_publish(f: &ReleasePublishFacts) -> (verdict: ReleasePublishVerdict)
+    ensures
+        (verdict == ReleasePublishVerdict::PublishStable)
+            <==> (release_publish_admitted_spec(f) && !f.tag_is_prerelease),
+        (verdict == ReleasePublishVerdict::PublishPrerelease)
+            <==> (release_publish_admitted_spec(f) && f.tag_is_prerelease),
+        (verdict == ReleasePublishVerdict::Refuse) <==> !release_publish_admitted_spec(f),
+{
+    let ok = f.tag_format_valid
+        && f.prerelease_arg_valid
+        && f.prerelease_arg_matches_tag
+        && f.linux_binary_present
+        && f.linux_sha256_matches
+        && f.macos_binary_present
+        && f.macos_sha256_matches;
+    if !ok {
+        ReleasePublishVerdict::Refuse
+    } else if f.tag_is_prerelease {
+        ReleasePublishVerdict::PublishPrerelease
+    } else {
+        ReleasePublishVerdict::PublishStable
+    }
+}
+
+pub fn admit_auto_merge_inputs(
+    repo_nonempty: bool,
+    pr_id_nonempty: bool,
+    pr_number_digits: bool,
+    head_sha_valid: bool,
+) -> (ok: bool)
+    ensures
+        ok == (repo_nonempty && pr_id_nonempty && pr_number_digits && head_sha_valid),
+{
+    repo_nonempty && pr_id_nonempty && pr_number_digits && head_sha_valid
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandedPollStep {
+    Merged,
+    StopNoMerge,
+    WaitRetry,
+}
+
+pub fn decide_landed_poll_step(
+    merged: bool,
+    state_is_open: bool,
+    has_auto_merge: bool,
+    check_still_running_for_head: bool,
+    stop_when_check_running: bool,
+) -> (step: LandedPollStep)
+    ensures
+        (step == LandedPollStep::Merged) <==> merged,
+        (step == LandedPollStep::StopNoMerge)
+            <==> (!merged
+                && (!state_is_open
+                    || !has_auto_merge
+                    || (stop_when_check_running && check_still_running_for_head))),
+        (step == LandedPollStep::WaitRetry)
+            <==> (!merged
+                && state_is_open
+                && has_auto_merge
+                && !(stop_when_check_running && check_still_running_for_head)),
+{
+    if merged {
+        LandedPollStep::Merged
+    } else if !state_is_open
+        || !has_auto_merge
+        || (stop_when_check_running && check_still_running_for_head)
+    {
+        LandedPollStep::StopNoMerge
+    } else {
+        LandedPollStep::WaitRetry
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LandedCheckFacts {
+    pub head_sha_valid: bool,
+    pub merge_sha_valid: bool,
+    pub tip_sha_valid: bool,
+    pub target_matches_rechecked_tip: bool,
+    pub existing_workflow_runs: usize,
+    pub existing_check_runs: usize,
+    pub first_parent_sha_valid: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandedCheckVerdict {
+    Dispatch,
+    AlreadyCheckedOrMoved,
+    InvalidInput,
+}
+
+pub fn decide_landed_check_dispatch(f: &LandedCheckFacts) -> (verdict: LandedCheckVerdict)
+    ensures
+        (verdict == LandedCheckVerdict::Dispatch)
+            <==> (f.head_sha_valid
+                && f.merge_sha_valid
+                && f.tip_sha_valid
+                && f.target_matches_rechecked_tip
+                && f.existing_workflow_runs == 0
+                && f.existing_check_runs == 0
+                && f.first_parent_sha_valid),
+        (verdict == LandedCheckVerdict::AlreadyCheckedOrMoved)
+            <==> (f.head_sha_valid
+                && f.merge_sha_valid
+                && f.tip_sha_valid
+                && (!f.target_matches_rechecked_tip
+                    || f.existing_workflow_runs > 0
+                    || f.existing_check_runs > 0)),
+        (verdict == LandedCheckVerdict::InvalidInput)
+            <==> (!f.head_sha_valid
+                || !f.merge_sha_valid
+                || !f.tip_sha_valid
+                || (f.target_matches_rechecked_tip
+                    && f.existing_workflow_runs == 0
+                    && f.existing_check_runs == 0
+                    && !f.first_parent_sha_valid)),
+{
+    if !f.head_sha_valid || !f.merge_sha_valid || !f.tip_sha_valid {
+        LandedCheckVerdict::InvalidInput
+    } else if !f.target_matches_rechecked_tip
+        || f.existing_workflow_runs > 0
+        || f.existing_check_runs > 0
+    {
+        LandedCheckVerdict::AlreadyCheckedOrMoved
+    } else if !f.first_parent_sha_valid {
+        LandedCheckVerdict::InvalidInput
+    } else {
+        LandedCheckVerdict::Dispatch
+    }
+}
+
 } // verus!

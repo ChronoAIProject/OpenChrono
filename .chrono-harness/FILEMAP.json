@@ -769,6 +769,22 @@
       ]
     },
     {
+      "path": "crates/openchrono/src/ci_cmd.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
       "path": "crates/openchrono/src/gates.rs",
       "owner": "openchrono",
       "surface": "product",

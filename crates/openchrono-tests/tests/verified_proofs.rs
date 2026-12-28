@@ -31,7 +31,10 @@ fn platform_support_restricts_to_linux_x86_64_and_macos_aarch64() {
 #[test]
 fn top_level_command_routing_covers_all_planned_subcommands() {
     assert_eq!(classify_top_command(None), CommandRoute::Help);
-    assert_eq!(classify_top_command(Some("--version")), CommandRoute::Version);
+    assert_eq!(
+        classify_top_command(Some("--version")),
+        CommandRoute::Version
+    );
     assert_eq!(classify_top_command(Some("-V")), CommandRoute::Version);
     assert_eq!(classify_top_command(Some("--help")), CommandRoute::Help);
     assert_eq!(classify_top_command(Some("gates")), CommandRoute::Gates);
@@ -39,7 +42,10 @@ fn top_level_command_routing_covers_all_planned_subcommands() {
     assert_eq!(classify_top_command(Some("plan")), CommandRoute::Plan);
     assert_eq!(classify_top_command(Some("check")), CommandRoute::Check);
     assert_eq!(classify_top_command(Some("verus")), CommandRoute::Verus);
-    assert_eq!(classify_top_command(Some("rehearse")), CommandRoute::Rehearse);
+    assert_eq!(
+        classify_top_command(Some("rehearse")),
+        CommandRoute::Rehearse
+    );
     assert_eq!(classify_top_command(Some("kit")), CommandRoute::Kit);
     assert_eq!(classify_top_command(Some("bogus")), CommandRoute::Unknown);
 }
@@ -48,14 +54,29 @@ fn top_level_command_routing_covers_all_planned_subcommands() {
 fn safe_ids_and_relative_paths_reject_empty_dot_dotdot_git_and_escapes() {
     assert!(is_valid_safe_id("reserve-units-control_1"));
     assert!(is_valid_safe_id("_internal_0"));
-    for bad_id in ["", ".", "..", "../escaped", "a/b", "a\\b", "-flag", "id:colon"] {
+    for bad_id in [
+        "",
+        ".",
+        "..",
+        "../escaped",
+        "a/b",
+        "a\\b",
+        "-flag",
+        "id:colon",
+    ] {
         assert!(!is_valid_safe_id(bad_id), "expected invalid id: {bad_id:?}");
     }
 
     assert!(is_valid_relative_path(".", true));
     assert!(!is_valid_relative_path(".", false));
-    assert!(is_valid_relative_path("crates/openchrono/src/lib.rs", false));
-    assert!(is_valid_relative_path(".chrono-harness/backend-gates.json", false));
+    assert!(is_valid_relative_path(
+        "crates/openchrono/src/lib.rs",
+        false
+    ));
+    assert!(is_valid_relative_path(
+        ".chrono-harness/backend-gates.json",
+        false
+    ));
     for bad_path in [
         "",
         "..",
@@ -234,7 +255,9 @@ fn log_allowlist_and_accounting_block_urls_tokens_pii_and_preserve_totals() {
 
     assert!(is_safe_route_template("/"));
     assert!(is_safe_route_template("/api/healthz"));
-    assert!(is_safe_route_template("/api/v1/projects/{project}/apps/{app}"));
+    assert!(is_safe_route_template(
+        "/api/v1/projects/{project}/apps/{app}"
+    ));
     assert!(is_safe_route_template("/api/v1/items/:item_id/status"));
     for bad_route in [
         "",

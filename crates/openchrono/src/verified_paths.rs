@@ -300,4 +300,23 @@ pub fn is_valid_relative_path(rel: &str, allow_dot: bool) -> (ok: bool)
     is_valid_relative_path_bytes(rel.as_bytes(), allow_dot)
 }
 
+/// Decides whether a workspace directory entry should be skipped during
+/// recursive file scans or disposable workspace copies.
+pub fn should_skip_workspace_dir(rel_parent: &str, dir_name: &str) -> (skip: bool)
+    ensures
+        skip
+            == (dir_name@ == ".git"@
+                || dir_name@ == "target"@
+                || dir_name@ == "node_modules"@
+                || dir_name@ == "__pycache__"@
+                || (rel_parent@ == ".chrono-harness"@
+                    && (dir_name@ == "state"@ || dir_name@ == "bin"@))),
+{
+    dir_name == ".git"
+        || dir_name == "target"
+        || dir_name == "node_modules"
+        || dir_name == "__pycache__"
+        || (rel_parent == ".chrono-harness" && (dir_name == "state" || dir_name == "bin"))
+}
+
 } // verus!

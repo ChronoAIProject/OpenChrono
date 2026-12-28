@@ -15,7 +15,7 @@
    - 在**尚未接入 `.chrono-harness/`** 的仓库中，各技能会直接在现有检出、分支与原生构建/测试命令上工作（`local_ci.py` 仅做只读常规探测），如实列出未执行的 Chrono Harness 与 Verus 门禁，**绝不会**在用户未要求时擅自启动仓库接入。
 2. **显式通过 [project-setup](skills/project-setup/SKILL.md) 完成仓库接入后启用：**
    - **Chrono Harness 本地与 GitHub 同源 CI**（[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)）：提交 `.chrono-harness/` 下的 `FILEMAP.json` 与 `projects.json` 依赖图选测、SHA-256 进程回执核验、干净快照门禁、`contract_freeze` 两步解冻、Rust 生产函数契约盘点（`rust-contracts`）、严格 Verus 形式化证明、`chrono-worktree` 隔离与 `chrono-pr` 交付。
-   - **ChronoAI 后端扩展门禁**（[样板工程](skills/verify/examples/chrono-harness-backend/README.md) · [backend_gates.py](skills/verify/scripts/backend_gates.py)）：提交到 `.chrono-harness/verification/` 后执行 Crate 依赖边界检查（`boundaries`；`cargo-deny` 与 `cargo-semver-checks` 通过 `external_checks` 按需选装）、`verus-boundary` 控制流检查（`boundary-flow`）、证明改错门禁（`proof-controls`）以及单测变异门禁（`unit-mutants`）。
+   - **ChronoAI 后端扩展门禁**（[样板工程](skills/verify/examples/chrono-harness-backend/README.md) · [后端门禁规范](guidelines/chrono-harness-ci.md#complete-backend-ci-gate-suite)）：通过经过严格 Verus 证明的 `openchrono gates`（`crates/openchrono`）执行 Crate 内外部依赖边界检查（`boundaries`；`cargo-deny` 与 `cargo-semver-checks` 通过 `external_checks` 按需选装）、基于 `tree-sitter-verus` 语法树的 `verus-boundary` 控制流检查（`boundary-flow`）、绑定目标函数的证明改错门禁（`proof-controls`）以及指定单测名称的变异门禁（`unit-mutants`）。
    - **服务端强制作业门禁**：需由仓库管理员在 GitHub 分支保护/Ruleset 中将 `check` 设为必需状态检查，并在使用 Dependabot 自动合并前开启仓库的 **Allow auto-merge** 选项。
 
 ### 仅使用工程规范（暂不接入 Chrono Harness）
@@ -55,7 +55,7 @@
 
 ## 后端 CI 样板工程
 
-双 Crate Rust 工作区与 Chrono Harness + 严格 Verus + 扩展门禁接线示例见 [skills/verify/examples/chrono-harness-backend](skills/verify/examples/chrono-harness-backend/README.md) 与 [backend_gates.py](skills/verify/scripts/backend_gates.py)。
+双 Crate Rust 工作区与 Chrono Harness + 严格 Verus + `openchrono gates` 扩展门禁接线示例见 [skills/verify/examples/chrono-harness-backend](skills/verify/examples/chrono-harness-backend/README.md) 与 [guidelines/chrono-harness-ci.md](guidelines/chrono-harness-ci.md)。
 
 ## 自举治理与校验本插件仓库
 

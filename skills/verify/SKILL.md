@@ -16,8 +16,8 @@ python3 -IB "$verify_dir/scripts/local_ci.py" plan --base "$base" --json
 python3 -IB "$verify_dir/scripts/local_ci.py" check --base "$base" --json
 ```
 
-- **Repositories with `.chrono-harness/`**: Confirm `.chrono-harness/bin/chrono-harness check` ran all affected operations (including `rust-contracts`, strict `verus` and registered [backend_gates.py](scripts/backend_gates.py) gates) with passing SHA-256 `chrono-project-operation-result/v1` receipts. An empty selection exits `3` (`unverified`).
-- **Repositories without `.chrono-harness/`**: `local_ci.py` runs read-only conventional discovery (`--locked` Cargo / Node / Python / Go tests). Do **not** start [project-setup](../project-setup/SKILL.md) unless asked; explicitly list Chrono Harness receipts, Verus contracts and `backend_gates.py` as **not checked**.
+- **Repositories with `.chrono-harness/`**: Confirm `.chrono-harness/bin/chrono-harness check` ran all affected operations (including `rust-contracts`, strict `verus` and registered [openchrono gates](../../guidelines/chrono-harness-ci.md#complete-backend-ci-gate-suite)) with passing SHA-256 `chrono-project-operation-result/v1` receipts. An empty selection exits `3` (`unverified`).
+- **Repositories without `.chrono-harness/`**: `local_ci.py` runs read-only conventional discovery (`--locked` Cargo / Node / Python / Go tests). Do **not** start [project-setup](../project-setup/SKILL.md) unless asked; explicitly list Chrono Harness receipts, Verus contracts and `openchrono gates` as **not checked**.
 
 ## 2. Author and challenge strict Verus proofs (Rust/Verus changes)
 

@@ -65,9 +65,9 @@
         },
         "proof_controls": {
           "operation": "verify.proof-controls",
-          "tool": "sh",
+          "tool": "openchrono",
           "argv": [
-            ".chrono-harness/verification/run_backend_gates.sh",
+            "gates",
             "proof-controls",
             "--config",
             ".chrono-harness/backend-gates.json"
@@ -153,9 +153,9 @@
         },
         "boundaries": {
           "operation": "verify.crate-boundaries",
-          "tool": "sh",
+          "tool": "openchrono",
           "argv": [
-            ".chrono-harness/verification/run_backend_gates.sh",
+            "gates",
             "boundaries",
             "--config",
             ".chrono-harness/backend-gates.json"
@@ -163,9 +163,9 @@
         },
         "boundary_flow": {
           "operation": "verify.boundary-flow",
-          "tool": "sh",
+          "tool": "openchrono",
           "argv": [
-            ".chrono-harness/verification/run_backend_gates.sh",
+            "gates",
             "boundary-flow",
             "--config",
             ".chrono-harness/backend-gates.json"
@@ -173,9 +173,9 @@
         },
         "unit_mutants": {
           "operation": "verify.unit-mutants",
-          "tool": "sh",
+          "tool": "openchrono",
           "argv": [
-            ".chrono-harness/verification/run_backend_gates.sh",
+            "gates",
             "unit-mutants",
             "--config",
             ".chrono-harness/backend-gates.json"

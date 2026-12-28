@@ -1,0 +1,1236 @@
+//! Workspace boundary, `verus-boundary` control-flow, proof-control and unit-mutant CI gates.
+
+use crate::json_strict::parse_json_strict;
+use crate::rust_ast::{
+    collect_proven_functions_and_boundary_presence, find_function_line_span,
+    inspect_boundary_functions_in_file, parse_verus_source,
+};
+use crate::verified_dag::{compute_topological_rank, evaluate_dependency_graph};
+use crate::verified_mutants::{
+    MutantRunOutcome, ProofControlOutcome, classify_mutant_process, classify_proof_control_process,
+    is_mutant_killed, is_mutant_runner_admitted, is_proof_control_verified, line_in_span,
+};
+use crate::verified_paths::{is_valid_relative_path, is_valid_safe_id, should_skip_workspace_dir};
+use crate::verified_selection::decide_gate_coverage;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub const CONFIG_SCHEMA: &str = "openchrono-backend-gates/v1";
+pub const RESULT_SCHEMA: &str = "openchrono-backend-gates-result/v1";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendGatesConfig {
+    pub schema: String,
+    pub boundaries: Option<BoundariesConfig>,
+    pub boundary_flow: Option<BoundaryFlowConfig>,
+    pub proof_controls: Option<Vec<ProofControlConfig>>,
+    pub unit_mutants: Option<Vec<UnitMutantConfig>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundariesConfig {
+    pub manifest_path: Option<String>,
+    pub manifest_paths: Option<Vec<String>>,
+    pub packages: BTreeMap<String, PackageBoundaryRule>,
+    #[serde(default)]
+    pub external_checks: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackageBoundaryRule {
+    #[serde(default)]
+    pub allowed_dependencies: Vec<String>,
+    pub allowed_dev_dependencies: Option<Vec<String>>,
+    pub allowed_external_dependencies: Option<Vec<String>>,
+    pub allowed_external_dev_dependencies: Option<Vec<String>>,
+    pub forbidden_external_dependencies: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundaryFlowConfig {
+    pub sources: Vec<String>,
+    pub scan_roots: Option<Vec<String>>,
+    #[serde(default)]
+    pub proven_functions: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProofControlConfig {
+    pub id: String,
+    pub source: String,
+    pub root: Option<String>,
+    pub function: String,
+    pub find: String,
+    pub replace: String,
+    pub expect_output: String,
+    pub verus: Option<String>,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitMutantConfig {
+    pub id: String,
+    pub source: String,
+    pub find: String,
+    pub replace: String,
+    pub test_argv: Vec<String>,
+    pub expect_test: String,
+    pub expect_failure_output: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GateSummary {
+    pub action: String,
+    pub results: Map<String, Value>,
+    pub schema: &'static str,
+    pub status: &'static str,
+}
+
+#[derive(Debug)]
+struct ProcessResult {
+    exit_code: Option<i32>,
+    timed_out: bool,
+    stdout: String,
+    stderr: String,
+}
+
+// verus-boundary 089c5d6c992750e66127a249c9f9356dbe8e1ca1b0daba2e22d9f30d52405313 Validates project-relative paths via verified_paths::is_valid_relative_path and checks canonical filesystem containment under `root`.
+pub fn resolve_inside(root: &Path, rel: &str, allow_dot: bool) -> Result<PathBuf, String> {
+    if !is_valid_relative_path(rel, allow_dot) {
+        return Err(format!("Invalid project-relative path: {rel:?}"));
+    }
+    let joined = if rel == "." {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    if let Ok(meta) = fs::symlink_metadata(&joined) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("Symlink path is not allowed in gate inputs: {rel}"));
+        }
+    }
+    if joined.exists() {
+        let canonical = joined
+            .canonicalize()
+            .map_err(|e| format!("Cannot resolve path {rel}: {e}"))?;
+        if !canonical.starts_with(root) {
+            return Err(format!("Path escapes project root: {rel}"));
+        }
+    }
+    Ok(joined)
+}
+
+// verus-boundary dab150c3576ce680229c76cfd49848a3602a0adc8662aac5416be5ec7406344a Spawns a child command without a shell, drains stdout/stderr concurrently, and polls completion against a deadline for verified_mutants::classify_mutant_process and verified_mutants::classify_proof_control_process.
+fn run_bounded_command(
+    argv: &[String],
+    cwd: &Path,
+    extra_env: &[(&str, &str)],
+    timeout_secs: u64,
+) -> Result<ProcessResult, String> {
+    if argv.is_empty() || argv.iter().any(|a| a.trim().is_empty()) {
+        return Err("Gate command must be a non-empty string argument array.".to_owned());
+    }
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("NO_COLOR", "1")
+        .env("CARGO_TERM_COLOR", "never");
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Required executable unavailable ({}): {e}", argv[0]))?;
+    let mut out_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to capture child stdout".to_owned())?;
+    let mut err_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Failed to capture child stderr".to_owned())?;
+
+    let out_handle = thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let _ = out_pipe.read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let err_handle = thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let _ = err_pipe.read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let mut timed_out = false;
+    let exit_code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("Failed waiting on {}: {e}", argv[0]));
+            }
+        }
+    };
+
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok(ProcessResult {
+        exit_code,
+        timed_out,
+        stdout,
+        stderr,
+    })
+}
+
+// verus-boundary 1abafde43e49cc99142757ffa45f9de44b4351b0a2e7d9af3f504e2e27c37fba Walks workspace directories to copy regular files into a disposable directory while delegating directory skip decisions to verified_paths::should_skip_workspace_dir.
+pub fn copy_workspace(root: &Path, dst: &Path) -> Result<(), String> {
+    let mut stack = vec![(root.to_path_buf(), PathBuf::new())];
+    while let Some((src_dir, rel_dir)) = stack.pop() {
+        let target_dir = dst.join(&rel_dir);
+        fs::create_dir_all(&target_dir)
+            .map_err(|e| format!("Failed creating {}: {e}", target_dir.display()))?;
+        let rel_parent = rel_dir.to_string_lossy().replace('\\', "/");
+        let entries = fs::read_dir(&src_dir)
+            .map_err(|e| format!("Failed reading {}: {e}", src_dir.display()))?;
+        for entry_res in entries {
+            let entry = entry_res.map_err(|e| format!("Directory entry error: {e}"))?;
+            let ft = entry
+                .file_type()
+                .map_err(|e| format!("File type error: {e}"))?;
+            if ft.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if ft.is_dir() {
+                if should_skip_workspace_dir(&rel_parent, &name_str) {
+                    continue;
+                }
+                stack.push((entry.path(), rel_dir.join(&name)));
+            } else if ft.is_file() {
+                let dest_file = target_dir.join(&name);
+                fs::copy(entry.path(), &dest_file)
+                    .map_err(|e| format!("Failed copying {}: {e}", entry.path().display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// verus-boundary d6c8016baef9a1da99d340c1ddaecb51c47afb8a0585e470e18e210ecf416f71 Applies one exact non-noop text replacement in a copied file for proof-controls and unit-mutants before verdict checks via verified_mutants::is_proof_control_verified and verified_mutants::is_mutant_killed.
+fn apply_single_edit(
+    file_path: &Path,
+    find: &str,
+    replace: &str,
+    label: &str,
+) -> Result<(), String> {
+    if find.is_empty() || find == replace {
+        return Err(format!("Invalid find/replace in {label}."));
+    }
+    let text = fs::read_to_string(file_path)
+        .map_err(|e| format!("{label}: cannot read {}: {e}", file_path.display()))?;
+    let count = text.matches(find).count();
+    if count != 1 {
+        let name = file_path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        return Err(format!(
+            "{label}: expected 'find' snippet to match once in {name}, matched {count} times."
+        ));
+    }
+    let updated = text.replacen(find, replace, 1);
+    fs::write(file_path, updated)
+        .map_err(|e| format!("{label}: cannot write {}: {e}", file_path.display()))
+}
+
+// verus-boundary 3fdfe0d2c52b08b4461e56ec1bc2e97d261adbac21da606371727a92f1d11491 Reads `cargo metadata --locked`, builds internal and external dependency check vectors, proves acyclicity and edge admission via verified_dag::compute_topological_rank and verified_dag::evaluate_dependency_graph, and runs configured external checks.
+pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value, String> {
+    if section.packages.is_empty() {
+        return Err("'boundaries.packages' must declare workspace crates.".to_owned());
+    }
+    let manifests: Vec<String> = match (&section.manifest_paths, &section.manifest_path) {
+        (Some(list), None) if !list.is_empty() => list.clone(),
+        (None, Some(single)) => vec![single.clone()],
+        (None, None) => vec!["Cargo.toml".to_owned()],
+        (Some(_), Some(_)) => {
+            return Err("Specify either 'manifest_path' or 'manifest_paths', not both.".to_owned());
+        }
+        (Some(_), None) => {
+            return Err("'boundaries.manifest_paths' must be non-empty.".to_owned());
+        }
+    };
+    for m in &manifests {
+        resolve_inside(root, m, false)?;
+    }
+
+    let pkg_names: Vec<String> = section.packages.keys().cloned().collect();
+    let pkg_index: BTreeMap<String, usize> = pkg_names
+        .iter()
+        .enumerate()
+        .map(|(idx, name)| (name.clone(), idx))
+        .collect();
+
+    let mut allowed_prod_edges: Vec<(usize, usize)> = Vec::new();
+    let mut allow_prod_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut allow_dev_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+    for (name, rule) in &section.packages {
+        let from_idx = pkg_index[name];
+        let mut prod_set = BTreeSet::new();
+        for dep in &rule.allowed_dependencies {
+            if dep == name {
+                return Err(format!(
+                    "Invalid self-dependency in allowed_dependencies for {name:?}."
+                ));
+            }
+            let Some(&to_idx) = pkg_index.get(dep) else {
+                return Err(format!(
+                    "Package {name:?} allows unknown internal package {dep:?}."
+                ));
+            };
+            allowed_prod_edges.push((from_idx, to_idx));
+            prod_set.insert(dep.clone());
+        }
+        let mut dev_set = prod_set.clone();
+        if let Some(dev_deps) = &rule.allowed_dev_dependencies {
+            for dep in dev_deps {
+                if dep == name {
+                    return Err(format!(
+                        "Invalid self-dependency in allowed_dev_dependencies for {name:?}."
+                    ));
+                }
+                if !pkg_index.contains_key(dep) {
+                    return Err(format!(
+                        "Package {name:?} allows unknown internal dev package {dep:?}."
+                    ));
+                }
+                dev_set.insert(dep.clone());
+            }
+        }
+        allow_prod_map.insert(name.clone(), prod_set);
+        allow_dev_map.insert(name.clone(), dev_set);
+    }
+
+    let Some(rank) = compute_topological_rank(pkg_names.len(), &allowed_prod_edges) else {
+        return Err("Cyclic allowed_dependencies in boundaries config.".to_owned());
+    };
+
+    let mut workspace_pkgs: BTreeMap<String, Value> = BTreeMap::new();
+    for manifest_rel in &manifests {
+        let proc_res = run_bounded_command(
+            &[
+                "cargo".to_owned(),
+                "metadata".to_owned(),
+                "--no-deps".to_owned(),
+                "--format-version".to_owned(),
+                "1".to_owned(),
+                "--locked".to_owned(),
+                "--manifest-path".to_owned(),
+                manifest_rel.clone(),
+            ],
+            root,
+            &[],
+            180,
+        )?;
+        if proc_res.timed_out || proc_res.exit_code != Some(0) {
+            return Err(format!(
+                "cargo metadata failed for {manifest_rel}: {}",
+                proc_res.stderr.trim()
+            ));
+        }
+        let meta: Value = serde_json::from_str(&proc_res.stdout)
+            .map_err(|e| format!("Invalid cargo metadata JSON for {manifest_rel}: {e}"))?;
+        let member_ids: BTreeSet<String> = meta
+            .get("workspace_members")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("Missing workspace_members in {manifest_rel}"))?
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        let packages = meta
+            .get("packages")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("Missing packages in {manifest_rel}"))?;
+        for pkg in packages {
+            let Some(id) = pkg.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if !member_ids.contains(id) {
+                continue;
+            }
+            let name = pkg
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("Package missing name in {manifest_rel}"))?
+                .to_owned();
+            workspace_pkgs.insert(name, pkg.clone());
+        }
+    }
+
+    let declared_names: BTreeSet<String> = pkg_names.iter().cloned().collect();
+    let discovered_names: BTreeSet<String> = workspace_pkgs.keys().cloned().collect();
+    let undeclared: Vec<String> = discovered_names
+        .difference(&declared_names)
+        .cloned()
+        .collect();
+    let missing: Vec<String> = declared_names
+        .difference(&discovered_names)
+        .cloned()
+        .collect();
+    if !undeclared.is_empty() {
+        return Err(format!(
+            "Unregistered workspace crates in boundaries.packages: {undeclared:?}"
+        ));
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "Declared crates missing from Cargo workspace: {missing:?}"
+        ));
+    }
+
+    let mut internal_checks: Vec<bool> = Vec::new();
+    let mut external_checks_vec: Vec<(bool, bool)> = Vec::new();
+    let mut violations: Vec<String> = Vec::new();
+
+    for (name, pkg) in &workspace_pkgs {
+        let rule = &section.packages[name];
+        let ext_prod_allow: Option<BTreeSet<&str>> = rule
+            .allowed_external_dependencies
+            .as_ref()
+            .map(|v| v.iter().map(String::as_str).collect());
+        let ext_dev_allow: Option<BTreeSet<&str>> = match (
+            &rule.allowed_external_dependencies,
+            &rule.allowed_external_dev_dependencies,
+        ) {
+            (_, Some(dev_list)) => {
+                let mut combined: BTreeSet<&str> = dev_list.iter().map(String::as_str).collect();
+                if let Some(prod_list) = &rule.allowed_external_dependencies {
+                    combined.extend(prod_list.iter().map(String::as_str));
+                }
+                Some(combined)
+            }
+            (Some(prod_list), None) => Some(prod_list.iter().map(String::as_str).collect()),
+            (None, None) => None,
+        };
+        let ext_forbid: BTreeSet<&str> = rule
+            .forbidden_external_dependencies
+            .as_ref()
+            .map(|v| v.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+
+        let deps = pkg
+            .get("dependencies")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for dep in deps {
+            let Some(target) = dep.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let is_dev = dep.get("kind").and_then(Value::as_str) == Some("dev");
+            if workspace_pkgs.contains_key(target) {
+                let permitted = if is_dev {
+                    allow_dev_map[name].contains(target)
+                } else {
+                    allow_prod_map[name].contains(target)
+                };
+                internal_checks.push(permitted);
+                if !permitted {
+                    let label = if is_dev {
+                        "dev-dependency"
+                    } else {
+                        "dependency"
+                    };
+                    violations.push(format!(
+                        "{name} -> {target} (internal {label} is not in allowed_dependencies)"
+                    ));
+                }
+            } else {
+                let allowed_by_list = if is_dev {
+                    ext_dev_allow
+                        .as_ref()
+                        .is_none_or(|set| set.contains(target))
+                } else {
+                    ext_prod_allow
+                        .as_ref()
+                        .is_none_or(|set| set.contains(target))
+                };
+                let blocked_by_deny = ext_forbid.contains(target);
+                external_checks_vec.push((allowed_by_list, blocked_by_deny));
+                if !allowed_by_list || blocked_by_deny {
+                    let label = if is_dev {
+                        "external dev-dependency"
+                    } else {
+                        "external dependency"
+                    };
+                    let reason = if blocked_by_deny {
+                        "is listed in forbidden_external_dependencies"
+                    } else {
+                        "is not in allowed_external_dependencies"
+                    };
+                    violations.push(format!("{name} -> {target} ({label} {reason})"));
+                }
+            }
+        }
+    }
+
+    let graph_ok = evaluate_dependency_graph(
+        pkg_names.len(),
+        &allowed_prod_edges,
+        &rank,
+        &internal_checks,
+        &external_checks_vec,
+    );
+    let coverage_ok = decide_gate_coverage(workspace_pkgs.len(), 0, violations.len());
+    if !graph_ok || !coverage_ok {
+        return Err(format!(
+            "Crate boundary violations:\n  {}",
+            violations.join("\n  ")
+        ));
+    }
+
+    for cmd in &section.external_checks {
+        let res = run_bounded_command(cmd, root, &[], 300)?;
+        if res.timed_out || res.exit_code != Some(0) {
+            return Err(format!(
+                "External boundary check failed ({}): {}",
+                cmd.join(" "),
+                res.stderr.trim()
+            ));
+        }
+    }
+
+    Ok(json!({
+        "packages": workspace_pkgs.len(),
+        "internal_edges_checked": internal_checks.len(),
+        "external_edges_checked": external_checks_vec.len(),
+        "external_checks": section.external_checks.len(),
+    }))
+}
+
+// verus-boundary de044d397e524ef9f4a7561790248fb05702fe49668632e4d85c3f196f781d54 Walks scan directories to collect workspace `.rs` files while delegating path admission to verified_paths::is_valid_relative_path and directory filtering to verified_paths::should_skip_workspace_dir.
+fn collect_rust_files_under(
+    root: &Path,
+    scan_roots: &[String],
+) -> Result<BTreeSet<String>, String> {
+    let mut files = BTreeSet::new();
+    for scan_rel in scan_roots {
+        let start_dir = resolve_inside(root, scan_rel, true)?;
+        if !start_dir.exists() {
+            return Err(format!("Missing boundary_flow scan root: {scan_rel}"));
+        }
+        if start_dir.is_file() {
+            if scan_rel.ends_with(".rs") {
+                files.insert(scan_rel.clone());
+            }
+            continue;
+        }
+        let mut stack = vec![start_dir];
+        while let Some(dir) = stack.pop() {
+            let rel_parent = dir
+                .strip_prefix(root)
+                .map_err(|e| format!("Path prefix error: {e}"))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let entries =
+                fs::read_dir(&dir).map_err(|e| format!("Failed reading {}: {e}", dir.display()))?;
+            for entry_res in entries {
+                let entry = entry_res.map_err(|e| format!("Directory entry error: {e}"))?;
+                let ft = entry
+                    .file_type()
+                    .map_err(|e| format!("File type error: {e}"))?;
+                if ft.is_symlink() {
+                    continue;
+                }
+                let path = entry.path();
+                let rel = path
+                    .strip_prefix(root)
+                    .map_err(|e| format!("Path prefix error: {e}"))?;
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if ft.is_dir() {
+                    if should_skip_workspace_dir(&rel_parent, &name_str) {
+                        continue;
+                    }
+                    stack.push(path);
+                } else if ft.is_file() && name_str.ends_with(".rs") {
+                    files.insert(rel_str);
+                }
+            }
+        }
+    }
+    Ok(files)
+}
+
+// verus-boundary 6b4bcda550c68c3529b67766ebafa5084f1b649e3818ba0100254809e45d94d2 Scans all workspace `.rs` syntax trees for proven functions and unlisted `// verus-boundary` markers, inspects configured boundary sources, and adjudicates non-empty coverage via verified_selection::decide_gate_coverage.
+pub fn check_boundary_flow(root: &Path, section: &BoundaryFlowConfig) -> Result<Value, String> {
+    if section.sources.is_empty() {
+        return Err("'boundary_flow.sources' must list Rust production files.".to_owned());
+    }
+    let mut listed_set = BTreeSet::new();
+    for rel in &section.sources {
+        let path = resolve_inside(root, rel, false)?;
+        if !path.is_file() {
+            return Err(format!(
+                "Missing Rust source in boundary_flow.sources: {rel}"
+            ));
+        }
+        listed_set.insert(rel.clone());
+    }
+
+    let scan_roots = section
+        .scan_roots
+        .clone()
+        .unwrap_or_else(|| vec![".".to_owned()]);
+    let all_rs_files = collect_rust_files_under(root, &scan_roots)?;
+
+    let mut known_proven_fns: BTreeSet<String> = section.proven_functions.iter().cloned().collect();
+    let mut unlisted_with_boundary: Vec<String> = Vec::new();
+
+    for rel in &all_rs_files {
+        let full = resolve_inside(root, rel, false)?;
+        let content =
+            fs::read_to_string(&full).map_err(|e| format!("Cannot read Rust source {rel}: {e}"))?;
+        let tree = parse_verus_source(&content, rel)?;
+        let has_boundary = collect_proven_functions_and_boundary_presence(
+            &content,
+            tree.root_node(),
+            &mut known_proven_fns,
+        );
+        if has_boundary && !listed_set.contains(rel) {
+            unlisted_with_boundary.push(rel.clone());
+        }
+    }
+
+    let mut inspected_functions = 0usize;
+    let mut violations: Vec<String> = Vec::new();
+
+    for rel in &section.sources {
+        let full = resolve_inside(root, rel, false)?;
+        let content =
+            fs::read_to_string(&full).map_err(|e| format!("Cannot read Rust source {rel}: {e}"))?;
+        let tree = parse_verus_source(&content, rel)?;
+        // Ensure proven functions in listed files outside scan_roots are also registered.
+        collect_proven_functions_and_boundary_presence(
+            &content,
+            tree.root_node(),
+            &mut known_proven_fns,
+        );
+        let reports =
+            inspect_boundary_functions_in_file(rel, &content, tree.root_node(), &known_proven_fns)?;
+        for rep in reports {
+            inspected_functions += 1;
+            if !rep.accepted {
+                for hit in &rep.control_flow {
+                    violations.push(format!(
+                        "{rel}:{}: boundary function '{}' contains '{}' without a reason explaining the mechanical step and naming the Verus-proved decision function",
+                        hit.line, rep.fn_name, hit.label
+                    ));
+                }
+            }
+        }
+    }
+
+    if !decide_gate_coverage(
+        inspected_functions,
+        unlisted_with_boundary.len(),
+        violations.len(),
+    ) {
+        if !unlisted_with_boundary.is_empty() {
+            return Err(format!(
+                "Unlisted Rust files contain // verus-boundary functions (add to boundary_flow.sources): {unlisted_with_boundary:?}"
+            ));
+        }
+        if inspected_functions == 0 {
+            return Err(
+                "boundary-flow checked 0 // verus-boundary functions (empty selection).".to_owned(),
+            );
+        }
+        return Err(format!(
+            "verus-boundary control-flow violations:\n  {}",
+            violations.join("\n  ")
+        ));
+    }
+
+    Ok(json!({
+        "sources": section.sources.len(),
+        "workspace_files_scanned": all_rs_files.len(),
+        "boundary_functions_checked": inspected_functions,
+    }))
+}
+
+// verus-boundary 2a610996ab79b748b6e1621e2c69099551e9c34cefb02a37d9c37e23234a17c7 Parses Verus JSON/text output to check whether verification ran and reported >= 1 verification error before calling verified_mutants::classify_proof_control_process.
+fn parse_verus_verification_failed(stdout: &str, stderr: &str) -> bool {
+    for chunk in [stdout, stderr] {
+        if let (Some(start), Some(end)) = (chunk.find('{'), chunk.rfind('}')) {
+            if end > start {
+                if let Ok(val) = serde_json::from_str::<Value>(&chunk[start..=end]) {
+                    if let Some(errors) = val
+                        .get("verification-results")
+                        .and_then(|r| r.get("errors"))
+                        .and_then(Value::as_u64)
+                    {
+                        return errors > 0;
+                    }
+                }
+            }
+        }
+    }
+    let combined = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    combined.contains("verification results::")
+        && !combined.contains("0 errors")
+        && combined.contains("error")
+}
+
+// verus-boundary 7ac600515932be2ea17a13f6bde8b8d3ca948ac91edadeb0532a8a8dfa1abac0 Checks whether Verus diagnostic spans hit the target function's `(start_line, end_line)` range via verified_mutants::line_in_span (falling back to explicit function-name attribution only when no `--> file:line:col` span is emitted).
+fn verus_error_hits_target_function(
+    source_rel: &str,
+    fn_name: &str,
+    span: Option<(usize, usize)>,
+    stdout: &str,
+    stderr: &str,
+) -> bool {
+    let mut saw_any_arrow_span = false;
+    for raw_line in stderr.lines().chain(stdout.lines()) {
+        let trimmed = raw_line.trim_start();
+        if let Some(loc) = trimmed.strip_prefix("-->") {
+            let loc = loc.trim();
+            let parts: Vec<&str> = loc.rsplitn(3, ':').collect();
+            if parts.len() == 3 {
+                if let Ok(line_no) = parts[1].parse::<usize>() {
+                    saw_any_arrow_span = true;
+                    let file_part = parts[2].replace('\\', "/");
+                    if file_part == source_rel || file_part.ends_with(&format!("/{source_rel}")) {
+                        if let Some((start_line, end_line)) = span {
+                            if line_in_span(line_no, start_line, end_line) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if saw_any_arrow_span {
+        return false;
+    }
+    let combined = format!("{stdout}\n{stderr}");
+    combined.contains(fn_name)
+}
+
+// verus-boundary 03dfcf9b600d4a5b610ddd49fb40cb3c978069e4bacf9c3ea7ac87bac6e2c975 Validates control IDs via verified_paths::is_valid_safe_id, mutates disposable workspace copies, attributes Verus failures to the target function span via verified_mutants::classify_proof_control_process, and verifies non-vacuous postconditions via verified_mutants::is_proof_control_verified.
+pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Result<Value, String> {
+    if controls.is_empty() {
+        return Err("'proof_controls' must be a non-empty list.".to_owned());
+    }
+    let mut seen_ids = BTreeSet::new();
+    let tmp = tempfile::Builder::new()
+        .prefix("openchrono-proof-controls-")
+        .tempdir()
+        .map_err(|e| format!("Failed creating temporary directory: {e}"))?;
+
+    for item in controls {
+        if !is_valid_safe_id(&item.id) || !seen_ids.insert(item.id.clone()) {
+            return Err(format!(
+                "Invalid or duplicate proof control id: {:?}",
+                item.id
+            ));
+        }
+        let has_expected = !item.expect_output.trim().is_empty();
+        let has_target_fn = is_valid_safe_id(&item.function) && !item.function.contains('-');
+        if !has_expected {
+            return Err(format!(
+                "Proof control {:?} must declare a non-empty 'expect_output'.",
+                item.id
+            ));
+        }
+        if !has_target_fn {
+            return Err(format!(
+                "Proof control {:?} must declare a valid Rust 'function' identifier.",
+                item.id
+            ));
+        }
+
+        let orig_source_path = resolve_inside(root, &item.source, false)?;
+        if !orig_source_path.is_file() {
+            return Err(format!(
+                "Missing proof control source {:?} in {:?}.",
+                item.source, item.id
+            ));
+        }
+        let proof_root_rel = item.root.as_deref().unwrap_or(&item.source);
+        let orig_proof_root = resolve_inside(root, proof_root_rel, false)?;
+        if !orig_proof_root.is_file() {
+            return Err(format!(
+                "Missing proof control root {:?} in {:?}.",
+                proof_root_rel, item.id
+            ));
+        }
+        let orig_text = fs::read_to_string(&orig_source_path)
+            .map_err(|e| format!("Cannot read {}: {e}", item.source))?;
+        if find_function_line_span(&orig_text, &item.function).is_none() {
+            return Err(format!(
+                "Proof control {:?}: target function {:?} not found in {}.",
+                item.id, item.function, item.source
+            ));
+        }
+
+        let work = tmp.path().join(&item.id);
+        copy_workspace(root, &work)?;
+        let mutated_source_path = work.join(&item.source);
+        apply_single_edit(
+            &mutated_source_path,
+            &item.find,
+            &item.replace,
+            &format!("proof control {:?}", item.id),
+        )?;
+        let mutated_text = fs::read_to_string(&mutated_source_path).unwrap_or_default();
+        let mutated_span = find_function_line_span(&mutated_text, &item.function);
+
+        let verus_bin = item
+            .verus
+            .clone()
+            .or_else(|| std::env::var("VERUS").ok())
+            .unwrap_or_else(|| "verus".to_owned());
+        let out_lib = work.join(".proof-control.rlib");
+        let mut argv = vec![
+            verus_bin,
+            "--crate-type=lib".to_owned(),
+            "--no-cheating".to_owned(),
+            "--no-external-by-default".to_owned(),
+            "--output-json".to_owned(),
+        ];
+        argv.extend(item.extra_args.iter().cloned());
+        argv.push(proof_root_rel.to_owned());
+        argv.push("-o".to_owned());
+        argv.push(out_lib.to_string_lossy().into_owned());
+
+        let res = run_bounded_command(&argv, &work, &[], 600)?;
+        let verus_failed = parse_verus_verification_failed(&res.stdout, &res.stderr);
+        let hit_target = verus_error_hits_target_function(
+            &item.source,
+            &item.function,
+            mutated_span,
+            &res.stdout,
+            &res.stderr,
+        );
+        let outcome = classify_proof_control_process(
+            res.timed_out,
+            res.exit_code == Some(0),
+            verus_failed,
+            hit_target,
+        );
+        let combined = format!("{}\n{}", res.stdout, res.stderr);
+        let matched_expect = combined.contains(&item.expect_output);
+
+        if !is_proof_control_verified(has_expected, has_target_fn, outcome, matched_expect) {
+            return Err(match outcome {
+                ProofControlOutcome::PassedVacuously => format!(
+                    "Proof control {:?} PASSED on mutated code ({}): contract is vacuous or too weak.",
+                    item.id, item.source
+                ),
+                ProofControlOutcome::TimedOut => {
+                    format!("Proof control {:?} timed out.", item.id)
+                }
+                ProofControlOutcome::CompileOrSyntaxError => format!(
+                    "Proof control {:?} failed compilation/invocation before Verus verification:\n{}",
+                    item.id,
+                    res.stderr.trim()
+                ),
+                ProofControlOutcome::UnrelatedVerificationFailed => format!(
+                    "Proof control {:?} failed outside target function {:?} in {}.",
+                    item.id, item.function, item.source
+                ),
+                ProofControlOutcome::TargetVerificationFailed => format!(
+                    "Proof control {:?} did not produce expected diagnostic {:?}.",
+                    item.id, item.expect_output
+                ),
+            });
+        }
+    }
+
+    if !decide_gate_coverage(controls.len(), 0, 0) {
+        return Err("No proof controls verified.".to_owned());
+    }
+    Ok(json!({ "controls_verified": controls.len() }))
+}
+
+// verus-boundary 7eb2cbe57b7c56a78a99c72948e58fd34d91ed2a7600372027e4a266a29e88c2 Inspects Cargo or custom test-runner output to check whether real test execution failed and whether the named `expect_test` failed before calling verified_mutants::classify_mutant_process.
+fn inspect_mutant_test_output(
+    is_cargo_runner: bool,
+    custom_failure_pattern: Option<&str>,
+    expect_test: &str,
+    stdout: &str,
+    stderr: &str,
+) -> (bool, bool) {
+    let combined = format!("{stdout}\n{stderr}");
+    if is_cargo_runner {
+        let runner_confirmed =
+            combined.contains("test result: FAILED.") || combined.contains("FAIL [");
+        let named_failed = combined.lines().any(|line| {
+            let trimmed = line.trim();
+            ((trimmed.starts_with("test ") && trimmed.ends_with("... FAILED"))
+                || trimmed.contains("FAIL ["))
+                && (trimmed.contains(&format!(" {expect_test} "))
+                    || trimmed.contains(&format!("::{expect_test} "))
+                    || trimmed.ends_with(&format!(" {expect_test}")))
+        });
+        (runner_confirmed, named_failed)
+    } else if let Some(pattern) = custom_failure_pattern {
+        let compile_err =
+            combined.contains("could not compile") || combined.contains("error: aborting due to");
+        let runner_confirmed = !compile_err && combined.contains(pattern);
+        let named_failed = runner_confirmed && combined.contains(expect_test);
+        (runner_confirmed, named_failed)
+    } else {
+        (false, false)
+    }
+}
+
+// verus-boundary 1c368ef9c2ce4caf239b5c665a21de1a9235f2a928a7bb62ed604b69d9af7cb3 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, runs unchanged baseline tests first, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
+    if mutants.is_empty() {
+        return Err("'unit_mutants' must be a non-empty list.".to_owned());
+    }
+    let mut seen_ids = BTreeSet::new();
+    for item in mutants {
+        if !is_valid_safe_id(&item.id) || !seen_ids.insert(item.id.clone()) {
+            return Err(format!(
+                "Invalid or duplicate unit mutant id: {:?}",
+                item.id
+            ));
+        }
+        if item.expect_test.trim().is_empty() {
+            return Err(format!(
+                "Unit mutant {:?} must declare a non-empty 'expect_test'.",
+                item.id
+            ));
+        }
+        if item.test_argv.is_empty() || item.test_argv.iter().any(|a| a.trim().is_empty()) {
+            return Err(format!("Invalid test_argv in unit mutant {:?}.", item.id));
+        }
+        let prog_base = Path::new(&item.test_argv[0])
+            .file_name()
+            .map_or("", |n| n.to_str().unwrap_or(""));
+        let has_cargo_test = item
+            .test_argv
+            .iter()
+            .skip(1)
+            .any(|a| a == "test" || a == "nextest");
+        let custom_pat = item
+            .expect_failure_output
+            .as_deref()
+            .filter(|s| !s.trim().is_empty());
+        if !is_mutant_runner_admitted(prog_base, has_cargo_test, custom_pat.is_some()) {
+            return Err(format!(
+                "Unit mutant {:?}: unrecognized test runner {:?}; use 'cargo test' or configure 'expect_failure_output'.",
+                item.id, item.test_argv[0]
+            ));
+        }
+        let src_path = resolve_inside(root, &item.source, false)?;
+        if !src_path.is_file() {
+            return Err(format!(
+                "Missing unit mutant source {:?} in {:?}.",
+                item.source, item.id
+            ));
+        }
+    }
+
+    let tmp = tempfile::Builder::new()
+        .prefix("openchrono-unit-mutants-")
+        .tempdir()
+        .map_err(|e| format!("Failed creating temporary directory: {e}"))?;
+    let shared_target = tmp.path().join("cargo-target");
+    fs::create_dir_all(&shared_target)
+        .map_err(|e| format!("Failed creating shared target dir: {e}"))?;
+    let target_str = shared_target.to_string_lossy().into_owned();
+    let env_pairs = [("CARGO_TARGET_DIR", target_str.as_str())];
+
+    let baseline_work = tmp.path().join("_baseline");
+    copy_workspace(root, &baseline_work)?;
+    let mut verified_cmds: BTreeSet<Vec<String>> = BTreeSet::new();
+    for item in mutants {
+        if verified_cmds.insert(item.test_argv.clone()) {
+            let res = run_bounded_command(&item.test_argv, &baseline_work, &env_pairs, 600)?;
+            if res.timed_out || res.exit_code != Some(0) {
+                return Err(format!(
+                    "Baseline unit tests failed before mutation ({}):\n{}",
+                    item.test_argv.join(" "),
+                    res.stderr.trim()
+                ));
+            }
+        }
+    }
+
+    for (idx, item) in mutants.iter().enumerate() {
+        let work = tmp.path().join(format!("mutant-{idx}"));
+        copy_workspace(root, &work)?;
+        apply_single_edit(
+            &work.join(&item.source),
+            &item.find,
+            &item.replace,
+            &format!("unit mutant {:?}", item.id),
+        )?;
+
+        let prog_base = Path::new(&item.test_argv[0])
+            .file_name()
+            .map_or("", |n| n.to_str().unwrap_or(""));
+        let has_cargo_test = item
+            .test_argv
+            .iter()
+            .skip(1)
+            .any(|a| a == "test" || a == "nextest");
+        let custom_pat = item
+            .expect_failure_output
+            .as_deref()
+            .filter(|s| !s.trim().is_empty());
+        let admitted = is_mutant_runner_admitted(prog_base, has_cargo_test, custom_pat.is_some());
+        let is_cargo = prog_base == "cargo" && has_cargo_test;
+
+        let res = run_bounded_command(&item.test_argv, &work, &env_pairs, 600)?;
+        let (runner_confirmed, named_failed) = inspect_mutant_test_output(
+            is_cargo,
+            custom_pat,
+            &item.expect_test,
+            &res.stdout,
+            &res.stderr,
+        );
+        let outcome = classify_mutant_process(
+            res.timed_out,
+            admitted,
+            res.exit_code == Some(0),
+            runner_confirmed,
+            named_failed,
+        );
+
+        if !is_mutant_killed(true, outcome) {
+            return Err(match outcome {
+                MutantRunOutcome::Passed => format!(
+                    "Surviving unit mutant {:?} ({}): unit tests still passed after mutation.",
+                    item.id, item.source
+                ),
+                MutantRunOutcome::CompileError => format!(
+                    "Unit mutant {:?} broke compilation instead of failing a test assertion:\n{}",
+                    item.id,
+                    res.stderr.trim()
+                ),
+                MutantRunOutcome::OtherTestFailed => format!(
+                    "Unit mutant {:?} failed tests, but expected test {:?} did not fail.",
+                    item.id, item.expect_test
+                ),
+                MutantRunOutcome::TimedOut => {
+                    format!("Unit mutant {:?} timed out.", item.id)
+                }
+                MutantRunOutcome::UnknownRunner => {
+                    format!("Unit mutant {:?}: unknown test runner.", item.id)
+                }
+                MutantRunOutcome::NamedTestFailed => unreachable!(),
+            });
+        }
+    }
+
+    if !decide_gate_coverage(mutants.len(), 0, 0) {
+        return Err("No unit mutants checked.".to_owned());
+    }
+    Ok(json!({ "mutants_killed": mutants.len() }))
+}
+
+// verus-boundary 5cb47a9f4d1b07663a1d62d88c59b6c09f94ec71ccfc90085491ba54e2a7f1c0 Loads strict gate configuration, dispatches selected gate actions, and verifies at least one gate ran via verified_selection::decide_gate_coverage.
+pub fn run_gates(root: &Path, config_rel: &str, action: &str) -> Result<GateSummary, String> {
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| format!("Project root directory does not exist: {e}"))?;
+    if !canonical_root.is_dir() {
+        return Err("Project root directory does not exist.".to_owned());
+    }
+    let cfg_path = resolve_inside(&canonical_root, config_rel, false)?;
+    if !cfg_path.is_file() {
+        return Err(format!("Missing backend gate configuration: {config_rel}"));
+    }
+    let raw_text =
+        fs::read_to_string(&cfg_path).map_err(|e| format!("Invalid UTF-8 in {config_rel}: {e}"))?;
+    let cfg: BackendGatesConfig =
+        parse_json_strict(&raw_text).map_err(|e| format!("Invalid config in {config_rel}: {e}"))?;
+    if cfg.schema != CONFIG_SCHEMA {
+        return Err(format!(
+            "Expected schema {CONFIG_SCHEMA:?} in {config_rel}, got {:?}.",
+            cfg.schema
+        ));
+    }
+
+    let mut results = Map::new();
+    let mut ran = 0usize;
+
+    if action == "all" || action == "boundaries" {
+        if let Some(sec) = &cfg.boundaries {
+            results.insert(
+                "boundaries".to_owned(),
+                check_boundaries(&canonical_root, sec)?,
+            );
+            ran += 1;
+        } else if action == "boundaries" {
+            return Err(format!(
+                "Section 'boundaries' is not configured in {config_rel}."
+            ));
+        }
+    }
+    if action == "all" || action == "boundary-flow" {
+        if let Some(sec) = &cfg.boundary_flow {
+            results.insert(
+                "boundary_flow".to_owned(),
+                check_boundary_flow(&canonical_root, sec)?,
+            );
+            ran += 1;
+        } else if action == "boundary-flow" {
+            return Err(format!(
+                "Section 'boundary_flow' is not configured in {config_rel}."
+            ));
+        }
+    }
+    if action == "all" || action == "proof-controls" {
+        if let Some(sec) = &cfg.proof_controls {
+            results.insert(
+                "proof_controls".to_owned(),
+                check_proof_controls(&canonical_root, sec)?,
+            );
+            ran += 1;
+        } else if action == "proof-controls" {
+            return Err(format!(
+                "Section 'proof_controls' is not configured in {config_rel}."
+            ));
+        }
+    }
+    if action == "all" || action == "unit-mutants" {
+        if let Some(sec) = &cfg.unit_mutants {
+            results.insert(
+                "unit_mutants".to_owned(),
+                check_unit_mutants(&canonical_root, sec)?,
+            );
+            ran += 1;
+        } else if action == "unit-mutants" {
+            return Err(format!(
+                "Section 'unit_mutants' is not configured in {config_rel}."
+            ));
+        }
+    }
+
+    if !decide_gate_coverage(ran, 0, 0) {
+        return Err(format!(
+            "No backend gates configured for action {action:?} in {config_rel}."
+        ));
+    }
+
+    Ok(GateSummary {
+        action: action.to_owned(),
+        results,
+        schema: RESULT_SCHEMA,
+        status: "passed",
+    })
+}
+
+// verus-boundary 806f003f47753cfd31a40b2d02102e169b0e4ccd17aa934c12be07d1d7de2ff7 Parses `openchrono gates` CLI arguments, invokes `run_gates` (backed by verified_selection::decide_gate_coverage), and prints deterministic JSON results to stdout/stderr.
+pub fn cli_main(args: &[String]) -> ExitCode {
+    let mut action: Option<String> = None;
+    let mut config = ".chrono-harness/backend-gates.json".to_owned();
+    let mut root = ".".to_owned();
+
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--help" || arg == "-h" {
+            println!(
+                "Usage: openchrono gates <all | boundaries | boundary-flow | proof-controls | unit-mutants> [--config PATH] [--root PATH]"
+            );
+            return ExitCode::SUCCESS;
+        } else if arg == "--config" {
+            let Some(val) = args.get(i + 1) else {
+                eprintln!("Missing value for --config");
+                return ExitCode::from(2);
+            };
+            config = val.clone();
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--config=") {
+            config = val.to_owned();
+            i += 1;
+        } else if arg == "--root" {
+            let Some(val) = args.get(i + 1) else {
+                eprintln!("Missing value for --root");
+                return ExitCode::from(2);
+            };
+            root = val.clone();
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--root=") {
+            root = val.to_owned();
+            i += 1;
+        } else if !arg.starts_with('-') && action.is_none() {
+            action = Some(arg.clone());
+            i += 1;
+        } else {
+            eprintln!("Unexpected argument for `openchrono gates`: {arg}");
+            return ExitCode::from(2);
+        }
+    }
+
+    let Some(act) = action else {
+        eprintln!(
+            "Missing gate action. Expected one of: all, boundaries, boundary-flow, proof-controls, unit-mutants."
+        );
+        return ExitCode::from(2);
+    };
+    if !matches!(
+        act.as_str(),
+        "all" | "boundaries" | "boundary-flow" | "proof-controls" | "unit-mutants"
+    ) {
+        eprintln!("Unsupported gate action: {act}");
+        return ExitCode::from(2);
+    }
+
+    match run_gates(Path::new(&root), &config, &act) {
+        Ok(summary) => {
+            println!(
+                "{}",
+                serde_json::to_string(&summary).unwrap_or_else(|_| "{}".to_owned())
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            let payload = json!({
+                "action": act,
+                "error": err,
+                "schema": RESULT_SCHEMA,
+                "status": "failed",
+            });
+            eprintln!("{payload}");
+            ExitCode::from(1)
+        }
+    }
+}

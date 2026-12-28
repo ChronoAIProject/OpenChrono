@@ -8,11 +8,16 @@ updates:
     package-ecosystem: github-actions
     schedule:
       interval: daily
-  - directory: /crates/openchrono
-    package-ecosystem: cargo
-    schedule:
-      interval: daily
-  - directory: /crates/openchrono-tests
+  - directories:
+      - /crates/openchrono
+      - /crates/openchrono-tests
+    groups:
+      cargo:
+        patterns:
+          - "*"
+    ignore:
+      - dependency-name: "vstd"
+      - dependency-name: "verus_*"
     package-ecosystem: cargo
     schedule:
       interval: daily

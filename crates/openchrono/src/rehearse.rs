@@ -549,7 +549,7 @@ fn send_rehearsal_request(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-// verus-boundary 11b6cda0bf8d5374f70dbe1cfc4c49e139210862a17ddd22845132e4de089c56 Validates local Unix-socket Docker context via verified_receipts::admit_local_docker_context, Buildx builder, Compose isolation model, readiness via verified_receipts::admit_rehearsal_readiness, optimistic-concurrency exchange via verified_receipts::admit_rehearsal_exchange, and explicit `docker compose down` cleanup.
+// verus-boundary 00b2e904907b060dfb6b8c7af5596ac41ea405726bf197bd211d2c87b6f2b89c Validates local Unix-socket Docker context via verified_receipts::admit_local_docker_context, Buildx builder, Compose isolation model, readiness via verified_receipts::admit_rehearsal_readiness, optimistic-concurrency exchange via verified_receipts::admit_rehearsal_exchange, and explicit `docker compose down` cleanup.
 pub fn execute_rehearsal_with_tools(
     checkout_arg: &Path,
     run_image: Option<&str>,
@@ -566,11 +566,6 @@ pub fn execute_rehearsal_with_tools(
 
     let no_docker_host = !std::env::var_os("DOCKER_HOST").is_some_and(|v| !v.is_empty());
     let no_buildx_override = !std::env::var_os("BUILDX_BUILDER").is_some_and(|v| !v.is_empty());
-    if !no_docker_host || !no_buildx_override {
-        return Err(
-            "Select a local Docker context without endpoint or builder overrides".to_owned(),
-        );
-    }
 
     let (ctx_rc, ctx_out, ctx_err) = run_tool(
         &[
@@ -582,7 +577,7 @@ pub fn execute_rehearsal_with_tools(
         None,
     )?;
     let context = ctx_out.trim().to_owned();
-    let (insp_rc, insp_out, insp_err) = if ctx_rc == 0 && !context.is_empty() {
+    let (insp_rc, insp_out, insp_err) = if !context.is_empty() {
         run_tool(
             &[
                 docker_bin.to_owned(),
@@ -617,6 +612,11 @@ pub fn execute_rehearsal_with_tools(
         single_ctx,
         unix_host,
     ) {
+        if !no_docker_host || !no_buildx_override {
+            return Err(
+                "Select a local Docker context without endpoint or builder overrides".to_owned(),
+            );
+        }
         let detail = if !ctx_err.trim().is_empty() {
             &ctx_err
         } else {

@@ -1268,3 +1268,507 @@ esac
     assert!(!summary.to_string().contains("/errors/404"));
     assert_eq!(summary["withheld_fields"]["route"], 1);
 }
+
+/// Per-fact end-to-end tests for `openchrono logs` (`#34`).
+///
+/// Documented logical implications where one extracted fact cannot flip an invalid input alone:
+/// - `ConnectionFacts::has_credential_source`: `logs.rs` extracts `source_is_personal` and
+///   `source_is_explicitly_allowed_org` from `source_opt`, so when `credential_source` is absent
+///   both role booleans are also `false`.
+/// - `PersonGrantFacts::is_object_with_target_app`: when a grant entry is not a JSON object (or
+///   `target.app_id` is absent), `is_current_person_grant` sets `app_id_matches`,
+///   `is_person_principal`, `grant_id_valid`, `version_positive` and `schema_is_v2` to `false`.
+/// - `ViewerAccountFacts::grants_is_array`: `has_viewer_or_operator_role` is only set inside the
+///   `if let Some(grants_arr) = access.get("grants").and_then(Value::as_array)` loop, so a
+///   non-array `grants` field always leaves `has_viewer_or_operator_role == false`.
+#[test]
+fn every_extracted_fact_in_logs_is_enforced_end_to_end_issue_34() {
+    // 1. `LogReadPlanFacts`: exercise passing `--pod` and `--pod --previous` live reads
+    //    (`is_live=false`, `has_nonempty_pod=false`, `pod_matches_service=false`) and
+    //    every distinct history selector / fractional-second window error.
+    let mut hp = LogsHarness::new();
+    let live_pod = hp.invoke_ok(&["live", "--pod", "api-a"]);
+    assert_eq!(live_pod["observed"], 1);
+
+    hp.result = json!({
+        "service": "api",
+        "previous": true,
+        "pods": [{
+            "pod": "api-a",
+            "uid": "pod-uid-1",
+            "app_restarts": 1,
+            "logs": PRIVATE
+        }]
+    });
+    let live_prev = hp.invoke_ok(&["live", "--pod", "api-a", "--previous"]);
+    assert_eq!(live_prev["observed"], 1);
+
+    assert_eq!(
+        hp.invoke_err(&["history", "--end", END], 1, None),
+        "Stopped: history requires a start and end without pod selectors\n"
+    );
+    assert_eq!(
+        hp.invoke_err(&["history", "--start", START], 1, None),
+        "Stopped: history requires a start and end without pod selectors\n"
+    );
+    assert_eq!(
+        hp.invoke_err(
+            &["history", "--start", "2026-01-10T09:00:00.5Z", "--end", END],
+            1,
+            None
+        ),
+        "Stopped: use whole UTC seconds and a positive window of at most 31 days\n"
+    );
+    assert_eq!(
+        hp.invoke_err(
+            &[
+                "history",
+                "--start",
+                START,
+                "--end",
+                "2026-01-10T09:05:00.5Z"
+            ],
+            1,
+            None
+        ),
+        "Stopped: use whole UTC seconds and a positive window of at most 31 days\n"
+    );
+
+    // 2. `AgentIdentityFacts`: change one `whoami` field at a time.
+    let base_user = LogsHarness::new().user;
+    for (label, mutate_user) in [
+        (
+            "credential_not_agent_key",
+            Box::new(|u: &mut Value| u["credential_type"] = json!("session"))
+                as Box<dyn Fn(&mut Value)>,
+        ),
+        (
+            "agent_key_id_mismatch",
+            Box::new(|u| u["agent_key_id"] = json!("other-key")),
+        ),
+        (
+            "invalid_service_id_format",
+            Box::new(|u| u["allowed_service_ids"] = json!(["bad/id"])),
+        ),
+        (
+            "missing_allow_all_services_grant_field",
+            Box::new(|u| {
+                u.as_object_mut().unwrap().remove("allow_all_services");
+            }),
+        ),
+    ] {
+        let mut h = LogsHarness::new();
+        let mut u = base_user.clone();
+        mutate_user(&mut u);
+        h.user = u;
+        let err = h.invoke_err(&["check"], 1, None);
+        assert!(
+            !err.is_empty() && h.commands.len() == 1,
+            "AgentIdentityFacts case {label} did not stop at whoami: {err}"
+        );
+    }
+
+    // 3. `ConnectionFacts`: 0 matches, 2 matches, online node binding, and every single-field refusal.
+    {
+        let mut h0 = LogsHarness::new();
+        h0.rows.clear();
+        assert_eq!(
+            h0.invoke_err(&["check"], 1, None),
+            "Stopped: no matching chrono-cd connection visible in production NyxID\n"
+        );
+
+        let mut h2 = LogsHarness::new();
+        let mut second = configured_conn();
+        second["id"] = json!("connection-b");
+        h2.rows = vec![configured_conn(), second];
+        assert_eq!(
+            h2.invoke_err(&["check"], 1, None),
+            "Stopped: multiple chrono-cd connections, ask which one to use\n"
+        );
+
+        // Online node binding passes (`node_is_online=false` would break this valid case).
+        let mut h_online = LogsHarness::new();
+        let mut online_conn = configured_conn();
+        online_conn["node_id"] = json!("node-1");
+        online_conn["node_status"] = json!("online");
+        h_online.rows = vec![online_conn];
+        assert_eq!(h_online.invoke_ok(&["check"])["connection"], "present");
+    }
+
+    for (label, unrestricted, mutate_conn, expected_msg) in [
+        (
+            "invalid_connection_id",
+            true,
+            Box::new(|c: &mut Value| c["id"] = json!("bad/id")) as Box<dyn Fn(&mut Value)>,
+            "cannot verify the selected chrono-cd connection or grant",
+        ),
+        (
+            "non_http_service_type",
+            false,
+            Box::new(|c| c["service_type"] = json!("grpc")),
+            "cannot verify the selected chrono-cd connection or grant",
+        ),
+        (
+            "is_active_false",
+            false,
+            Box::new(|c| c["is_active"] = json!(false)),
+            "chrono-cd connection is not ready",
+        ),
+        (
+            "status_not_active",
+            false,
+            Box::new(|c| c["status"] = json!("disabled")),
+            "chrono-cd connection is not ready",
+        ),
+        (
+            "credential_missing_true",
+            false,
+            Box::new(|c| c["credential_missing"] = json!(true)),
+            "chrono-cd connection is not ready",
+        ),
+        (
+            "connected_false",
+            false,
+            Box::new(|c| c["connected"] = json!(false)),
+            "chrono-cd connection is not ready",
+        ),
+        (
+            "connection_status_broken",
+            false,
+            Box::new(|c| c["connection_status"] = json!("disconnected")),
+            "chrono-cd connection is not ready",
+        ),
+        (
+            "missing_credential_source",
+            false,
+            Box::new(|c| {
+                c.as_object_mut().unwrap().remove("credential_source");
+            }),
+            "connection access is unavailable",
+        ),
+        (
+            "personal_source_allowed_false",
+            false,
+            Box::new(|c| c["credential_source"] = json!({"type": "personal", "allowed": false})),
+            "connection access is unavailable",
+        ),
+        (
+            "org_source_without_explicit_allowed_true",
+            false,
+            Box::new(|c| c["credential_source"] = json!({"type": "org"})),
+            "connection access is unavailable",
+        ),
+        (
+            "unknown_credential_source_type_allowed_true",
+            false,
+            Box::new(|c| c["credential_source"] = json!({"type": "service", "allowed": true})),
+            "connection access is unavailable",
+        ),
+        (
+            "bound_node_offline",
+            false,
+            Box::new(|c| {
+                c["node_id"] = json!("node-1");
+                c["node_status"] = json!("offline");
+            }),
+            "connection node is unavailable",
+        ),
+    ] {
+        let mut h = LogsHarness::new();
+        if unrestricted {
+            h.user["allow_all_services"] = json!(true);
+            h.user["allowed_service_ids"] = json!([]);
+        }
+        let mut conn = configured_conn();
+        mutate_conn(&mut conn);
+        h.rows = vec![conn];
+        let err = h.invoke_err(&["check"], 1, None);
+        assert!(
+            err.contains(expected_msg),
+            "ConnectionFacts case {label} expected '{expected_msg}', got: {err}"
+        );
+        assert_eq!(h.commands.len(), 2, "case {label} must stop before proxy");
+    }
+
+    // 4. `admit_non_viewer_account`: subject mismatch and owner_type mismatch.
+    {
+        let mut h_subj = LogsHarness::new();
+        h_subj.account["subject"] = json!("other-subject");
+        assert!(
+            h_subj
+                .invoke_err(&["check"], 1, None)
+                .contains("chrono-cd account or scope mismatch")
+        );
+
+        let mut h_kind = LogsHarness::new();
+        h_kind.account["owner_type"] = json!("org");
+        assert!(
+            h_kind
+                .invoke_err(&["check"], 1, None)
+                .contains("chrono-cd account or scope mismatch")
+        );
+    }
+
+    // 5. `AppIdentityFacts` (full mode + internal scope).
+    {
+        // Valid optional `cluster` passes.
+        let mut h_cluster_ok = LogsHarness::new();
+        h_cluster_ok.app["cluster"] = json!("cluster-a");
+        assert_eq!(h_cluster_ok.invoke_ok(&["check"])["app"], "matched");
+
+        for (label, pin_app_id, mutate_h) in [
+            (
+                "invalid_app_id_format",
+                false,
+                Box::new(|h: &mut LogsHarness| h.app["app_id"] = json!("bad/id"))
+                    as Box<dyn Fn(&mut LogsHarness)>,
+            ),
+            (
+                "app_id_mismatch_pinned_target",
+                true,
+                Box::new(|h| h.app["app_id"] = json!("other-valid-id")),
+            ),
+            (
+                "project_mismatch",
+                false,
+                Box::new(|h| h.app["project"] = json!("other-project")),
+            ),
+            (
+                "app_name_mismatch",
+                false,
+                Box::new(|h| h.app["name"] = json!("other-app")),
+            ),
+            (
+                "extra_unallowed_full_key",
+                false,
+                Box::new(|h| h.app["unexpected"] = json!(true)),
+            ),
+            (
+                "invalid_cluster_identifier",
+                false,
+                Box::new(|h| h.app["cluster"] = json!("bad/cluster")),
+            ),
+            (
+                "owner_mismatch",
+                false,
+                Box::new(|h| h.app["owner"] = json!("other-owner")),
+            ),
+            (
+                "invalid_dns_namespace_matching_access",
+                false,
+                Box::new(|h| {
+                    h.app["namespace"] = json!("BAD_NS");
+                    h.account["namespace"] = json!("BAD_NS");
+                }),
+            ),
+            (
+                "namespace_disagrees_with_account",
+                false,
+                Box::new(|h| h.app["namespace"] = json!("other-ns")),
+            ),
+        ] {
+            let mut h = LogsHarness::new();
+            if pin_app_id {
+                h.target["app_id"] = json!("catalog-id");
+            }
+            mutate_h(&mut h);
+            let err = h.invoke_err(&["check"], 1, None);
+            assert!(
+                err.contains("app identity mismatch")
+                    || err.contains("app owner or namespace mismatch"),
+                "AppIdentityFacts full case {label} unexpected error: {err}"
+            );
+        }
+
+        // Internal scope where `app.namespace == account.namespace` ("other-ns") while
+        // `target.bound_namespace` is "example": kills BOTH `is_internal_scope=false`
+        // and `internal_bound_namespace_matches=true`.
+        let mut h_int = LogsHarness::new();
+        h_int.target["scope"] = json!("internal:example");
+        h_int.target["bound_namespace"] = json!("example");
+        h_int.target["app_id"] = json!("catalog-id");
+        h_int.user["allow_all_services"] = json!(true);
+        h_int.user["allowed_service_ids"] = json!([]);
+        h_int.rows[0]["credential_source"] = json!({"type": "org", "allowed": true});
+        h_int.account["owner_type"] = json!("internal");
+        h_int.account["namespace"] = json!("other-ns");
+        h_int.app["owner"] = json!("internal:example");
+        h_int.app["namespace"] = json!("other-ns");
+        let err_int = h_int.invoke_err(&["check"], 1, None);
+        assert!(
+            err_int.contains("app owner or namespace mismatch"),
+            "got: {err_int}"
+        );
+    }
+
+    // 6. `PersonGrantFacts`, `ViewerAccountFacts` and viewer-mode `AppIdentityFacts`.
+    let make_valid_viewer = || {
+        let mut hv = LogsHarness::new();
+        hv.target["scope"] = json!("org:example");
+        hv.target["app_id"] = json!("viewer-app");
+        hv.target["viewer"] = json!(true);
+        hv.account = json!({
+            "org_id": "example",
+            "app_id": "viewer-app",
+            "permissions": viewer_permissions(),
+            "grants": [grant_view("viewer-app", "viewer")]
+        });
+        hv.app = json!({
+            "app_id": "viewer-app",
+            "name": "catalog",
+            "project": "sample",
+            "generation": 3,
+            "revision": 12,
+            "services": ["api"]
+        });
+        hv
+    };
+    assert_eq!(make_valid_viewer().invoke_ok(&["check"])["app"], "matched");
+
+    for (label, mutate_viewer) in [
+        // `PersonGrantFacts` single-field mutations
+        (
+            "grant_not_object",
+            Box::new(|h: &mut LogsHarness| h.account["grants"] = json!(["not-an-object"]))
+                as Box<dyn Fn(&mut LogsHarness)>,
+        ),
+        (
+            "grant_app_id_mismatch",
+            Box::new(|h| h.account["grants"][0]["app_id"] = json!("other-app")),
+        ),
+        (
+            "grant_principal_not_person",
+            Box::new(|h| h.account["grants"][0]["principal_type"] = json!("service")),
+        ),
+        (
+            "grant_principal_id_mismatch",
+            Box::new(|h| h.account["grants"][0]["principal_id"] = json!("other-person")),
+        ),
+        (
+            "grant_id_invalid",
+            Box::new(|h| h.account["grants"][0]["id"] = json!("bad/grant")),
+        ),
+        (
+            "grant_version_zero",
+            Box::new(|h| h.account["grants"][0]["version"] = json!(0)),
+        ),
+        (
+            "grant_schema_not_v2",
+            Box::new(|h| h.account["grants"][0]["schema_version"] = json!(1)),
+        ),
+        (
+            "grant_expired_flag_true",
+            Box::new(|h| h.account["grants"][0]["expired"] = json!(true)),
+        ),
+        (
+            "grant_expires_at_in_past",
+            Box::new(|h| h.account["grants"][0]["expires_at"] = json!("2026-01-10T08:59:59Z")),
+        ),
+        (
+            "grant_unknown_role",
+            Box::new(|h| h.account["grants"][0]["role"] = json!("unknown_role")),
+        ),
+        // `ViewerAccountFacts` single-field mutations
+        (
+            "viewer_role_only_editor",
+            Box::new(|h| h.account["grants"] = json!([grant_view("viewer-app", "editor")])),
+        ),
+        (
+            "viewer_duplicate_grant_id_after_valid_viewer",
+            Box::new(|h| {
+                let g1 = grant_view("viewer-app", "viewer");
+                let g2 = grant_view("viewer-app", "viewer");
+                h.account["grants"] = json!([g1, g2]);
+            }),
+        ),
+        (
+            "viewer_grants_not_array",
+            Box::new(|h| h.account["grants"] = json!({})),
+        ),
+        (
+            "viewer_account_extra_key",
+            Box::new(|h| h.account["extra"] = json!(1)),
+        ),
+        (
+            "viewer_account_org_id_mismatch",
+            Box::new(|h| h.account["org_id"] = json!("other-org")),
+        ),
+        (
+            "viewer_account_app_id_mismatch",
+            Box::new(|h| h.account["app_id"] = json!("other-app")),
+        ),
+        (
+            "viewer_permissions_contain_non_string",
+            Box::new(|h| {
+                let mut perms: Vec<Value> =
+                    viewer_permissions().into_iter().map(|s| json!(s)).collect();
+                perms.push(json!(99));
+                h.account["permissions"] = Value::Array(perms);
+            }),
+        ),
+        (
+            "viewer_missing_account_self_perm",
+            Box::new(|h| {
+                let perms: Vec<&str> = viewer_permissions()
+                    .into_iter()
+                    .filter(|p| *p != "account.self")
+                    .collect();
+                h.account["permissions"] = json!(perms);
+            }),
+        ),
+        (
+            "viewer_missing_app_view_perm",
+            Box::new(|h| {
+                let perms: Vec<&str> = viewer_permissions()
+                    .into_iter()
+                    .filter(|p| *p != "app.view")
+                    .collect();
+                h.account["permissions"] = json!(perms);
+            }),
+        ),
+        (
+            "viewer_missing_logs_read_perm",
+            Box::new(|h| {
+                let perms: Vec<&str> = viewer_permissions()
+                    .into_iter()
+                    .filter(|p| *p != "logs.read")
+                    .collect();
+                h.account["permissions"] = json!(perms);
+            }),
+        ),
+        // Viewer-mode `AppIdentityFacts` single-field mutations
+        (
+            "viewer_app_extra_key",
+            Box::new(|h| h.app["extra"] = json!(1)),
+        ),
+        (
+            "viewer_app_generation_zero",
+            Box::new(|h| h.app["generation"] = json!(0)),
+        ),
+        (
+            "viewer_app_revision_zero",
+            Box::new(|h| h.app["revision"] = json!(0)),
+        ),
+        (
+            "viewer_app_services_missing_target",
+            Box::new(|h| h.app["services"] = json!(["worker"])),
+        ),
+        (
+            "viewer_app_services_duplicate",
+            Box::new(|h| h.app["services"] = json!(["api", "api"])),
+        ),
+        (
+            "viewer_app_services_invalid_dns",
+            Box::new(|h| h.app["services"] = json!(["BAD_SVC"])),
+        ),
+    ] {
+        let mut hv = make_valid_viewer();
+        mutate_viewer(&mut hv);
+        let err = hv.invoke_err(&["check"], 1, None);
+        assert!(
+            err.contains("no matching app viewer grant for logs")
+                || err.contains("expected a restricted app view"),
+            "Viewer/Grant case {label} unexpected error: {err}"
+        );
+    }
+}

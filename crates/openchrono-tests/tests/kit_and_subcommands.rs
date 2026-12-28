@@ -602,6 +602,10 @@ fn single_field_compose_model_mutations_are_all_refused_issue_13() {
             Box::new(|m| m["services"]["fake-idp"]["volumes"] = json!({})),
         ),
         (
+            "mongo_volumes_not_array",
+            Box::new(|m| m["services"]["mongo"]["volumes"] = json!({})),
+        ),
+        (
             "idp_volumes_empty",
             Box::new(|m| m["services"]["fake-idp"]["volumes"] = json!([])),
         ),
@@ -615,6 +619,10 @@ fn single_field_compose_model_mutations_are_all_refused_issue_13() {
         (
             "cd_ports_not_array",
             Box::new(|m| m["services"]["chrono-cd"]["ports"] = json!({})),
+        ),
+        (
+            "mongo_ports_not_array",
+            Box::new(|m| m["services"]["mongo"]["ports"] = json!({})),
         ),
         (
             "cd_port_non_loopback",
@@ -2306,4 +2314,1093 @@ fn write_permission_workflow_jobs_build_base_commit_without_tokens_issue_37() {
             "counterexample {bad_label} expected '{expected_err}', got: {err}"
         );
     }
+}
+
+/// Per-fact end-to-end tests for `openchrono rehearse`, `openchrono kit` and `openchrono verus` (`#34`).
+///
+/// Documented logical implications where one extracted fact cannot flip an invalid input alone:
+/// - `ComposeModelFacts::is_top_object`: when `config.as_object()` is `None`, `project_name_matches`,
+///   `single_default_network` and `exact_three_services` are also `false`.
+/// - `admit_local_docker_context::context_nonempty`: when `docker context show` outputs an empty
+///   string, `execute_rehearsal_with_tools` skips `docker context inspect`, leaving
+///   `inspect_ok == false`, `single_context_entry == false` and `host_is_unix_socket == false`.
+/// - `PluginManifestFacts::root_has_nonempty_version`: `claude_version_matches_root` requires
+///   `version_opt.is_some() && ...`, so an empty or missing `plugin.json` version also sets
+///   `claude_version_matches_root == false`.
+#[test]
+fn every_extracted_fact_in_rehearse_kit_and_verus_is_enforced_issue_34() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // 1. `DockerBuilderFacts::endpoint_nodes`: 0 endpoints and 2 matching endpoints must both fail.
+    assert!(!is_integrated_docker_builder(
+        "Name: default\nDriver: docker\nNodes:\n",
+        "desktop-linux"
+    ));
+    assert!(!is_integrated_docker_builder(
+        "Name: default\nDriver: docker\nNodes:\nEndpoint: desktop-linux\nEndpoint: desktop-linux\n",
+        "desktop-linux"
+    ));
+
+    // 2. `admit_local_docker_context`, `admit_rehearsal_readiness` and all 19 `RehearsalExchangeFacts`
+    //    (#34 table: local Docker context, stale generation rejected, final image and digest right).
+    let bin = ensure_openchrono_built_for_subcommands();
+    let tmp = tempfile::tempdir().unwrap();
+    let cd_dir = tmp.path().join("chrono-cd");
+    fs::create_dir_all(cd_dir.join("dev")).unwrap();
+    fs::write(cd_dir.join("docker-compose.yml"), "services: {}\n").unwrap();
+    fs::write(cd_dir.join("dev/idp-seed.json"), "{}\n").unwrap();
+    let cd_canon = cd_dir.canonicalize().unwrap();
+    let state_dir = tmp.path().join("rehearse_state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let fake_docker = bin_dir.join("docker");
+    let fake_curl = bin_dir.join("curl");
+    let image = format!("ghcr.io/chronoai/preview@sha256:{}", "a".repeat(64));
+    let digest = format!("sha256:{}", "a".repeat(64));
+
+    fs::write(
+        &fake_docker,
+        format!(
+            r#"#!/bin/sh
+CD_ROOT={:?}
+S={:?}
+mode=""
+[ -f "$S/docker_mode" ] && mode=$(cat "$S/docker_mode")
+if [ "$1" = "context" ] && [ "$2" = "show" ]; then
+  case "$mode" in
+    ctx_show_fail) echo "desktop-linux"; exit 1 ;;
+    ctx_empty) printf '\n'; exit 0 ;;
+    *) echo "desktop-linux"; exit 0 ;;
+  esac
+fi
+if [ "$1" = "context" ] && [ "$2" = "inspect" ]; then
+  case "$mode" in
+    inspect_fail)
+      printf '[{{"Endpoints":{{"docker":{{"Host":"unix:///var/run/docker.sock"}}}}}}]\n'
+      exit 1
+      ;;
+    two_contexts)
+      printf '[{{"Endpoints":{{"docker":{{"Host":"unix:///var/run/docker.sock"}}}}}},{{"Endpoints":{{"docker":{{"Host":"unix:///var/run/docker.sock"}}}}}}]\n'
+      exit 0
+      ;;
+    tcp_host)
+      printf '[{{"Endpoints":{{"docker":{{"Host":"tcp://198.51.100.10:2376"}}}}}}]\n'
+      exit 0
+      ;;
+    *)
+      printf '[{{"Endpoints":{{"docker":{{"Host":"unix:///var/run/docker.sock"}}}}}}]\n'
+      exit 0
+      ;;
+  esac
+fi
+if [ "$3" = "buildx" ] && [ "$4" = "inspect" ]; then
+  printf 'Name: default\nDriver: docker\nNodes:\nEndpoint: desktop-linux\n'
+  exit 0
+fi
+if [ "$3" = "ps" ]; then
+  exit 0
+fi
+if [ "$3" = "compose" ]; then
+  proj=""
+  sub=""
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "-p" ]; then proj="$a"; fi
+    case "$a" in config|up|port|down) sub="$a" ;; esac
+    prev="$a"
+  done
+  case "$sub" in
+    config)
+      cat <<EOF
+{{"name":"$proj","networks":{{"default":{{"name":"${{proj}}_default","external":false}}}},"services":{{"chrono-cd":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile"}},"ports":[{{"host_ip":"127.0.0.1","target":8080,"published":null}}],"environment":{{"CHRONO_CD_KUBE_BACKEND":"fake","CHRONO_CD_ATLAS_BACKEND":"fake","NYXID_BASE_URL":"http://fake-idp:9000","CHRONO_CD_MONGODB_URI":"mongodb://mongo:27017"}}}},"fake-idp":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile.fake-idp"}},"ports":[{{"host_ip":"127.0.0.1","target":9000,"published":null}}],"volumes":[{{"type":"bind","source":"$CD_ROOT/dev","target":"/seed","read_only":true}}]}},"mongo":{{"image":"mongo:7"}}}}}}
+EOF
+      exit 0
+      ;;
+    up) exit 0 ;;
+    port)
+      for last; do :; done
+      if [ "$last" = "8080" ]; then echo "127.0.0.1:48080"; else echo "127.0.0.1:49000"; fi
+      exit 0
+      ;;
+    down) exit 0 ;;
+  esac
+fi
+exit 1
+"#,
+            cd_canon.to_str().unwrap(),
+            state_dir.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_docker, fs::Permissions::from_mode(0o755)).unwrap();
+
+    fs::write(
+        &fake_curl,
+        format!(
+            r#"#!/bin/sh
+S={:?}
+IMG={:?}
+DIG={:?}
+cmode=""
+[ -f "$S/curl_mode" ] && cmode=$(cat "$S/curl_mode")
+out=""
+method="GET"
+url=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--output" ]; then out="$a"; fi
+  if [ "$prev" = "--request" ]; then method="$a"; fi
+  case "$a" in http://*) url="$a" ;; esac
+  prev="$a"
+done
+case "$url" in
+  */.well-known/jwks.json)
+    [ "$cmode" = "jwks_fail" ] && exit 22
+    printf '{{}}\n'
+    exit 0
+    ;;
+  */readyz)
+    if [ "$cmode" = "ready_exit_fail" ]; then
+      printf '{{"status":"ok"}}\n'
+      exit 22
+    fi
+    if [ "$cmode" = "ready_status_bad" ]; then
+      printf '{{"status":"starting"}}\n'
+      exit 0
+    fi
+    printf '{{"status":"ok"}}\n'
+    exit 0
+    ;;
+  */dev/token)
+    printf '{{"token":"synthetic-rehearsal-session"}}\n'
+    exit 0
+    ;;
+esac
+cat >/dev/null
+case "$method $url" in
+  "GET "*/api/v1/account)
+    can_dep="true"
+    is_adm="false"
+    [ "$cmode" = "account_cannot_deploy" ] && can_dep="false"
+    [ "$cmode" = "account_is_admin" ] && is_adm="true"
+    printf '{{"can_deploy":%s,"is_admin":%s}}' "$can_dep" "$is_adm" > "$out"
+    printf '200'
+    ;;
+  "GET "*/api/v1/projects/rehearsal/apps/preview/status)
+    if [ "$cmode" = "status_empty_phase" ]; then
+      printf '{{"phase":"","services":{{"web":{{"pods":[{{"name":"web-0"}}]}}}}}}' > "$out"
+    elif [ "$cmode" = "status_pods_not_array" ]; then
+      printf '{{"phase":"Running","services":{{"web":{{"pods":null}}}}}}' > "$out"
+    else
+      printf '{{"phase":"Running","services":{{"web":{{"pods":[{{"name":"web-0"}}]}}}}}}' > "$out"
+    fi
+    printf '200'
+    ;;
+  "GET "*/api/v1/projects/rehearsal/apps/preview)
+    if [ ! -f "$S/get_seen" ]; then
+      echo 1 > "$S/get_seen"
+      err_code="app_not_found"
+      [ "$cmode" = "missing_wrong_error" ] && err_code="internal_error"
+      printf '{{"error":"%s"}}' "$err_code" > "$out"
+      printf '404'
+    else
+      fgen=2
+      fowner="person:dev-user"
+      fproj="rehearsal"
+      fname="preview"
+      fimg="$IMG"
+      fdig="$DIG"
+      fhealth="/healthz"
+      froutes='["/"]'
+      fport=8080
+      case "$cmode" in
+        final_gen_bad) fgen=1 ;;
+        final_owner_bad) fowner="person:other-user" ;;
+        final_project_bad) fproj="other" ;;
+        final_name_bad) fname="other" ;;
+        final_image_bad) fimg="ghcr.io/chronoai/other@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ;;
+        final_digest_bad) fdig="sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ;;
+        final_health_bad) fhealth="/ready" ;;
+        final_routes_bad) froutes='["/v2"]' ;;
+        final_port_bad) fport=9090 ;;
+      esac
+      printf '{{"generation":%d,"owner":"%s","project":"%s","name":"%s","spec":{{"services":{{"web":{{"image":"%s","image_digest":"%s","health_path":"%s","routes":%s,"port":%d}}}}}}}}' \
+        "$fgen" "$fowner" "$fproj" "$fname" "$fimg" "$fdig" "$fhealth" "$froutes" "$fport" > "$out"
+      printf '200'
+    fi
+    ;;
+  "PUT "*/api/v1/projects/rehearsal/apps/preview)
+    cgen=1
+    cproj="rehearsal"
+    cname="preview"
+    case "$cmode" in
+      created_gen_bad) cgen=2 ;;
+      created_project_bad) cproj="other" ;;
+      created_name_bad) cname="other" ;;
+    esac
+    printf '{{"generation":%d,"owner":"person:dev-user","project":"%s","name":"%s"}}' "$cgen" "$cproj" "$cname" > "$out"
+    printf '201'
+    ;;
+  "PATCH "*/api/v1/projects/rehearsal/apps/preview)
+    if [ ! -f "$S/patch_seen" ]; then
+      echo 1 > "$S/patch_seen"
+      ugen=2
+      [ "$cmode" = "updated_gen_bad" ] && ugen=1
+      printf '{{"generation":%d}}' "$ugen" > "$out"
+      printf '200'
+    else
+      serr="stale_generation"
+      [ "$cmode" = "stale_wrong_error" ] && serr="other_conflict"
+      printf '{{"error":"%s"}}' "$serr" > "$out"
+      printf '409'
+    fi
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+"#,
+            state_dir.to_str().unwrap(),
+            image,
+            digest
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_curl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let clean_rehearsal_evidence = |tmp_dir: &Path| {
+        if let Ok(entries) = fs::read_dir(tmp_dir) {
+            for ent in entries.flatten() {
+                if ent
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("chrono-rehearse.")
+                {
+                    let _ = fs::remove_dir_all(ent.path());
+                }
+            }
+        }
+    };
+    let stage_tmp = tempfile::tempdir().unwrap();
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let test_path = format!("{}:{orig_path}", bin_dir.display());
+
+    // Baseline rehearsal run passes.
+    let ok_run = Command::new(&bin)
+        .args(["rehearse", "--run", cd_canon.to_str().unwrap(), &image])
+        .env("PATH", &test_path)
+        .env("TMPDIR", stage_tmp.path())
+        .env_remove("DOCKER_HOST")
+        .env_remove("BUILDX_BUILDER")
+        .output()
+        .unwrap();
+    assert!(
+        ok_run.status.success(),
+        "baseline rehearsal failed: {}",
+        String::from_utf8_lossy(&ok_run.stderr)
+    );
+    clean_rehearsal_evidence(stage_tmp.path());
+
+    // `DOCKER_HOST` and `BUILDX_BUILDER` environment overrides must fail (`admit_local_docker_context`).
+    for (env_k, env_v) in [
+        ("DOCKER_HOST", "tcp://127.0.0.1:2375"),
+        ("BUILDX_BUILDER", "cloud"),
+    ] {
+        let bad_env = Command::new(&bin)
+            .args(["rehearse", "--plan", cd_canon.to_str().unwrap()])
+            .env("PATH", &test_path)
+            .env("TMPDIR", stage_tmp.path())
+            .env_remove("DOCKER_HOST")
+            .env_remove("BUILDX_BUILDER")
+            .env(env_k, env_v)
+            .output()
+            .unwrap();
+        assert_eq!(
+            bad_env.status.code(),
+            Some(2),
+            "env override {env_k} must fail"
+        );
+        assert!(
+            String::from_utf8_lossy(&bad_env.stderr).contains("without endpoint or builder"),
+            "unexpected stderr for {env_k}: {}",
+            String::from_utf8_lossy(&bad_env.stderr)
+        );
+        clean_rehearsal_evidence(stage_tmp.path());
+    }
+
+    // Remaining 5 `admit_local_docker_context` conditions (`ctx_show_fail`, `ctx_empty`,
+    // `inspect_fail`, `two_contexts`, `tcp_host`).
+    for dmode in [
+        "ctx_show_fail",
+        "ctx_empty",
+        "inspect_fail",
+        "two_contexts",
+        "tcp_host",
+    ] {
+        fs::write(state_dir.join("docker_mode"), dmode).unwrap();
+        let bad_ctx = Command::new(&bin)
+            .args(["rehearse", "--plan", cd_canon.to_str().unwrap()])
+            .env("PATH", &test_path)
+            .env("TMPDIR", stage_tmp.path())
+            .env_remove("DOCKER_HOST")
+            .env_remove("BUILDX_BUILDER")
+            .output()
+            .unwrap();
+        assert_eq!(
+            bad_ctx.status.code(),
+            Some(2),
+            "docker_mode {dmode} must fail"
+        );
+        assert!(
+            String::from_utf8_lossy(&bad_ctx.stderr).contains("local Unix-socket Docker context"),
+            "docker_mode {dmode} unexpected stderr: {}",
+            String::from_utf8_lossy(&bad_ctx.stderr)
+        );
+        clean_rehearsal_evidence(stage_tmp.path());
+    }
+    let _ = fs::remove_file(state_dir.join("docker_mode"));
+
+    // All 3 `admit_rehearsal_readiness` conditions + all 19 `RehearsalExchangeFacts` conditions.
+    for (cmode, expected_substr) in [
+        ("jwks_fail", "did not report readiness"),
+        ("ready_exit_fail", "did not report readiness"),
+        ("ready_status_bad", "did not report readiness"),
+        ("account_cannot_deploy", "failed contract verification"),
+        ("account_is_admin", "failed contract verification"),
+        ("missing_wrong_error", "failed contract verification"),
+        ("created_gen_bad", "failed contract verification"),
+        ("created_project_bad", "failed contract verification"),
+        ("created_name_bad", "failed contract verification"),
+        ("updated_gen_bad", "failed contract verification"),
+        ("stale_wrong_error", "failed contract verification"),
+        ("final_gen_bad", "failed contract verification"),
+        ("final_owner_bad", "failed contract verification"),
+        ("final_project_bad", "failed contract verification"),
+        ("final_name_bad", "failed contract verification"),
+        ("final_image_bad", "failed contract verification"),
+        ("final_digest_bad", "failed contract verification"),
+        ("final_health_bad", "failed contract verification"),
+        ("final_routes_bad", "failed contract verification"),
+        ("final_port_bad", "failed contract verification"),
+        ("status_empty_phase", "failed contract verification"),
+        ("status_pods_not_array", "failed contract verification"),
+    ] {
+        let _ = fs::remove_file(state_dir.join("get_seen"));
+        let _ = fs::remove_file(state_dir.join("patch_seen"));
+        fs::write(state_dir.join("curl_mode"), cmode).unwrap();
+        let bad_run = Command::new(&bin)
+            .args(["rehearse", "--run", cd_canon.to_str().unwrap(), &image])
+            .env("PATH", &test_path)
+            .env("TMPDIR", stage_tmp.path())
+            .env_remove("DOCKER_HOST")
+            .env_remove("BUILDX_BUILDER")
+            .output()
+            .unwrap();
+        assert_eq!(
+            bad_run.status.code(),
+            Some(2),
+            "rehearse curl_mode {cmode} must exit 2"
+        );
+        let err = String::from_utf8_lossy(&bad_run.stderr);
+        assert!(
+            err.contains(expected_substr),
+            "curl_mode {cmode} expected '{expected_substr}', got: {err}"
+        );
+        clean_rehearsal_evidence(stage_tmp.path());
+    }
+
+    // 3. `PluginManifestFacts` (#34 table: "kit: both plugin manifests have the same version")
+    //    and `PluginSkillFacts` (using valid in-bundle links so `check_links` never masks `check_skills`).
+    fn edit_manifest(root: &Path, rel: &str, f: &dyn Fn(&mut Value)) {
+        let p = root.join(rel);
+        let mut v: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+        f(&mut v);
+        fs::write(&p, serde_json::to_vec(&v).unwrap()).unwrap();
+    }
+    type KitMutator = (&'static str, Box<dyn Fn(&Path)>, &'static str);
+    let kit_mutations: Vec<KitMutator> = vec![
+        (
+            "root_schema_missing",
+            Box::new(|r| {
+                edit_manifest(r, "plugin.json", &|v| v["$schema"] = json!("wrong"));
+            }),
+            "Agent Plugins 1.0.0 $schema",
+        ),
+        (
+            "root_version_empty",
+            Box::new(|r| {
+                edit_manifest(r, "plugin.json", &|v| v["version"] = json!(""));
+            }),
+            "plugin.json must declare name",
+        ),
+        (
+            "root_name_wrong",
+            Box::new(|r| {
+                edit_manifest(r, "plugin.json", &|v| v["name"] = json!("other"));
+            }),
+            "plugin.json must declare name",
+        ),
+        (
+            "claude_name_wrong",
+            Box::new(|r| {
+                edit_manifest(r, ".claude-plugin/plugin.json", &|v| {
+                    v["name"] = json!("other")
+                });
+            }),
+            ".claude-plugin/plugin.json must match",
+        ),
+        (
+            "claude_version_mismatch_root",
+            Box::new(|r| {
+                edit_manifest(r, ".claude-plugin/plugin.json", &|v| {
+                    v["version"] = json!("9.9.9")
+                });
+            }),
+            ".claude-plugin/plugin.json must match",
+        ),
+        (
+            "claude_mp_two_plugins",
+            Box::new(|r| {
+                edit_manifest(r, ".claude-plugin/marketplace.json", &|v| {
+                    let first = v["plugins"][0].clone();
+                    v["plugins"].as_array_mut().unwrap().push(first);
+                });
+            }),
+            ".claude-plugin/marketplace.json must declare one",
+        ),
+        (
+            "claude_mp_name_wrong",
+            Box::new(|r| {
+                edit_manifest(r, ".claude-plugin/marketplace.json", &|v| {
+                    v["plugins"][0]["name"] = json!("other");
+                });
+            }),
+            ".claude-plugin/marketplace.json must target root",
+        ),
+        (
+            "claude_mp_source_wrong",
+            Box::new(|r| {
+                edit_manifest(r, ".claude-plugin/marketplace.json", &|v| {
+                    v["plugins"][0]["source"] = json!("./sub");
+                });
+            }),
+            ".claude-plugin/marketplace.json must target root",
+        ),
+        (
+            "codex_mp_two_plugins",
+            Box::new(|r| {
+                edit_manifest(r, "plugins/marketplace.json", &|v| {
+                    let first = v["plugins"][0].clone();
+                    v["plugins"].as_array_mut().unwrap().push(first);
+                });
+            }),
+            "plugins/marketplace.json must declare one",
+        ),
+        (
+            "codex_mp_name_wrong",
+            Box::new(|r| {
+                edit_manifest(r, "plugins/marketplace.json", &|v| {
+                    v["plugins"][0]["name"] = json!("other");
+                });
+            }),
+            "plugins/marketplace.json must target local root",
+        ),
+        (
+            "codex_mp_source_wrong",
+            Box::new(|r| {
+                edit_manifest(r, "plugins/marketplace.json", &|v| {
+                    v["plugins"][0]["source"] = json!({"source": "local", "path": "./sub"});
+                });
+            }),
+            "plugins/marketplace.json must target local root",
+        ),
+        // `PluginSkillFacts` mutations with valid relative links so `check_links` passes.
+        (
+            "zh_missing_link_to_en",
+            Box::new(|r| {
+                let p = r.join("README.zh.md");
+                let txt = fs::read_to_string(&p)
+                    .unwrap()
+                    .replace("[English](README.md)", "[Overview](skills/verify/SKILL.md)");
+                fs::write(&p, txt).unwrap();
+            }),
+            "README.zh.md must link to README.md",
+        ),
+        (
+            "en_missing_chrono_harness_link",
+            Box::new(|r| {
+                let p = r.join("README.md");
+                let txt = fs::read_to_string(&p).unwrap().replace(
+                    "https://github.com/chrono-harness/chrono-harness-main",
+                    "https://example.org/other",
+                );
+                fs::write(&p, txt).unwrap();
+            }),
+            "README.md must link to Chrono Harness",
+        ),
+        (
+            "zh_missing_chrono_harness_link",
+            Box::new(|r| {
+                let p = r.join("README.zh.md");
+                let txt = fs::read_to_string(&p).unwrap().replace(
+                    "https://github.com/chrono-harness/chrono-harness-main",
+                    "https://example.org/other",
+                );
+                fs::write(&p, txt).unwrap();
+            }),
+            "README.zh.md must link to Chrono Harness",
+        ),
+        (
+            "readme_missing_guideline_link",
+            Box::new(|r| {
+                let p = r.join("README.zh.md");
+                let needle = format!("]({})", GUIDELINES[0]);
+                let txt = fs::read_to_string(&p)
+                    .unwrap()
+                    .replace(&needle, "](README.md)");
+                fs::write(&p, txt).unwrap();
+            }),
+            "missing shared guideline link",
+        ),
+        (
+            "readme_missing_skill_link",
+            Box::new(|r| {
+                let p = r.join("README.zh.md");
+                let txt = fs::read_to_string(&p)
+                    .unwrap()
+                    .replace("](skills/architect/SKILL.md)", "](README.md)");
+                fs::write(&p, txt).unwrap();
+            }),
+            "missing workflow link",
+        ),
+        (
+            "skill_missing_shared_guideline_ref_with_valid_link",
+            Box::new(|r| {
+                let p = r.join("skills/implement/SKILL.md");
+                let mut txt = fs::read_to_string(&p).unwrap();
+                for g in GUIDELINES {
+                    let g_base = g.strip_prefix("guidelines/").unwrap_or(g);
+                    txt = txt.replace(&format!("../../guidelines/{g_base}"), "../verify/SKILL.md");
+                }
+                txt = txt.replace("../../guidelines/", "../verify/");
+                fs::write(&p, txt).unwrap();
+            }),
+            "expected reference to shared ../../guidelines/",
+        ),
+    ];
+
+    for (label, mutate_kit, expected_msg) in &kit_mutations {
+        let (_tmp_k, k_root) = clone_plugin_to_temp();
+        mutate_kit(&k_root);
+        let err = validate_plugin(&k_root, None)
+            .expect_err(&format!("kit mutation {label} must be refused"));
+        assert!(
+            err.contains(expected_msg),
+            "kit mutation {label} expected '{expected_msg}', got: {err}"
+        );
+    }
+
+    // 4. `is_verus_run_verified`: change one field of Verus JSON output at a time (with `pin = None`
+    //    for `has_version` and `has_commit` so `pin_matches` stays `true`).
+    let base_verus = json!({
+        "verus": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f",
+        },
+        "verification-results": {
+            "success": true,
+            "errors": 0,
+            "verified": 42,
+            "is-verifying-entire-crate": true,
+            "encountered-error": false,
+            "encountered-vir-error": false,
+        }
+    });
+    for (label, mutate_v) in [
+        (
+            "empty_version",
+            Box::new(|v: &mut Value| v["verus"]["version"] = json!("")) as Box<dyn Fn(&mut Value)>,
+        ),
+        (
+            "empty_commit",
+            Box::new(|v| v["verus"]["commit"] = json!("")),
+        ),
+        (
+            "reported_success_false",
+            Box::new(|v| v["verification-results"]["success"] = json!(false)),
+        ),
+        (
+            "errors_nonzero",
+            Box::new(|v| v["verification-results"]["errors"] = json!(1)),
+        ),
+        (
+            "not_verifying_entire_crate",
+            Box::new(|v| v["verification-results"]["is-verifying-entire-crate"] = json!(false)),
+        ),
+        (
+            "encountered_compiler_error",
+            Box::new(|v| v["verification-results"]["encountered-error"] = json!(true)),
+        ),
+        (
+            "encountered_vir_error",
+            Box::new(|v| v["verification-results"]["encountered-vir-error"] = json!(true)),
+        ),
+    ] {
+        let mut candidate = base_verus.clone();
+        mutate_v(&mut candidate);
+        assert!(
+            parse_and_verify_verus_json(
+                0,
+                &serde_json::to_vec(&candidate).unwrap(),
+                "verify.openchrono",
+                "crates/openchrono/src/lib.rs",
+                None,
+            )
+            .is_none(),
+            "is_verus_run_verified case {label} was not refused"
+        );
+    }
+}
+
+/// Per-fact end-to-end tests for `openchrono ci` (`ci_cmd.rs`, `#34` comment 10-row table).
+#[test]
+fn every_extracted_fact_in_ci_cmd_is_enforced_end_to_end_issue_34() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let dist_dir = tmp.path().join("dist");
+    fs::create_dir_all(&dist_dir).unwrap();
+    let fake_gh = tmp.path().join("fake-gh");
+
+    let head_sha = "1111111111111111111111111111111111111111";
+    let parent_sha = "2222222222222222222222222222222222222222";
+    let merge_sha = "3333333333333333333333333333333333333333";
+    let newer_sha = "4444444444444444444444444444444444444444";
+    let other_head = "5555555555555555555555555555555555555555";
+
+    for (name, bytes) in [
+        ("openchrono-linux-x86_64", b"linux-bin".as_slice()),
+        ("openchrono-macos-aarch64", b"macos-bin".as_slice()),
+    ] {
+        fs::write(dist_dir.join(name), bytes).unwrap();
+        fs::write(
+            dist_dir.join(format!("{name}.sha256")),
+            format!("{}  {name}\n", sha256_hex(bytes)),
+        )
+        .unwrap();
+    }
+
+    fs::write(
+        &fake_gh,
+        format!(
+            r#"#!/bin/sh
+S={:?}
+if [ "$1" = "release" ] && [ "$2" = "create" ]; then
+  if [ -f "$S/fail_release_create" ]; then
+    echo "release creation denied" >&2
+    exit 1
+  fi
+  printf '%s\n' "$*" > "$S/release_create.args"
+  exit 0
+fi
+if [ "$1" = "workflow" ] && [ "$2" = "run" ]; then
+  if [ -f "$S/fail_workflow_run" ]; then
+    echo "workflow dispatch denied" >&2
+    exit 1
+  fi
+  printf '%s\n' "$*" > "$S/workflow_run.args"
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
+  if [ -f "$S/fail_graphql" ]; then
+    echo "graphql mutation failed" >&2
+    exit 1
+  fi
+  printf '%s\n' "$*" > "$S/graphql.args"
+  exit 0
+fi
+if [ "$1" = "api" ]; then
+  ep="$2"
+  case "$ep" in
+    */git/ref/heads/main)
+      cat "$S/tip.json"
+      exit 0
+      ;;
+    */actions/workflows/check.yml/runs*head_sha={head_sha}*)
+      cat "$S/head_wf_runs.json"
+      exit 0
+      ;;
+    */actions/workflows/check.yml/runs*)
+      cat "$S/target_wf_runs.json"
+      exit 0
+      ;;
+    */check-runs?check_name=check*)
+      cat "$S/commit_checks.json"
+      exit 0
+      ;;
+    */commits/*/pulls)
+      cat "$S/commit_pulls.json"
+      exit 0
+      ;;
+    */pulls/*)
+      if [ ! -f "$S/pr_polled_once" ] && [ -f "$S/pr_first.json" ]; then
+        touch "$S/pr_polled_once"
+        cat "$S/pr_first.json"
+      else
+        cat "$S/pr.json"
+      fi
+      exit 0
+      ;;
+    */commits/{newer_sha})
+      cat "$S/newer_commit.json"
+      exit 0
+      ;;
+    */commits/*)
+      cat "$S/commit.json"
+      exit 0
+      ;;
+  esac
+fi
+exit 1
+"#,
+            state_dir.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let reset_state = || {
+        for f in [
+            "fail_release_create",
+            "fail_workflow_run",
+            "fail_graphql",
+            "release_create.args",
+            "workflow_run.args",
+            "graphql.args",
+            "pr_polled_once",
+            "pr_first.json",
+        ] {
+            let _ = fs::remove_file(state_dir.join(f));
+        }
+        fs::write(
+            state_dir.join("commit_pulls.json"),
+            format!(r#"[{{"number":30,"base":{{"ref":"main"}},"head":{{"sha":"{head_sha}"}}}}]"#),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("pr.json"),
+            format!(
+                r#"{{"merged":true,"merge_commit_sha":"{merge_sha}","state":"closed","auto_merge":null}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("tip.json"),
+            format!(r#"{{"object":{{"sha":"{merge_sha}"}}}}"#),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("head_wf_runs.json"),
+            r#"{"total_count":0,"workflow_runs":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("target_wf_runs.json"),
+            r#"{"total_count":0,"workflow_runs":[]}"#,
+        )
+        .unwrap();
+        fs::write(state_dir.join("commit_checks.json"), r#"{"total_count":0}"#).unwrap();
+        fs::write(
+            state_dir.join("commit.json"),
+            format!(r#"{{"parents":[{{"sha":"{parent_sha}"}},{{"sha":"{head_sha}"}}]}}"#),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("newer_commit.json"),
+            format!(r#"{{"parents":[{{"sha":"{merge_sha}"}}]}}"#),
+        )
+        .unwrap();
+    };
+
+    // Row 1: `landed-check`: pull request targets another branch (not `main`) -> must NOT dispatch.
+    reset_state();
+    fs::write(
+        state_dir.join("commit_pulls.json"),
+        format!(r#"[{{"number":30,"base":{{"ref":"dev"}},"head":{{"sha":"{head_sha}"}}}}]"#),
+    )
+    .unwrap();
+    assert!(
+        !execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap()
+    );
+    assert!(!state_dir.join("workflow_run.args").exists());
+
+    // Row 2: `landed-check`: head of pull request is not the checked `head_sha` -> must NOT dispatch.
+    reset_state();
+    fs::write(
+        state_dir.join("commit_pulls.json"),
+        format!(r#"[{{"number":30,"base":{{"ref":"main"}},"head":{{"sha":"{other_head}"}}}}]"#),
+    )
+    .unwrap();
+    assert!(
+        !execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap()
+    );
+    assert!(!state_dir.join("workflow_run.args").exists());
+
+    // Row 3: `landed-check`: `main` tip is newer than `merge_sha`, so the newer commit is checked!
+    reset_state();
+    fs::write(
+        state_dir.join("tip.json"),
+        format!(r#"{{"object":{{"sha":"{newer_sha}"}}}}"#),
+    )
+    .unwrap();
+    assert!(
+        execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap()
+    );
+    let newer_wf_args = fs::read_to_string(state_dir.join("workflow_run.args")).unwrap();
+    assert!(
+        newer_wf_args.contains(&format!("candidate={newer_sha}"))
+            && newer_wf_args.contains(&format!("base={merge_sha}")),
+        "expected newer main tip {newer_sha} checked against parent {merge_sha}, got: {newer_wf_args}"
+    );
+
+    // Row 4: Waiting: the pull request is NOT merged (`merged: false, state: "closed", auto_merge: null`)
+    //        -> neither `landed-check` nor `auto-merge` may treat it as merged or dispatch `check.yml`.
+    reset_state();
+    fs::write(
+        state_dir.join("pr.json"),
+        r#"{"merged":false,"merge_commit_sha":null,"state":"closed","auto_merge":null}"#,
+    )
+    .unwrap();
+    assert!(
+        !execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap()
+    );
+    assert!(!state_dir.join("workflow_run.args").exists());
+    assert!(
+        !execute_auto_merge(
+            "ChronoAIProject/OpenChrono",
+            "PR_kwDOExample",
+            "30",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap()
+    );
+    assert!(!state_dir.join("workflow_run.args").exists());
+
+    // Positive waiting transition: open PR with `auto_merge` enabled on poll #1 that merges on poll #2
+    // dispatches `check.yml`.
+    reset_state();
+    fs::write(
+        state_dir.join("pr_first.json"),
+        r#"{"merged":false,"merge_commit_sha":null,"state":"open","auto_merge":{"enabled_by":{}}}"#,
+    )
+    .unwrap();
+    assert!(
+        execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap()
+    );
+    assert!(state_dir.join("workflow_run.args").is_file());
+
+    // Row 5: Waiting: the pull request is closed on poll #1 (`state_open == false`, even with `auto_merge` object)
+    //        while poll #2 would report `merged: true`: must stop on poll #1 without dispatching!
+    for use_auto_merge_cmd in [false, true] {
+        reset_state();
+        fs::write(
+            state_dir.join("pr_first.json"),
+            r#"{"merged":false,"merge_commit_sha":null,"state":"closed","auto_merge":{"enabled_by":{}}}"#,
+        )
+        .unwrap();
+        let res = if use_auto_merge_cmd {
+            execute_auto_merge(
+                "ChronoAIProject/OpenChrono",
+                "PR_kwDOExample",
+                "30",
+                head_sha,
+                fake_gh.to_str().unwrap(),
+                Duration::ZERO,
+                Duration::ZERO,
+            )
+            .unwrap()
+        } else {
+            execute_landed_check(
+                "ChronoAIProject/OpenChrono",
+                head_sha,
+                fake_gh.to_str().unwrap(),
+                Duration::ZERO,
+                Duration::ZERO,
+            )
+            .unwrap()
+        };
+        assert!(
+            !res && !state_dir.join("workflow_run.args").exists(),
+            "closed PR on poll #1 must stop without polling into merge (auto_merge_cmd={use_auto_merge_cmd})"
+        );
+    }
+
+    // Row 6: Waiting: `auto_merge` is disabled on poll #1 (`state: "open", auto_merge: null`)
+    //        while poll #2 would report `merged: true`: must stop on poll #1 without dispatching!
+    for use_auto_merge_cmd in [false, true] {
+        reset_state();
+        fs::write(
+            state_dir.join("pr_first.json"),
+            r#"{"merged":false,"merge_commit_sha":null,"state":"open","auto_merge":null}"#,
+        )
+        .unwrap();
+        let res = if use_auto_merge_cmd {
+            execute_auto_merge(
+                "ChronoAIProject/OpenChrono",
+                "PR_kwDOExample",
+                "30",
+                head_sha,
+                fake_gh.to_str().unwrap(),
+                Duration::ZERO,
+                Duration::ZERO,
+            )
+            .unwrap()
+        } else {
+            execute_landed_check(
+                "ChronoAIProject/OpenChrono",
+                head_sha,
+                fake_gh.to_str().unwrap(),
+                Duration::ZERO,
+                Duration::ZERO,
+            )
+            .unwrap()
+        };
+        assert!(
+            !res && !state_dir.join("workflow_run.args").exists(),
+            "open PR with auto_merge=null on poll #1 must stop immediately (auto_merge_cmd={use_auto_merge_cmd})"
+        );
+    }
+
+    // Row 7: `auto-merge`: a check for `head_sha` is still running (`status: "in_progress"`) on poll #1
+    //        while poll #2 would report `merged: true`: `auto-merge` must stop on poll #1 (`Ok(false)`).
+    reset_state();
+    fs::write(
+        state_dir.join("pr_first.json"),
+        r#"{"merged":false,"merge_commit_sha":null,"state":"open","auto_merge":{"enabled_by":{}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        state_dir.join("head_wf_runs.json"),
+        r#"{"total_count":1,"workflow_runs":[{"status":"in_progress"}]}"#,
+    )
+    .unwrap();
+    assert!(
+        !execute_auto_merge(
+            "ChronoAIProject/OpenChrono",
+            "PR_kwDOExample",
+            "30",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap()
+    );
+    assert!(!state_dir.join("workflow_run.args").exists());
+
+    // Row 8: `auto-merge`: GraphQL `enablePullRequestAutoMerge` call fails -> must return `Err`.
+    reset_state();
+    fs::write(state_dir.join("fail_graphql"), "1").unwrap();
+    let err_gql = execute_auto_merge(
+        "ChronoAIProject/OpenChrono",
+        "PR_kwDOExample",
+        "30",
+        head_sha,
+        fake_gh.to_str().unwrap(),
+        Duration::ZERO,
+        Duration::ZERO,
+    )
+    .expect_err("failing GraphQL mutation must return Err");
+    assert!(
+        err_gql.contains("enablePullRequestAutoMerge failed"),
+        "got: {err_gql}"
+    );
+
+    // Row 9: `publish-release`: `gh release create` fails -> must return `Err`.
+    reset_state();
+    fs::write(state_dir.join("fail_release_create"), "1").unwrap();
+    let err_rel = execute_publish_release(
+        "v0.5.0",
+        "ChronoAIProject/OpenChrono",
+        "false",
+        &dist_dir,
+        fake_gh.to_str().unwrap(),
+    )
+    .expect_err("failing gh release create must return Err");
+    assert!(
+        err_rel.contains("gh release create failed"),
+        "got: {err_rel}"
+    );
+
+    // Row 10: Starting `check.yml` (`gh workflow run check.yml`) fails -> must return `Err`.
+    reset_state();
+    fs::write(state_dir.join("fail_workflow_run"), "1").unwrap();
+    let err_wf1 = execute_landed_check(
+        "ChronoAIProject/OpenChrono",
+        head_sha,
+        fake_gh.to_str().unwrap(),
+        Duration::ZERO,
+        Duration::ZERO,
+    )
+    .expect_err("failing gh workflow run in landed-check must return Err");
+    assert!(
+        err_wf1.contains("gh workflow run check.yml failed"),
+        "got: {err_wf1}"
+    );
+    let err_wf2 = execute_auto_merge(
+        "ChronoAIProject/OpenChrono",
+        "PR_kwDOExample",
+        "30",
+        head_sha,
+        fake_gh.to_str().unwrap(),
+        Duration::ZERO,
+        Duration::ZERO,
+    )
+    .expect_err("failing gh workflow run in auto-merge must return Err");
+    assert!(
+        err_wf2.contains("gh workflow run check.yml failed"),
+        "got: {err_wf2}"
+    );
 }

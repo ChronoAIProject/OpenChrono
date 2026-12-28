@@ -49,7 +49,7 @@
 
 ## 校验本插件仓库（Chrono Harness 硬门禁）
 
-本仓库自身也采用 Chrono Harness 硬门禁治理（`.chrono-harness/` 与 `.github/workflows/check.yml`，且不生成宿主 `AGENTS.md` / `CLAUDE.md`）：
+本仓库自身也采用 Chrono Harness 硬门禁治理（`.chrono-harness/` 与 `.github/workflows/check.yml`，根插件清单受 `contract_freeze` 冻结保护，且不生成宿主 `AGENTS.md` / `CLAUDE.md`）：
 
 ```sh
 mise trust && mise run harness-setup

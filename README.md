@@ -49,7 +49,7 @@ See [skills/verify/examples/chrono-harness-backend](skills/verify/examples/chron
 
 ## Validate this plugin repository (Chrono Harness CI)
 
-This repository governs itself with Chrono Harness CI hardgates (`.chrono-harness/` and `.github/workflows/check.yml`) without adding host `AGENTS.md` or `CLAUDE.md` files:
+This repository governs itself with Chrono Harness CI hardgates (`.chrono-harness/` and `.github/workflows/check.yml`, with `plugin.json` and marketplace manifests protected under `contract_freeze`) without adding host `AGENTS.md` or `CLAUDE.md` files:
 
 ```sh
 mise trust && mise run harness-setup

@@ -9,7 +9,7 @@ One-page always-read core for OpenChrono workflows. **Read this file first, then
    | Code | Language and rule |
    | --- | --- |
    | Backend services, workers and jobs | Rust. Decisions are proved with strict Verus (`--no-cheating --no-external-by-default`). |
-   | Scripts, command-line tools, CI helpers, migration and operations tools, one-off scripts, and the tests of all of these | Rust, with the same rule. No Python, Node.js or shell scripts. |
+   | Scripts, command-line tools, CI helpers, migration and operations tools, one-off scripts, and the tests of all of these | Rust, with the same rule. No Python, Node.js or shell scripts. A workflow step may call programs one after the other; a step with a branch (`if`, `case`) or a loop (`for`, `while`, `until`) is a script and belongs in a proved Rust command. |
    | Functions that call a database, the network, the file system or another program | Rust, marked `// verus-boundary <sha256> <reason>`, and covered by behavior tests. Verus cannot prove how an external system behaves. |
    | Installing the tools, such as `.chrono-harness/ci/bootstrap.sh` | `sh`, because it runs before any Rust program is available. Nothing else uses `sh`. |
    | Web and mobile front ends | TypeScript stays. Decisions about permissions, money or state belong to the backend. |

@@ -29,50 +29,10 @@ jobs:
         id: tag
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
         shell: bash
         run: |
-          set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
-            echo "Invalid release tag format: $tag" >&2
-            exit 1
-          fi
-          version="${BASH_REMATCH[1]}"
-          manifest_version=$(jq -er '.version' plugin.json)
-          claude_version=$(jq -er '.version' .claude-plugin/plugin.json)
-          crate_version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/openchrono/Cargo.toml | head -n 1)
-          if [[ "$version" != "$manifest_version" || "$version" != "$claude_version" || "$version" != "$crate_version" ]]; then
-            echo "Tag $tag disagrees with manifest/crate versions ($manifest_version / $claude_version / $crate_version)" >&2
-            exit 1
-          fi
-          git fetch --no-tags origin "+refs/tags/${tag}:refs/tags/${tag}" "main:refs/remotes/origin/main"
-          tag_type=$(git cat-file -t "refs/tags/${tag}")
-          if [[ "$tag_type" != "tag" ]]; then
-            echo "Release tag $tag must be an annotated tag object (git cat-file -t returned: $tag_type)" >&2
-            exit 1
-          fi
-          head_sha=$(git rev-parse HEAD)
-          tagged_commit=$(git rev-parse "refs/tags/${tag}^{commit}")
-          if [[ "$tagged_commit" != "$head_sha" ]]; then
-            echo "Annotated tag $tag resolves to $tagged_commit rather than HEAD $head_sha" >&2
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor "$head_sha" refs/remotes/origin/main; then
-            echo "Tagged commit $head_sha is not reachable from origin/main" >&2
-            exit 1
-          fi
-          if ! gh api "repos/${REPO}/commits/${head_sha}/check-runs?per_page=100" | jq -e '
-            [.check_runs[] | select(.name == "check" and .status == "completed" and .conclusion == "success")] | length > 0
-          ' >/dev/null; then
-            echo "Refusing release: commit $head_sha has no completed successful 'check' run on GitHub" >&2
-            exit 1
-          fi
-          if [[ "$version" == *-* ]]; then
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          fi
+          cargo run --quiet --locked --manifest-path crates/openchrono/Cargo.toml -- ci release-tag "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --github-output "${GITHUB_OUTPUT}"
   build:
     strategy:
       fail-fast: false
@@ -129,25 +89,9 @@ jobs:
           path: ${{ runner.temp }}/dist
           merge-multiple: true
       - name: Verify checksums and publish GitHub Release
-        working-directory: ${{ runner.temp }}/dist
         env:
           GH_TOKEN: ${{ github.token }}
-          PRERELEASE: ${{ needs.verify-tag.outputs.prerelease }}
-          REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
         shell: bash
         run: |
-          set -euo pipefail
-          chmod 755 openchrono-linux-x86_64 openchrono-macos-aarch64
-          shasum -a 256 -c openchrono-linux-x86_64.sha256
-          shasum -a 256 -c openchrono-macos-aarch64.sha256
-          extra_flags=(--verify-tag --generate-notes --repo "$REPO")
-          if [[ "$PRERELEASE" == "true" ]]; then
-            extra_flags+=(--prerelease)
-          fi
-          gh release create "$TAG" \
-            openchrono-linux-x86_64 \
-            openchrono-linux-x86_64.sha256 \
-            openchrono-macos-aarch64 \
-            openchrono-macos-aarch64.sha256 \
-            "${extra_flags[@]}"
+          cargo run --quiet --locked --manifest-path crates/openchrono/Cargo.toml -- ci publish-release "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --prerelease "${{ needs.verify-tag.outputs.prerelease }}" --dist-dir "${RUNNER_TEMP}/dist"

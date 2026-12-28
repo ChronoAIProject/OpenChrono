@@ -45,53 +45,18 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - name: Enable auto-merge after required checks
+      - name: Check out workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Enable auto-merge and dispatch landed check if merged immediately
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_ID: ${{ github.event.pull_request.node_id }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          REPO: ${{ github.repository }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
         shell: bash
         run: |
-          set -euo pipefail
-          gh api graphql -f query='
-            mutation($pr: ID!, $head: GitObjectID!) {
-              enablePullRequestAutoMerge(input: {
-                pullRequestId: $pr, expectedHeadOid: $head, mergeMethod: MERGE
-              }) { pullRequest { id headRefOid } }
-            }' -f pr="$PR_ID" -f head="$HEAD_SHA"
-          # If required checks had already completed before auto-merge was enabled
-          # (e.g. reopened / ready_for_review), GitHub merges immediately with GITHUB_TOKEN
-          # without starting a push workflow. Detect that immediate merge and dispatch check.yml.
-          for _ in 1 2 3 4; do
-            sleep 3
-            pr_json=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}")
-            merged=$(jq -r '.merged' <<<"$pr_json")
-            if [[ "$merged" == "true" ]]; then
-              merge_sha=$(jq -r '.merge_commit_sha // empty' <<<"$pr_json")
-              if [[ "$merge_sha" =~ ^[0-9a-f]{40}$ ]]; then
-                sleep 5
-                runs=$(gh api "repos/${REPO}/actions/workflows/check.yml/runs?head_sha=${merge_sha}&per_page=5" --jq '.total_count')
-                checks=$(gh api "repos/${REPO}/commits/${merge_sha}/check-runs?check_name=check&per_page=5" --jq '.total_count')
-                tip_sha=$(gh api "repos/${REPO}/git/ref/heads/main" --jq '.object.sha')
-                if [[ "$runs" == "0" && "$checks" == "0" && "$tip_sha" == "$merge_sha" ]]; then
-                  parent_sha=$(gh api "repos/${REPO}/commits/${merge_sha}" --jq '.parents[0].sha // empty')
-                  if [[ "$parent_sha" =~ ^[0-9a-f]{40}$ ]]; then
-                    gh workflow run check.yml --repo "$REPO" --ref main \
-                      -f base="$parent_sha" \
-                      -f candidate="$merge_sha" \
-                      -f initial=false
-                  fi
-                fi
-              fi
-              break
-            fi
-            in_prog=$(gh api "repos/${REPO}/actions/workflows/check.yml/runs?head_sha=${HEAD_SHA}&per_page=5" --jq '[.workflow_runs[] | select(.status != "completed")] | length')
-            if [[ "$in_prog" != "0" ]]; then
-              break
-            fi
-          done
+          cargo run --quiet --locked --manifest-path crates/openchrono/Cargo.toml -- ci auto-merge --repo "${GITHUB_REPOSITORY}" --pr-id "${{ github.event.pull_request.node_id }}" --pr-number "${{ github.event.pull_request.number }}" --head-sha "${{ github.event.pull_request.head.sha }}"
   check-landed-merge:
     if: >-
       github.event_name == 'workflow_run' &&
@@ -105,68 +70,15 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      - name: Check out workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
       - name: Dispatch check.yml for GITHUB_TOKEN-merged commit on main
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          REPO: ${{ github.repository }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
         shell: bash
         run: |
-          set -euo pipefail
-          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            exit 0
-          fi
-          pr_num=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/pulls" \
-            --jq '[.[] | select(.base.ref == "main" and .head.sha == "'"$HEAD_SHA"'")][0].number // empty')
-          if [[ -z "$pr_num" ]]; then
-            exit 0
-          fi
-          merge_sha=""
-          for _ in $(seq 1 30); do
-            pr_json=$(gh api "repos/${REPO}/pulls/${pr_num}")
-            merged=$(jq -r '.merged' <<<"$pr_json")
-            if [[ "$merged" == "true" ]]; then
-              merge_sha=$(jq -r '.merge_commit_sha // empty' <<<"$pr_json")
-              break
-            fi
-            state=$(jq -r '.state' <<<"$pr_json")
-            has_auto=$(jq -r '.auto_merge != null' <<<"$pr_json")
-            if [[ "$state" != "open" || "$has_auto" != "true" ]]; then
-              exit 0
-            fi
-            sleep 3
-          done
-          if [[ ! "$merge_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            exit 0
-          fi
-          # Allow native push-triggered runs (from non-GITHUB_TOKEN merges) to register first.
-          sleep 5
-          target_sha="$merge_sha"
-          tip_sha=$(gh api "repos/${REPO}/git/ref/heads/main" --jq '.object.sha')
-          if [[ "$tip_sha" != "$target_sha" ]]; then
-            target_sha="$tip_sha"
-          fi
-          if [[ ! "$target_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            exit 0
-          fi
-          runs=$(gh api "repos/${REPO}/actions/workflows/check.yml/runs?head_sha=${target_sha}&per_page=5" --jq '.total_count')
-          checks=$(gh api "repos/${REPO}/commits/${target_sha}/check-runs?check_name=check&per_page=5" --jq '.total_count')
-          if [[ "$runs" != "0" || "$checks" != "0" ]]; then
-            echo "check.yml already present for ${target_sha} (runs=${runs}, checks=${checks})."
-            exit 0
-          fi
-          recheck_tip=$(gh api "repos/${REPO}/git/ref/heads/main" --jq '.object.sha')
-          if [[ "$recheck_tip" != "$target_sha" ]]; then
-            echo "main moved during check lookup (${target_sha} -> ${recheck_tip}); skipping stale dispatch."
-            exit 0
-          fi
-          parent_sha=$(gh api "repos/${REPO}/commits/${target_sha}" --jq '.parents[0].sha // empty')
-          if [[ ! "$parent_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Cannot determine first parent of ${target_sha}." >&2
-            exit 1
-          fi
-          echo "Dispatching check.yml for landed commit ${target_sha} against base ${parent_sha}."
-          gh workflow run check.yml --repo "$REPO" --ref main \
-            -f base="$parent_sha" \
-            -f candidate="$target_sha" \
-            -f initial=false
+          cargo run --quiet --locked --manifest-path crates/openchrono/Cargo.toml -- ci landed-check --repo "${GITHUB_REPOSITORY}" --head-sha "${{ github.event.workflow_run.head_sha }}"

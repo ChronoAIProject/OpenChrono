@@ -1,12 +1,16 @@
 //! Integration and counterexample tests for `openchrono kit`, `openchrono verus`
 //! and `openchrono rehearse`.
 
+use openchrono::ci_cmd::{
+    execute_auto_merge, execute_landed_check, execute_publish_release, execute_release_tag,
+};
 use openchrono::kit::{
     FORBIDDEN_HOST_PATHS, GUIDELINES, SKILLS, check_checkout, export_plugin,
     format_third_party_licenses_markdown, load_plugin_sources, parse_zip_archive,
     resolve_locked_third_party_licenses, validate_plugin, verify_checkout_licenses,
     verify_third_party_licenses_markdown,
 };
+use openchrono::local_ci::sha256_hex;
 use openchrono::rehearse::{
     RehearseMode, is_integrated_docker_builder, is_loopback_port_binding, parse_rehearse_args,
     validate_compose_model,
@@ -895,9 +899,13 @@ EOF
       exit 0
       ;;
     up)
-      if [ "$FAKE_DOCKER_FAIL" = "up" ]; then
+      if [ "$FAKE_DOCKER_FAIL" = "up" ] || [ "$FAKE_DOCKER_FAIL" = "both" ]; then
         echo "failed to solve: base image not found" >&2
         exit 1
+      fi
+      if [ -n "$FAKE_DOCKER_UP_READY" ]; then
+        echo "$$" > "$FAKE_DOCKER_UP_READY"
+        sleep 30
       fi
       exit 0
       ;;
@@ -907,9 +915,13 @@ EOF
       exit 0
       ;;
     down)
-      if [ "$FAKE_DOCKER_FAIL" = "down" ]; then
+      if [ "$FAKE_DOCKER_FAIL" = "down" ] || [ "$FAKE_DOCKER_FAIL" = "both" ]; then
         echo "Error response from daemon: volume in use" >&2
         exit 1
+      fi
+      if [ -n "$FAKE_DOCKER_DOWN_DONE" ]; then
+        sleep 0.1
+        printf 'down_completed:%s\n' "$proj" > "$FAKE_DOCKER_DOWN_DONE"
       fi
       exit 0
       ;;
@@ -1070,6 +1082,94 @@ esac
             .contains("volume in use")
     );
     let _ = fs::remove_dir_all(&stage2);
+
+    // 3. When BOTH `up` and `down` fail, stderr contains BOTH errors and the manual `docker compose … down` command
+    let both_fail = Command::new(&bin)
+        .args(["rehearse", "--run", cd_canon.to_str().unwrap(), &image])
+        .env("PATH", &test_path)
+        .env("FAKE_DOCKER_FAIL", "both")
+        .env_remove("DOCKER_HOST")
+        .env_remove("BUILDX_BUILDER")
+        .output()
+        .unwrap();
+    assert_eq!(both_fail.status.code(), Some(2));
+    let both_stderr = String::from_utf8_lossy(&both_fail.stderr);
+    assert!(
+        both_stderr.contains("failed to solve: base image not found")
+            && both_stderr.contains("volume in use")
+            && both_stderr.contains("Run manual cleanup:")
+            && both_stderr.contains("down --volumes --rmi local"),
+        "expected both up and down errors plus manual cleanup command, got:\n{both_stderr}"
+    );
+    if let Some(s3) = both_stderr
+        .lines()
+        .find_map(|l| l.split("evidence: ").nth(1))
+    {
+        let _ = fs::remove_dir_all(s3.trim());
+    }
+
+    // 4. After SIGINT and SIGTERM during `docker compose up`, `docker compose down` runs to its end
+    for (sig_flag, expected_code) in [("-INT", 130), ("-TERM", 143)] {
+        let up_ready = tmp
+            .path()
+            .join(format!("up_ready{}", sig_flag.replace('-', "_")));
+        let down_done = tmp
+            .path()
+            .join(format!("down_done{}", sig_flag.replace('-', "_")));
+        let _ = fs::remove_file(&up_ready);
+        let _ = fs::remove_file(&down_done);
+
+        let child = Command::new(&bin)
+            .args(["rehearse", "--run", cd_canon.to_str().unwrap(), &image])
+            .env("PATH", &test_path)
+            .env("FAKE_DOCKER_UP_READY", &up_ready)
+            .env("FAKE_DOCKER_DOWN_DONE", &down_done)
+            .env_remove("FAKE_DOCKER_FAIL")
+            .env_remove("DOCKER_HOST")
+            .env_remove("BUILDX_BUILDER")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let child_pid = child.id();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !up_ready.is_file() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            up_ready.is_file(),
+            "docker compose up should have started before {sig_flag}"
+        );
+
+        let kill_st = Command::new("/bin/kill")
+            .args([sig_flag, &child_pid.to_string()])
+            .status()
+            .unwrap();
+        assert!(kill_st.success());
+
+        let sig_out = child.wait_with_output().unwrap();
+        assert_eq!(
+            sig_out.status.code(),
+            Some(expected_code),
+            "expected exit {expected_code} for {sig_flag}, stderr={}",
+            String::from_utf8_lossy(&sig_out.stderr)
+        );
+        assert!(
+            down_done.is_file()
+                && fs::read_to_string(&down_done)
+                    .unwrap()
+                    .starts_with("down_completed:chrono-rehearse-"),
+            "docker compose down must run to completion after {sig_flag} during up"
+        );
+        let sig_stderr = String::from_utf8_lossy(&sig_out.stderr);
+        if let Some(st_dir) = sig_stderr
+            .lines()
+            .find_map(|l| l.split("evidence: ").nth(1))
+        {
+            let _ = fs::remove_dir_all(st_dir.trim());
+        }
+    }
 }
 
 #[test]
@@ -1187,4 +1287,561 @@ fn third_party_licenses_match_lockfiles_for_both_platforms_and_refuse_drift_issu
         "CLI kit licenses failed: {}",
         String::from_utf8_lossy(&cli_ok.stderr)
     );
+}
+
+#[test]
+fn workflows_have_no_shell_branches_or_loops_and_ci_subcommands_enforce_all_facts_issue_35() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let ws = workspace_root();
+
+    // 1. Every `.github/workflows/*.yml` `run:` block must only call programs sequentially
+    //    (zero shell `if`, `case`, `for`, `while` or `until` branches/loops).
+    let wf_dir = ws.join(".github/workflows");
+    let mut checked_workflows = 0usize;
+    for entry in fs::read_dir(&wf_dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("yml") {
+            continue;
+        }
+        checked_workflows += 1;
+        let text = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let mut idx = 0usize;
+        while idx < lines.len() {
+            let line = lines[idx];
+            let trimmed = line.trim_start();
+            if let Some(after_run) = trimmed.strip_prefix("run:") {
+                let indent = line.len() - trimmed.len();
+                let inline = after_run.trim();
+                let mut block_lines = Vec::new();
+                if inline != "|" && inline != ">-" && inline != ">" && !inline.is_empty() {
+                    block_lines.push(inline);
+                    idx += 1;
+                } else {
+                    idx += 1;
+                    while idx < lines.len() {
+                        let bl = lines[idx];
+                        let btrim = bl.trim();
+                        let bindent = bl.len() - bl.trim_start().len();
+                        if !btrim.is_empty() && bindent <= indent {
+                            break;
+                        }
+                        if !btrim.is_empty() && !btrim.starts_with('#') {
+                            block_lines.push(btrim);
+                        }
+                        idx += 1;
+                    }
+                }
+                for stmt in block_lines {
+                    for forbidden in [
+                        "if ", "if\t", "elif ", "else", "fi", "case ", "esac", "for ", "while ",
+                        "until ",
+                    ] {
+                        assert!(
+                            !stmt.starts_with(forbidden)
+                                && !stmt.contains(&format!("; {forbidden}"))
+                                && !stmt.contains(&format!("&& {forbidden}")),
+                            "workflow {} contains shell branch/loop `{stmt}` in run step",
+                            path.display()
+                        );
+                    }
+                }
+                continue;
+            }
+            idx += 1;
+        }
+    }
+    assert!(checked_workflows >= 3);
+
+    // 2. ` guidelines/engineering-guidelines.md` and `guidelines/delivery-and-ops.md` document the rules
+    let eng_md = fs::read_to_string(ws.join("guidelines/engineering-guidelines.md")).unwrap();
+    assert!(eng_md.contains("A workflow step may call programs one after the other"));
+    let ops_md = fs::read_to_string(ws.join("guidelines/delivery-and-ops.md")).unwrap();
+    assert!(ops_md.contains("dependabot_compatible_only: true"));
+    assert!(ops_md.contains("GITHUB_TOKEN"));
+
+    // 3. `openchrono ci release-tag`: valid stable + prerelease tags and every single-fact refusal
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    fs::create_dir_all(repo_root.join(".claude-plugin")).unwrap();
+    fs::create_dir_all(repo_root.join("crates/openchrono")).unwrap();
+
+    let write_versions = |p_ver: &str, c_ver: &str, k_ver: &str| {
+        fs::write(
+            repo_root.join("plugin.json"),
+            format!("{{\"name\":\"openchrono\",\"version\":\"{p_ver}\"}}"),
+        )
+        .unwrap();
+        fs::write(
+            repo_root.join(".claude-plugin/plugin.json"),
+            format!("{{\"name\":\"openchrono\",\"version\":\"{c_ver}\"}}"),
+        )
+        .unwrap();
+        fs::write(
+            repo_root.join("crates/openchrono/Cargo.toml"),
+            format!("[package]\nname = \"openchrono\"\nversion = \"{k_ver}\"\n"),
+        )
+        .unwrap();
+    };
+    write_versions("0.5.0", "0.5.0", "0.5.0");
+
+    let bin_dir = tmp.path().join("bins");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let fake_git = bin_dir.join("fake-git");
+    let fake_gh = bin_dir.join("fake-gh");
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+
+    let head_sha = "1111111111111111111111111111111111111111";
+    let parent_sha = "2222222222222222222222222222222222222222";
+    let merge_sha = "3333333333333333333333333333333333333333";
+
+    fs::write(
+        &fake_git,
+        format!(
+            r#"#!/bin/sh
+S={:?}
+case "$1" in
+  fetch)
+    [ -f "$S/fail_fetch" ] && exit 1
+    exit 0
+    ;;
+  cat-file)
+    cat "$S/tag_type"
+    exit 0
+    ;;
+  rev-parse)
+    if [ "$2" = "HEAD" ]; then
+      cat "$S/head_sha"
+    else
+      cat "$S/tag_commit"
+    fi
+    exit 0
+    ;;
+  merge-base)
+    [ -f "$S/not_ancestor" ] && exit 1
+    exit 0
+    ;;
+esac
+exit 1
+"#,
+            state_dir.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_git, fs::Permissions::from_mode(0o755)).unwrap();
+
+    fs::write(
+        &fake_gh,
+        format!(
+            r#"#!/bin/sh
+S={:?}
+printf '%s\n' "$*" >> "$S/gh_calls.log"
+if [ "$1" = "release" ] && [ "$2" = "create" ]; then
+  printf '%s\n' "$*" > "$S/release_create.args"
+  exit 0
+fi
+if [ "$1" = "workflow" ] && [ "$2" = "run" ]; then
+  printf '%s\n' "$*" > "$S/workflow_run.args"
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
+  printf '%s\n' "$*" > "$S/graphql.args"
+  exit 0
+fi
+if [ "$1" = "api" ]; then
+  ep="$2"
+  case "$ep" in
+    */check-runs?per_page=100)
+      cat "$S/tag_check_runs.json"
+      exit 0
+      ;;
+    */git/ref/heads/main)
+      if [ -f "$S/tip_read_once" ] && [ -f "$S/recheck_tip.json" ]; then
+        cat "$S/recheck_tip.json"
+      else
+        touch "$S/tip_read_once"
+        cat "$S/tip.json"
+      fi
+      exit 0
+      ;;
+    */actions/workflows/check.yml/runs*)
+      cat "$S/wf_runs.json"
+      exit 0
+      ;;
+    */check-runs?check_name=check*)
+      cat "$S/commit_checks.json"
+      exit 0
+      ;;
+    */commits/*/pulls)
+      cat "$S/commit_pulls.json"
+      exit 0
+      ;;
+    */pulls/*)
+      cat "$S/pr.json"
+      exit 0
+      ;;
+    */commits/*)
+      cat "$S/commit.json"
+      exit 0
+      ;;
+  esac
+fi
+exit 1
+"#,
+            state_dir.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let reset_tag_state = || {
+        let _ = fs::remove_file(state_dir.join("fail_fetch"));
+        let _ = fs::remove_file(state_dir.join("not_ancestor"));
+        fs::write(state_dir.join("tag_type"), "tag\n").unwrap();
+        fs::write(state_dir.join("head_sha"), format!("{head_sha}\n")).unwrap();
+        fs::write(state_dir.join("tag_commit"), format!("{head_sha}\n")).unwrap();
+        fs::write(
+            state_dir.join("tag_check_runs.json"),
+            r#"{"check_runs":[{"name":"check","status":"completed","conclusion":"success"}]}"#,
+        )
+        .unwrap();
+        write_versions("0.5.0", "0.5.0", "0.5.0");
+    };
+    reset_tag_state();
+
+    let gh_out = tmp.path().join("github_output");
+    let pre = execute_release_tag(
+        &repo_root,
+        "v0.5.0",
+        "ChronoAIProject/OpenChrono",
+        Some(&gh_out),
+        fake_git.to_str().unwrap(),
+        fake_gh.to_str().unwrap(),
+    )
+    .expect("valid stable release tag");
+    assert!(!pre);
+    assert_eq!(fs::read_to_string(&gh_out).unwrap(), "prerelease=false\n");
+
+    write_versions("0.5.1-rc.1", "0.5.1-rc.1", "0.5.1-rc.1");
+    let pre_rc = execute_release_tag(
+        &repo_root,
+        "v0.5.1-rc.1",
+        "ChronoAIProject/OpenChrono",
+        None,
+        fake_git.to_str().unwrap(),
+        fake_gh.to_str().unwrap(),
+    )
+    .expect("valid prerelease tag");
+    assert!(pre_rc);
+
+    // Every single-fact negative mutation on `execute_release_tag` must refuse
+    for (label, mutate_fn) in [
+        ("bad_tag", (&|| {}) as &dyn Fn()),
+        ("plugin_json_mismatch", &|| {
+            write_versions("0.5.9", "0.5.0", "0.5.0")
+        }),
+        ("claude_plugin_mismatch", &|| {
+            write_versions("0.5.0", "0.5.9", "0.5.0")
+        }),
+        ("cargo_toml_mismatch", &|| {
+            write_versions("0.5.0", "0.5.0", "0.5.9")
+        }),
+        ("lightweight_tag", &|| {
+            fs::write(state_dir.join("tag_type"), "commit\n").unwrap();
+        }),
+        ("invalid_head_oid", &|| {
+            fs::write(state_dir.join("head_sha"), "not-an-oid\n").unwrap();
+        }),
+        ("tag_commit_mismatch", &|| {
+            fs::write(state_dir.join("tag_commit"), format!("{parent_sha}\n")).unwrap();
+        }),
+        ("not_main_ancestor", &|| {
+            fs::write(state_dir.join("not_ancestor"), "1").unwrap();
+        }),
+        ("failed_check_run", &|| {
+            fs::write(
+                state_dir.join("tag_check_runs.json"),
+                r#"{"check_runs":[{"name":"check","status":"completed","conclusion":"failure"}]}"#,
+            )
+            .unwrap();
+        }),
+        ("in_progress_check_run", &|| {
+            fs::write(
+                state_dir.join("tag_check_runs.json"),
+                r#"{"check_runs":[{"name":"check","status":"in_progress","conclusion":null}]}"#,
+            )
+            .unwrap();
+        }),
+        ("wrong_check_name", &|| {
+            fs::write(
+                state_dir.join("tag_check_runs.json"),
+                r#"{"check_runs":[{"name":"build","status":"completed","conclusion":"success"}]}"#,
+            )
+            .unwrap();
+        }),
+    ] {
+        reset_tag_state();
+        mutate_fn();
+        let tag_arg = if label == "bad_tag" {
+            "0.5.0"
+        } else {
+            "v0.5.0"
+        };
+        assert!(
+            execute_release_tag(
+                &repo_root,
+                tag_arg,
+                "ChronoAIProject/OpenChrono",
+                None,
+                fake_git.to_str().unwrap(),
+                fake_gh.to_str().unwrap(),
+            )
+            .is_err(),
+            "release-tag mutation {label} should have been refused"
+        );
+    }
+
+    // 4. `openchrono ci publish-release`: checksums, prerelease flag and all negative mutations
+    let dist = tmp.path().join("dist");
+    fs::create_dir_all(&dist).unwrap();
+    let reset_dist = || {
+        for (name, bytes) in [
+            ("openchrono-linux-x86_64", b"linux-bin".as_slice()),
+            ("openchrono-macos-aarch64", b"macos-bin".as_slice()),
+        ] {
+            fs::write(dist.join(name), bytes).unwrap();
+            fs::write(
+                dist.join(format!("{name}.sha256")),
+                format!("{}  {name}\n", sha256_hex(bytes)),
+            )
+            .unwrap();
+        }
+        let _ = fs::remove_file(state_dir.join("release_create.args"));
+    };
+    reset_dist();
+    execute_publish_release(
+        "v0.5.0",
+        "ChronoAIProject/OpenChrono",
+        "false",
+        &dist,
+        fake_gh.to_str().unwrap(),
+    )
+    .expect("valid stable publish");
+    assert!(
+        !fs::read_to_string(state_dir.join("release_create.args"))
+            .unwrap()
+            .contains("--prerelease")
+    );
+
+    reset_dist();
+    execute_publish_release(
+        "v0.5.1-alpha.1",
+        "ChronoAIProject/OpenChrono",
+        "true",
+        &dist,
+        fake_gh.to_str().unwrap(),
+    )
+    .expect("valid prerelease publish");
+    assert!(
+        fs::read_to_string(state_dir.join("release_create.args"))
+            .unwrap()
+            .contains("--prerelease")
+    );
+
+    for (label, tag, pre_arg, mutate_dist) in [
+        ("bad_tag", "0.5.0", "false", (&|| {}) as &dyn Fn()),
+        ("bad_prerelease_word", "v0.5.0", "yes", &|| {}),
+        ("prerelease_mismatch_stable", "v0.5.0", "true", &|| {}),
+        ("prerelease_mismatch_rc", "v0.5.1-rc.1", "false", &|| {}),
+        ("missing_linux_bin", "v0.5.0", "false", &|| {
+            fs::remove_file(dist.join("openchrono-linux-x86_64")).unwrap();
+        }),
+        ("bad_linux_sha", "v0.5.0", "false", &|| {
+            fs::write(
+                dist.join("openchrono-linux-x86_64.sha256"),
+                format!("{}  openchrono-linux-x86_64\n", "0".repeat(64)),
+            )
+            .unwrap();
+        }),
+        ("missing_macos_bin", "v0.5.0", "false", &|| {
+            fs::remove_file(dist.join("openchrono-macos-aarch64")).unwrap();
+        }),
+        ("bad_macos_sha", "v0.5.0", "false", &|| {
+            fs::write(
+                dist.join("openchrono-macos-aarch64.sha256"),
+                format!("{}  wrong-name\n", sha256_hex(b"macos-bin")),
+            )
+            .unwrap();
+        }),
+    ] {
+        reset_dist();
+        mutate_dist();
+        assert!(
+            execute_publish_release(
+                tag,
+                "ChronoAIProject/OpenChrono",
+                pre_arg,
+                &dist,
+                fake_gh.to_str().unwrap(),
+            )
+            .is_err(),
+            "publish-release mutation {label} should have been refused"
+        );
+    }
+
+    // 5. `openchrono ci auto-merge` & `openchrono ci landed-check` (PR #30 reproduction + negative facts)
+    let reset_landed = || {
+        let _ = fs::remove_file(state_dir.join("workflow_run.args"));
+        let _ = fs::remove_file(state_dir.join("graphql.args"));
+        let _ = fs::remove_file(state_dir.join("tip_read_once"));
+        let _ = fs::remove_file(state_dir.join("recheck_tip.json"));
+        fs::write(
+            state_dir.join("commit_pulls.json"),
+            format!(r#"[{{"number":30,"base":{{"ref":"main"}},"head":{{"sha":"{head_sha}"}}}}]"#),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("pr.json"),
+            format!(
+                r#"{{"merged":true,"merge_commit_sha":"{merge_sha}","state":"closed","auto_merge":null}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("tip.json"),
+            format!(r#"{{"object":{{"sha":"{merge_sha}"}}}}"#),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("wf_runs.json"),
+            r#"{"total_count":0,"workflow_runs":[]}"#,
+        )
+        .unwrap();
+        fs::write(state_dir.join("commit_checks.json"), r#"{"total_count":0}"#).unwrap();
+        fs::write(
+            state_dir.join("commit.json"),
+            format!(r#"{{"parents":[{{"sha":"{parent_sha}"}},{{"sha":"{head_sha}"}}]}}"#),
+        )
+        .unwrap();
+    };
+
+    reset_landed();
+    let dispatched = execute_landed_check(
+        "ChronoAIProject/OpenChrono",
+        head_sha,
+        fake_gh.to_str().unwrap(),
+        Duration::ZERO,
+        Duration::ZERO,
+    )
+    .expect("landed-check on unchecked GITHUB_TOKEN merge");
+    assert!(dispatched);
+    let wf_args = fs::read_to_string(state_dir.join("workflow_run.args")).unwrap();
+    assert!(
+        wf_args.contains(&format!("base={parent_sha}"))
+            && wf_args.contains(&format!("candidate={merge_sha}"))
+            && wf_args.contains("initial=false")
+    );
+
+    // Existing workflow run or check run -> no-op (no duplicate dispatch)
+    reset_landed();
+    fs::write(state_dir.join("wf_runs.json"), r#"{"total_count":1}"#).unwrap();
+    assert!(
+        !execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap()
+    );
+    assert!(!state_dir.join("workflow_run.args").exists());
+
+    reset_landed();
+    fs::write(state_dir.join("commit_checks.json"), r#"{"total_count":1}"#).unwrap();
+    assert!(
+        !execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap()
+    );
+    assert!(!state_dir.join("workflow_run.args").exists());
+
+    // Tip moved during check lookup -> no-op
+    reset_landed();
+    fs::write(
+        state_dir.join("recheck_tip.json"),
+        format!(r#"{{"object":{{"sha":"{parent_sha}"}}}}"#),
+    )
+    .unwrap();
+    assert!(
+        !execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap()
+    );
+    assert!(!state_dir.join("workflow_run.args").exists());
+
+    // Missing first parent -> refused
+    reset_landed();
+    fs::write(state_dir.join("commit.json"), r#"{"parents":[]}"#).unwrap();
+    assert!(
+        execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .is_err()
+    );
+
+    // `auto-merge`: enables GraphQL auto-merge and dispatches when already merged
+    reset_landed();
+    let auto_dispatched = execute_auto_merge(
+        "ChronoAIProject/OpenChrono",
+        "PR_kwDOExample",
+        "30",
+        head_sha,
+        fake_gh.to_str().unwrap(),
+        Duration::ZERO,
+        Duration::ZERO,
+    )
+    .expect("auto-merge immediate merge");
+    assert!(auto_dispatched);
+    assert!(state_dir.join("graphql.args").is_file());
+    assert!(state_dir.join("workflow_run.args").is_file());
+
+    // `auto-merge`: invalid inputs refused before GraphQL call
+    for (bad_repo, bad_id, bad_num, bad_sha) in [
+        ("", "PR_1", "30", head_sha),
+        ("ChronoAIProject/OpenChrono", "", "30", head_sha),
+        ("ChronoAIProject/OpenChrono", "PR_1", "30a", head_sha),
+        ("ChronoAIProject/OpenChrono", "PR_1", "30", "not-sha"),
+    ] {
+        assert!(
+            execute_auto_merge(
+                bad_repo,
+                bad_id,
+                bad_num,
+                bad_sha,
+                fake_gh.to_str().unwrap(),
+                Duration::ZERO,
+                Duration::ZERO,
+            )
+            .is_err()
+        );
+    }
 }

@@ -63,6 +63,7 @@
       "crates"
     ],
     "sources": [
+      "crates/openchrono/src/ci_cmd.rs",
       "crates/openchrono/src/gates.rs",
       "crates/openchrono/src/json_strict.rs",
       "crates/openchrono/src/kit.rs",

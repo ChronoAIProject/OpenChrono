@@ -15,11 +15,14 @@ use openchrono::verified_mutants::{
 use openchrono::verified_paths::{is_valid_relative_path, is_valid_safe_id};
 use openchrono::verified_platform::{CommandRoute, classify_top_command, is_supported_platform};
 use openchrono::verified_receipts::{
-    HarnessReportFacts, HarnessReportVerdict, LicenseInventoryFacts, OperationReceiptFacts,
-    TerminalExecutionFacts, admit_harness_report, admit_license_inventory,
+    HarnessReportFacts, HarnessReportVerdict, LandedCheckFacts, LandedCheckVerdict, LandedPollStep,
+    LicenseInventoryFacts, OperationReceiptFacts, ReleasePublishFacts, ReleasePublishVerdict,
+    ReleaseTagFacts, ReleaseTagVerdict, TerminalExecutionFacts, admit_auto_merge_inputs,
+    admit_harness_report, admit_license_inventory, decide_landed_check_dispatch,
+    decide_landed_poll_step, decide_release_publish, decide_release_tag,
     is_admitted_profile_rel_path, is_git_commit_oid, is_loopback_host_port,
     is_operation_result_path, is_process_receipt_passing, is_untracked_artifact_allowed,
-    is_valid_ghcr_digest_image, is_verus_run_verified,
+    is_valid_ghcr_digest_image, is_verus_run_verified, parse_release_tag,
 };
 use openchrono::verified_selection::{decide_boundary_function, decide_gate_coverage};
 use std::process::Command;
@@ -52,6 +55,7 @@ fn top_level_command_routing_covers_all_planned_subcommands() {
         CommandRoute::Rehearse
     );
     assert_eq!(classify_top_command(Some("kit")), CommandRoute::Kit);
+    assert_eq!(classify_top_command(Some("ci")), CommandRoute::Ci);
     assert_eq!(classify_top_command(Some("bogus")), CommandRoute::Unknown);
 }
 
@@ -439,6 +443,104 @@ fn local_check_receipt_adjudication_distinguishes_passed_unverified_and_failed()
         mutate(&mut bad);
         assert!(!admit_license_inventory(&bad));
     }
+
+    assert_eq!(parse_release_tag("v0.5.0"), (true, false));
+    assert_eq!(parse_release_tag("v0.5.1-rc.1"), (true, true));
+    assert_eq!(parse_release_tag("0.5.0"), (false, false));
+    assert_eq!(parse_release_tag("v0.5"), (false, false));
+    assert_eq!(parse_release_tag("v0.5.0-"), (false, false));
+    assert_eq!(parse_release_tag("v0.5.0-rc/1"), (false, false));
+
+    let valid_tag_facts = ReleaseTagFacts {
+        tag_format_valid: true,
+        tag_is_prerelease: false,
+        plugin_manifest_matches_tag: true,
+        claude_manifest_matches_tag: true,
+        crate_version_matches_tag: true,
+        git_object_is_annotated_tag: true,
+        head_oid_valid: true,
+        tagged_commit_matches_head: true,
+        head_is_main_ancestor: true,
+        has_completed_passing_check_run: true,
+    };
+    assert_eq!(
+        decide_release_tag(&valid_tag_facts),
+        ReleaseTagVerdict::AdmitStable
+    );
+    let mut pre_tag_facts = valid_tag_facts;
+    pre_tag_facts.tag_is_prerelease = true;
+    assert_eq!(
+        decide_release_tag(&pre_tag_facts),
+        ReleaseTagVerdict::AdmitPrerelease
+    );
+    let mut bad_tag_facts = valid_tag_facts;
+    bad_tag_facts.has_completed_passing_check_run = false;
+    assert_eq!(
+        decide_release_tag(&bad_tag_facts),
+        ReleaseTagVerdict::Refuse
+    );
+
+    let valid_pub = ReleasePublishFacts {
+        tag_format_valid: true,
+        tag_is_prerelease: false,
+        prerelease_arg_valid: true,
+        prerelease_arg_matches_tag: true,
+        linux_binary_present: true,
+        linux_sha256_matches: true,
+        macos_binary_present: true,
+        macos_sha256_matches: true,
+    };
+    assert_eq!(
+        decide_release_publish(&valid_pub),
+        ReleasePublishVerdict::PublishStable
+    );
+    let mut bad_pub = valid_pub;
+    bad_pub.macos_sha256_matches = false;
+    assert_eq!(
+        decide_release_publish(&bad_pub),
+        ReleasePublishVerdict::Refuse
+    );
+
+    assert!(admit_auto_merge_inputs(true, true, true, true));
+    assert!(!admit_auto_merge_inputs(true, true, false, true));
+    assert_eq!(
+        decide_landed_poll_step(true, false, false, false, true),
+        LandedPollStep::Merged
+    );
+    assert_eq!(
+        decide_landed_poll_step(false, true, true, true, true),
+        LandedPollStep::StopNoMerge
+    );
+    assert_eq!(
+        decide_landed_poll_step(false, true, true, false, true),
+        LandedPollStep::WaitRetry
+    );
+
+    let valid_landed = LandedCheckFacts {
+        head_sha_valid: true,
+        merge_sha_valid: true,
+        tip_sha_valid: true,
+        target_matches_rechecked_tip: true,
+        existing_workflow_runs: 0,
+        existing_check_runs: 0,
+        first_parent_sha_valid: true,
+    };
+    assert_eq!(
+        decide_landed_check_dispatch(&valid_landed),
+        LandedCheckVerdict::Dispatch
+    );
+    let mut already_checked = valid_landed;
+    already_checked.existing_workflow_runs = 1;
+    assert_eq!(
+        decide_landed_check_dispatch(&already_checked),
+        LandedCheckVerdict::AlreadyCheckedOrMoved
+    );
+    let mut missing_parent = valid_landed;
+    missing_parent.first_parent_sha_valid = false;
+    assert_eq!(
+        decide_landed_check_dispatch(&missing_parent),
+        LandedCheckVerdict::InvalidInput
+    );
 }
 
 #[test]

@@ -5,7 +5,7 @@
 //! and simulated Kubernetes/Atlas backends.
 
 use crate::json_strict::parse_json_strict;
-use crate::process_runner::run_bounded_process;
+use crate::process_runner::{run_bounded_cleanup_process, run_bounded_process};
 use crate::verified_receipts::{
     ComposeModelFacts, DockerBuilderFacts, RehearsalExchangeFacts, admit_compose_model,
     admit_integrated_docker_builder, admit_local_docker_context, admit_rehearsal_exchange,
@@ -374,6 +374,25 @@ struct ComposeCleanupGuard {
     active: bool,
 }
 
+// verus-boundary b82b2e9f7cc5b56f8a4025b127bfc6b1fe507966043b7ae6ce2a8a7e517d3f4a mechanical: formats an argument vector into a POSIX shell-quoted recovery command string for manual cleanup instructions.
+fn format_shell_command(argv: &[String]) -> String {
+    argv.iter()
+        .map(|arg| {
+            if !arg.is_empty()
+                && arg.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(b, b'_' | b'-' | b'.' | b'/' | b':' | b'@' | b'=')
+                })
+            {
+                arg.clone()
+            } else {
+                format!("'{}'", arg.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl ComposeCleanupGuard {
     // verus-boundary 8ccec232ff4d35c4851649507b4c5a09b6c0ecfb49656abf3aaae701ea15f609 mechanical: builds the fixed `docker compose down --volumes --rmi local` argument vector for tearing down the disposable rehearsal project.
     fn down_argv(&self) -> Vec<String> {
@@ -399,30 +418,57 @@ impl ComposeCleanupGuard {
         ]
     }
 
-    // verus-boundary 92b41c8076e94c1384c0d49fd4c50655a1d559c6e6f3ed3130ef79a415595a95 mechanical: runs `docker compose down` as an explicit checked final step, disarming the early-exit Drop guard and propagating any non-zero exit status or Docker stderr.
+    // verus-boundary 0c882c44b632304915ff3d3b2716679607cdb11f6dd2f3fcbc6b3a89b0611b2c mechanical: dispatches `docker compose down` via `run_bounded_cleanup_process` with a 60-second bound even after an earlier `SIGINT`/`SIGTERM`, propagating any teardown failure alongside the manual `docker compose … down` recovery command.
     fn cleanup(&mut self) -> Result<(), String> {
         self.active = false;
         let argv = self.down_argv();
-        let (rc, _, err_txt) = run_tool(&argv, 120, Some(&self.down_stderr_path))?;
-        if rc != 0 {
-            return Err(format_tool_failure(
+        let manual_cmd = format_shell_command(&argv);
+        let out = match run_bounded_cleanup_process(
+            &argv,
+            None,
+            &[],
+            Duration::from_secs(60),
+            8 * 1024 * 1024,
+            1024 * 1024,
+        ) {
+            Ok(o) => o,
+            Err(e) => {
+                return Err(format!(
+                    "Failed tearing down disposable Compose rehearsal project ({e}). Run manual cleanup: {manual_cmd}"
+                ));
+            }
+        };
+        let _ = fs::write(&self.down_stderr_path, &out.stderr);
+        let err_txt = String::from_utf8_lossy(&out.stderr).into_owned();
+        if out.timed_out {
+            let base = format_tool_failure(
+                &format!("Cleanup timed out: {}", argv[0]),
+                &err_txt,
+                Some(&self.down_stderr_path),
+            );
+            return Err(format!("{base}\nRun manual cleanup: {manual_cmd}"));
+        }
+        if out.exit_code != Some(0) {
+            let base = format_tool_failure(
                 "Failed tearing down disposable Compose rehearsal project",
                 &err_txt,
                 Some(&self.down_stderr_path),
-            ));
+            );
+            return Err(format!("{base}\nRun manual cleanup: {manual_cmd}"));
         }
         Ok(())
     }
 }
 
 impl Drop for ComposeCleanupGuard {
-    // verus-boundary 0687cd421a17e8088be08f790bed4fc9329022ae926b5747949e1ddb4203ae49 mechanical: checks `active` state and runs best-effort `docker compose down` teardown when `execute_rehearsal` exits early on an error.
+    // verus-boundary 1db27ba65d47676e2c7f17cece32631b79fe8526fdfd2c9abadbc98fa768f11c mechanical: checks `active` state and runs best-effort `docker compose down` teardown if `execute_rehearsal_with_tools` unwinds before explicit cleanup.
     fn drop(&mut self) {
         if !self.active {
             return;
         }
-        let argv = self.down_argv();
-        let _ = run_tool(&argv, 60, Some(&self.down_stderr_path));
+        if let Err(e) = self.cleanup() {
+            eprintln!("rehearse: {e}");
+        }
     }
 }
 
@@ -503,7 +549,7 @@ fn send_rehearsal_request(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-// verus-boundary 1e65910630e4c0a4feefa8c1483453a393a929d1cad793da3e8e6f08dc96efad Validates local Unix-socket Docker context via verified_receipts::admit_local_docker_context, Buildx builder, Compose isolation model, readiness via verified_receipts::admit_rehearsal_readiness, optimistic-concurrency exchange via verified_receipts::admit_rehearsal_exchange, and explicit `docker compose down` cleanup.
+// verus-boundary 11b6cda0bf8d5374f70dbe1cfc4c49e139210862a17ddd22845132e4de089c56 Validates local Unix-socket Docker context via verified_receipts::admit_local_docker_context, Buildx builder, Compose isolation model, readiness via verified_receipts::admit_rehearsal_readiness, optimistic-concurrency exchange via verified_receipts::admit_rehearsal_exchange, and explicit `docker compose down` cleanup.
 pub fn execute_rehearsal_with_tools(
     checkout_arg: &Path,
     run_image: Option<&str>,
@@ -716,239 +762,251 @@ pub fn execute_rehearsal_with_tools(
         active: true,
     };
 
-    let compose_cmd = |step: &str,
-                       extra: &[&str],
-                       timeout: u64|
-     -> Result<(i32, String, String, PathBuf), String> {
-        let mut argv = vec![
-            docker_bin.to_owned(),
-            "--context".to_owned(),
-            context.clone(),
-            "compose".to_owned(),
-            "--env-file".to_owned(),
-            "/dev/null".to_owned(),
-            "--project-directory".to_owned(),
-            checkout_str.clone(),
-            "-p".to_owned(),
-            project.clone(),
-            "-f".to_owned(),
-            config_path_str.clone(),
-        ];
-        for e in extra {
-            argv.push((*e).to_owned());
-        }
-        let err_path = stage.join(format!("{step}.stderr"));
-        let (rc, out, err) = run_tool(&argv, timeout, Some(&err_path))?;
-        Ok((rc, out, err, err_path))
-    };
+    let rehearsal_res: Result<(Value, Value, Option<String>, usize), String> = (|| {
+        let compose_cmd = |step: &str,
+                           extra: &[&str],
+                           timeout: u64|
+         -> Result<(i32, String, String, PathBuf), String> {
+            let mut argv = vec![
+                docker_bin.to_owned(),
+                "--context".to_owned(),
+                context.clone(),
+                "compose".to_owned(),
+                "--env-file".to_owned(),
+                "/dev/null".to_owned(),
+                "--project-directory".to_owned(),
+                checkout_str.clone(),
+                "-p".to_owned(),
+                project.clone(),
+                "-f".to_owned(),
+                config_path_str.clone(),
+            ];
+            for e in extra {
+                argv.push((*e).to_owned());
+            }
+            let err_path = stage.join(format!("{step}.stderr"));
+            let (rc, out, err) = run_tool(&argv, timeout, Some(&err_path))?;
+            Ok((rc, out, err, err_path))
+        };
 
-    let (up_rc, _, up_err, up_err_path) = compose_cmd(
-        "compose-up",
-        &[
-            "up",
-            "--build",
-            "--detach",
-            "--wait",
-            "--wait-timeout",
-            "120",
-        ],
-        300,
-    )?;
-    if up_rc != 0 {
-        return Err(format_tool_failure(
-            "Failed starting disposable Compose rehearsal project",
-            &up_err,
-            Some(&up_err_path),
-        ));
-    }
-
-    let (api_rc, api_raw, api_err, api_err_path) =
-        compose_cmd("port-chrono-cd", &["port", "chrono-cd", "8080"], 15)?;
-    if api_rc != 0 {
-        return Err(format_tool_failure(
-            "Failed querying chrono-cd loopback port",
-            &api_err,
-            Some(&api_err_path),
-        ));
-    }
-    let (idp_rc, idp_raw, idp_err, idp_err_path) =
-        compose_cmd("port-fake-idp", &["port", "fake-idp", "9000"], 15)?;
-    if idp_rc != 0 {
-        return Err(format_tool_failure(
-            "Failed querying fake-idp loopback port",
-            &idp_err,
-            Some(&idp_err_path),
-        ));
-    }
-    let api_addr = api_raw.trim().to_owned();
-    let idp_addr = idp_raw.trim().to_owned();
-    if !is_loopback_port_binding(&api_addr) || !is_loopback_port_binding(&idp_addr) {
-        return Err("Unexpected port binding".to_owned());
-    }
-
-    let (jwks_rc, _, _) = run_tool(
-        &[
-            curl_bin.to_owned(),
-            "-q".to_owned(),
-            "--noproxy".to_owned(),
-            "*".to_owned(),
-            "-fsS".to_owned(),
-            "--retry".to_owned(),
-            "5".to_owned(),
-            "--retry-connrefused".to_owned(),
-            "--retry-max-time".to_owned(),
-            "20".to_owned(),
-            "--max-time".to_owned(),
-            "4".to_owned(),
-            format!("http://{idp_addr}/.well-known/jwks.json"),
-        ],
-        30,
-        None,
-    )?;
-    let (ready_rc, ready_txt, _) = run_tool(
-        &[
-            curl_bin.to_owned(),
-            "-q".to_owned(),
-            "--noproxy".to_owned(),
-            "*".to_owned(),
-            "-fsS".to_owned(),
-            "--retry".to_owned(),
-            "5".to_owned(),
-            "--retry-connrefused".to_owned(),
-            "--retry-max-time".to_owned(),
-            "20".to_owned(),
-            "--max-time".to_owned(),
-            "4".to_owned(),
-            format!("http://{api_addr}/readyz"),
-        ],
-        30,
-        None,
-    )?;
-    let _ = fs::write(stage.join("ready.json"), &ready_txt);
-    let ready_status_ok = parse_json_strict::<Value>(&ready_txt)
-        .ok()
-        .and_then(|v| v.get("status").and_then(Value::as_str).map(|s| s == "ok"))
-        .unwrap_or(false);
-    if !admit_rehearsal_readiness(jwks_rc == 0, ready_rc == 0, ready_status_ok) {
-        return Err("Local API did not report readiness".to_owned());
-    }
-
-    let expect_http = |expected: &str,
-                       method: &str,
-                       route: &str,
-                       name: &str,
-                       extra: &[&str]|
-     -> Result<Value, String> {
-        let out_file = stage.join(format!("{name}.json"));
-        let status = send_rehearsal_request(
-            curl_bin, &idp_addr, &api_addr, method, route, &out_file, extra,
+        let (up_rc, _, up_err, up_err_path) = compose_cmd(
+            "compose-up",
+            &[
+                "up",
+                "--build",
+                "--detach",
+                "--wait",
+                "--wait-timeout",
+                "120",
+            ],
+            300,
         )?;
-        if status != expected {
-            return Err(format!(
-                "Unexpected HTTP {status} for {method} {route}. Inspect {name}.json"
+        if up_rc != 0 {
+            return Err(format_tool_failure(
+                "Failed starting disposable Compose rehearsal project",
+                &up_err,
+                Some(&up_err_path),
             ));
         }
-        let body =
-            fs::read_to_string(&out_file).map_err(|_| "Cannot read response JSON".to_owned())?;
-        parse_json_strict(&body).map_err(|_| format!("Malformed JSON in {name}.json"))
-    };
 
-    let target = "projects/rehearsal/apps/preview";
-    let account = expect_http("200", "GET", "account", "account", &[])?;
-    let missing = expect_http("404", "GET", target, "missing", &[])?;
+        let (api_rc, api_raw, api_err, api_err_path) =
+            compose_cmd("port-chrono-cd", &["port", "chrono-cd", "8080"], 15)?;
+        if api_rc != 0 {
+            return Err(format_tool_failure(
+                "Failed querying chrono-cd loopback port",
+                &api_err,
+                Some(&api_err_path),
+            ));
+        }
+        let (idp_rc, idp_raw, idp_err, idp_err_path) =
+            compose_cmd("port-fake-idp", &["port", "fake-idp", "9000"], 15)?;
+        if idp_rc != 0 {
+            return Err(format_tool_failure(
+                "Failed querying fake-idp loopback port",
+                &idp_err,
+                Some(&idp_err_path),
+            ));
+        }
+        let api_addr = api_raw.trim().to_owned();
+        let idp_addr = idp_raw.trim().to_owned();
+        if !is_loopback_port_binding(&api_addr) || !is_loopback_port_binding(&idp_addr) {
+            return Err("Unexpected port binding".to_owned());
+        }
 
-    let create_path = stage.join("create.json");
-    fs::write(
-        &create_path,
-        json!({
-            "services": {
-                "web": {
-                    "image": image,
-                    "port": 8080,
-                    "routes": ["/"]
-                }
+        let (jwks_rc, _, _) = run_tool(
+            &[
+                curl_bin.to_owned(),
+                "-q".to_owned(),
+                "--noproxy".to_owned(),
+                "*".to_owned(),
+                "-fsS".to_owned(),
+                "--retry".to_owned(),
+                "5".to_owned(),
+                "--retry-connrefused".to_owned(),
+                "--retry-max-time".to_owned(),
+                "20".to_owned(),
+                "--max-time".to_owned(),
+                "4".to_owned(),
+                format!("http://{idp_addr}/.well-known/jwks.json"),
+            ],
+            30,
+            None,
+        )?;
+        let (ready_rc, ready_txt, _) = run_tool(
+            &[
+                curl_bin.to_owned(),
+                "-q".to_owned(),
+                "--noproxy".to_owned(),
+                "*".to_owned(),
+                "-fsS".to_owned(),
+                "--retry".to_owned(),
+                "5".to_owned(),
+                "--retry-connrefused".to_owned(),
+                "--retry-max-time".to_owned(),
+                "20".to_owned(),
+                "--max-time".to_owned(),
+                "4".to_owned(),
+                format!("http://{api_addr}/readyz"),
+            ],
+            30,
+            None,
+        )?;
+        let _ = fs::write(stage.join("ready.json"), &ready_txt);
+        let ready_status_ok = parse_json_strict::<Value>(&ready_txt)
+            .ok()
+            .and_then(|v| v.get("status").and_then(Value::as_str).map(|s| s == "ok"))
+            .unwrap_or(false);
+        if !admit_rehearsal_readiness(jwks_rc == 0, ready_rc == 0, ready_status_ok) {
+            return Err("Local API did not report readiness".to_owned());
+        }
+
+        let expect_http = |expected: &str,
+                           method: &str,
+                           route: &str,
+                           name: &str,
+                           extra: &[&str]|
+         -> Result<Value, String> {
+            let out_file = stage.join(format!("{name}.json"));
+            let status = send_rehearsal_request(
+                curl_bin, &idp_addr, &api_addr, method, route, &out_file, extra,
+            )?;
+            if status != expected {
+                return Err(format!(
+                    "Unexpected HTTP {status} for {method} {route}. Inspect {name}.json"
+                ));
             }
-        })
-        .to_string(),
-    )
-    .map_err(|e| format!("Cannot write create payload: {e}"))?;
-    let create_arg = format!("@{}", create_path.display());
-    let created = expect_http(
-        "201",
-        "PUT",
-        target,
-        "created",
-        &["--header", "If-Match: 0", "--data-binary", &create_arg],
-    )?;
+            let body = fs::read_to_string(&out_file)
+                .map_err(|_| "Cannot read response JSON".to_owned())?;
+            parse_json_strict(&body).map_err(|_| format!("Malformed JSON in {name}.json"))
+        };
 
-    let patch_body = "{\"services\":{\"web\":{\"health_path\":\"/healthz\"}}}";
-    let updated = expect_http(
-        "200",
-        "PATCH",
-        target,
-        "updated",
-        &["--header", "If-Match: 1", "--data-binary", patch_body],
-    )?;
-    let stale = expect_http(
-        "409",
-        "PATCH",
-        target,
-        "stale",
-        &["--header", "If-Match: 1", "--data-binary", patch_body],
-    )?;
-    let status_val = expect_http("200", "GET", &format!("{target}/status"), "status", &[])?;
-    let final_val = expect_http("200", "GET", target, "final", &[])?;
+        let target = "projects/rehearsal/apps/preview";
+        let account = expect_http("200", "GET", "account", "account", &[])?;
+        let missing = expect_http("404", "GET", target, "missing", &[])?;
 
-    let expected_digest = image.split_once('@').map_or("", |(_, d)| d);
-    let web = &final_val["spec"]["services"]["web"];
-    let phase_opt = status_val
-        .get("phase")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    let pods_opt = status_val["services"]["web"]["pods"].as_array();
+        let create_path = stage.join("create.json");
+        fs::write(
+            &create_path,
+            json!({
+                "services": {
+                    "web": {
+                        "image": image,
+                        "port": 8080,
+                        "routes": ["/"]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .map_err(|e| format!("Cannot write create payload: {e}"))?;
+        let create_arg = format!("@{}", create_path.display());
+        let created = expect_http(
+            "201",
+            "PUT",
+            target,
+            "created",
+            &["--header", "If-Match: 0", "--data-binary", &create_arg],
+        )?;
 
-    let ex_facts = RehearsalExchangeFacts {
-        account_can_deploy: account.get("can_deploy") == Some(&Value::Bool(true)),
-        account_not_admin: account.get("is_admin") == Some(&Value::Bool(false)),
-        missing_is_app_not_found: missing.get("error").and_then(Value::as_str)
-            == Some("app_not_found"),
-        created_gen_is_1: created.get("generation").and_then(Value::as_i64) == Some(1),
-        created_project_matches: created.get("project").and_then(Value::as_str)
-            == Some("rehearsal"),
-        created_name_matches: created.get("name").and_then(Value::as_str) == Some("preview"),
-        updated_gen_is_2: updated.get("generation").and_then(Value::as_i64) == Some(2),
-        stale_is_stale_generation: stale.get("error").and_then(Value::as_str)
-            == Some("stale_generation"),
-        final_gen_is_2: final_val.get("generation").and_then(Value::as_i64) == Some(2),
-        final_owner_matches: final_val.get("owner") == created.get("owner"),
-        final_project_matches: final_val.get("project").and_then(Value::as_str)
-            == Some("rehearsal"),
-        final_name_matches: final_val.get("name").and_then(Value::as_str) == Some("preview"),
-        final_image_matches: web.get("image").and_then(Value::as_str) == Some(image),
-        final_digest_matches: web.get("image_digest").and_then(Value::as_str)
-            == Some(expected_digest),
-        final_health_path_matches: web.get("health_path").and_then(Value::as_str)
-            == Some("/healthz"),
-        final_routes_match: web.get("routes") == Some(&json!(["/"])),
-        final_port_is_8080: web.get("port").and_then(Value::as_i64) == Some(8080),
-        status_has_phase: phase_opt.is_some(),
-        status_has_pods_array: pods_opt.is_some(),
+        let patch_body = "{\"services\":{\"web\":{\"health_path\":\"/healthz\"}}}";
+        let updated = expect_http(
+            "200",
+            "PATCH",
+            target,
+            "updated",
+            &["--header", "If-Match: 1", "--data-binary", patch_body],
+        )?;
+        let stale = expect_http(
+            "409",
+            "PATCH",
+            target,
+            "stale",
+            &["--header", "If-Match: 1", "--data-binary", patch_body],
+        )?;
+        let status_val = expect_http("200", "GET", &format!("{target}/status"), "status", &[])?;
+        let final_val = expect_http("200", "GET", target, "final", &[])?;
+
+        let expected_digest = image.split_once('@').map_or("", |(_, d)| d);
+        let web = &final_val["spec"]["services"]["web"];
+        let phase_opt = status_val
+            .get("phase")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let pods_opt = status_val["services"]["web"]["pods"].as_array();
+
+        let ex_facts = RehearsalExchangeFacts {
+            account_can_deploy: account.get("can_deploy") == Some(&Value::Bool(true)),
+            account_not_admin: account.get("is_admin") == Some(&Value::Bool(false)),
+            missing_is_app_not_found: missing.get("error").and_then(Value::as_str)
+                == Some("app_not_found"),
+            created_gen_is_1: created.get("generation").and_then(Value::as_i64) == Some(1),
+            created_project_matches: created.get("project").and_then(Value::as_str)
+                == Some("rehearsal"),
+            created_name_matches: created.get("name").and_then(Value::as_str) == Some("preview"),
+            updated_gen_is_2: updated.get("generation").and_then(Value::as_i64) == Some(2),
+            stale_is_stale_generation: stale.get("error").and_then(Value::as_str)
+                == Some("stale_generation"),
+            final_gen_is_2: final_val.get("generation").and_then(Value::as_i64) == Some(2),
+            final_owner_matches: final_val.get("owner") == created.get("owner"),
+            final_project_matches: final_val.get("project").and_then(Value::as_str)
+                == Some("rehearsal"),
+            final_name_matches: final_val.get("name").and_then(Value::as_str) == Some("preview"),
+            final_image_matches: web.get("image").and_then(Value::as_str) == Some(image),
+            final_digest_matches: web.get("image_digest").and_then(Value::as_str)
+                == Some(expected_digest),
+            final_health_path_matches: web.get("health_path").and_then(Value::as_str)
+                == Some("/healthz"),
+            final_routes_match: web.get("routes") == Some(&json!(["/"])),
+            final_port_is_8080: web.get("port").and_then(Value::as_i64) == Some(8080),
+            status_has_phase: phase_opt.is_some(),
+            status_has_pods_array: pods_opt.is_some(),
+        };
+
+        if !admit_rehearsal_exchange(&ex_facts) {
+            return Err(
+                "Rehearsal optimistic-concurrency exchange failed contract verification".to_owned(),
+            );
+        }
+        Ok((stale, final_val, phase_opt, pods_opt.map_or(0, Vec::len)))
+    })();
+
+    let cleanup_res = guard.cleanup();
+    let (stale, final_val, phase_opt, pods_count) = match (rehearsal_res, cleanup_res) {
+        (Ok(vals), Ok(())) => vals,
+        (Ok(_), Err(clean_err)) => return Err(clean_err),
+        (Err(step_err), Ok(())) => return Err(step_err),
+        (Err(step_err), Err(clean_err)) => {
+            return Err(format!("{step_err}\nCleanup also failed: {clean_err}"));
+        }
     };
-
-    if !admit_rehearsal_exchange(&ex_facts) {
-        return Err(
-            "Rehearsal optimistic-concurrency exchange failed contract verification".to_owned(),
-        );
-    }
-
-    guard.cleanup()?;
 
     let summary = json!({
         "simulation": true,
         "rejected": stale["error"],
         "generation": final_val["generation"],
-        "phase": phase_opt.unwrap_or(""),
-        "pods": pods_opt.map_or(0, Vec::len),
+        "phase": phase_opt.as_deref().unwrap_or(""),
+        "pods": pods_count,
     });
     println!(
         "{}",

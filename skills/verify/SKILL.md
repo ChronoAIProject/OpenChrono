@@ -29,6 +29,13 @@ Confirm that Chrono Harness executed every affected operation—including `rust-
 Check the [evidence matrix](../../guidelines/engineering-guidelines.md#match-evidence-to-the-change) and drive the real entry point with synthetic data:
 
 - **API, auth & storage**: Exercise both browser session and NyxID proxy/service-account paths (`/api/v1/me`, `/api/nyxid/openapi.json`), nearest refusal case (zero unintended writes), competing writers on an isolated MongoDB replica set, lost-reply `Idempotency-Key` replay and Valkey-down fallback.
-- **Multi-replica & browser journeys**: For auth, concurrency, cache or WebSocket changes, run local 3-replica checks (`mise run app-dev check` via [deploy-local](../deploy-local/SKILL.md)). For web changes, verify account/org switch isolation during in-flight reads, keyboard/focus flow and real browser rendering.
+- **Multi-replica & browser journeys**: For auth, concurrency, cache or WebSocket changes, run local 3-replica checks (`mise run app-dev check` via [deploy-local](../deploy-local/SKILL.md)). For web changes, verify account/org switch isolation during in-flight reads, keyboard/focus flow and real browser rendering. Walk the person's own path by clicking, from the page where they start to the last confirmation, once with a new and empty account. A test that calls the API for a step does not show that the step can be reached.
+
+## 4. Keep the evidence trustworthy
+
+- **Test what you changed.** Check that the test program, image or page under test is newer than the last edit and reports the tested commit. Commit before a long build and leave that tree alone until it ends.
+- **See the failure first.** Run each new regression test on the old code and watch the intended assertion fail, then run it on the fix.
+- **Be fast without overloading the machine.** Run independent parts at the same time, each with its own database, ports and build directory, and only as many as memory and disk carry. After an exhausted machine or database, repeat the failed parts alone before blaming the change.
+- **Treat an unreliable test as a defect.** Record its name, assertion, run and suspected cause at the first sighting and investigate at the second. Set a failure aside as known only after seeing it on the unchanged target branch. Never remove the check to get past it.
 
 Report the tested commit SHA, commands executed, SHA-256 receipt counts, Verus functions verified, counterexamples killed, caller observations and any hosted-only GitHub gates still pending.

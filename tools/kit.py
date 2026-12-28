@@ -124,6 +124,11 @@ def sources(rev=None):
     return blobs
 
 
+def heading_anchor(heading):
+    """Return the anchor GitHub gives a heading: lowercase, no punctuation, spaces as hyphens."""
+    return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+
+
 def check_links(files):
     """Check relative Markdown links and anchors across the plugin bundle."""
     for path, content in files.items():
@@ -139,7 +144,7 @@ def check_links(files):
                 raise ValueError(f"{path}: link outside plugin or missing file: {href}")
             if anchor:
                 headings = re.findall(r"^#+ (.+)$", files[target].decode(), re.M)
-                if anchor not in [h.lower().replace(" ", "-") for h in headings]:
+                if anchor not in [heading_anchor(h) for h in headings]:
                     raise ValueError(f"{path}: missing heading: {href}")
 
 

@@ -62,6 +62,12 @@ class PluginBundleTests(unittest.TestCase):
         self.write("README.md", original + b"\n[broken](skills/verify/SKILL.md#missing)\n")
         with self.assertRaisesRegex(ValueError, "missing heading"):
             kit.plugin()
+        numbered = original + b"\n## 7. Read, then act\n"
+        self.write("README.md", numbered + b"\n[works on GitHub](#7-read-then-act)\n")
+        kit.plugin()
+        self.write("README.md", numbered + b"\n[broken on GitHub](#7.-read,-then-act)\n")
+        with self.assertRaisesRegex(ValueError, "missing heading"):
+            kit.plugin()
         self.write("README.md", original)
         impl_skill = (self.root / "skills/implement/SKILL.md").read_bytes()
         self.write(

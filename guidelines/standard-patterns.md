@@ -1,6 +1,6 @@
 # ChronoAI Standard Implementation Patterns
 
-Concrete "when to use what" rules distilled from **NyxID**, **CMA** and **Lean4Human**. Do not invent ad-hoc auth parsers, background `tokio::spawn` timer loops, cross-system DB transactions, unbounded queues, Redis locks or un-fenced multi-replica state. Pair with [Engineering guidelines](engineering-guidelines.md), [Delivery and operations](delivery-and-ops.md) and [Chrono Harness CI](chrono-harness-ci.md).
+Concrete "when to use what" rules distilled from **NyxID**, **CMA** and **Lean4Human**. Do not invent ad-hoc auth parsers, background `tokio::spawn` timer loops, cross-system DB transactions, unbounded queues, Redis locks, un-fenced multi-replica state or pages that poll for changes. Pair with [Engineering guidelines](engineering-guidelines.md), [Delivery and operations](delivery-and-ops.md) and [Chrono Harness CI](chrono-harness-ci.md).
 
 ## 1. NyxID authentication, OAuth and agent delegation
 
@@ -110,3 +110,21 @@ Never rely on destructive database rollbacks, dropped fields or unguarded startu
 3. **Gated writers**: Enable dual-write or new-format writes behind an explicit switch after old incompatible readers are drained.
 4. **Bounded idempotent backfill**: Backfill in bounded, fenced batches, recording completion in MongoDB (e.g., Lean4Human's `catalogSnapshots`) and providing an explicit idempotent operator CLI subcommand for targeted or full rebuilds.
 5. **Contract**: Retire legacy paths and switches only after old binaries are drained and the rollback window closes.
+
+## 9. Live events for boards, progress and activity
+
+1. **Push over one authorized stream.** Use SSE, or a WebSocket when the client also sends, for every view in which people watch something change. A slow periodic read may stay as a safety net for lost wake-ups; a short refresh interval is never the main path.
+2. **Commit first, then announce.** Publish after the state change is durable. Let an event carry the identity, revision and position, and let the client read the content through the ordinary authorized API. An event then cannot leak a field or become a second source of truth.
+3. **Number events and admit gaps.** Give each scope an ordered position. A reconnecting client sends its last one (`Last-Event-ID` or a cursor parameter) and receives what it missed. When that position is no longer retained, send an explicit `gap` that makes the client read everything again. Start the stream from the position returned with the first read, or subscribe before reading, so that no change falls between the two. A small view may instead send a complete, access-checked snapshot as the first frame of every connection (section 6).
+4. **Coalesce bursts.** Keep one refresh in flight and remember that another is due. Reading once per event, or cancelling a running read for each new one, overloads the server exactly when the most happens.
+5. **Treat a lost connection as normal.** Put a timeout on the handshake, not on a quiet established stream. Send heartbeats more often than the shortest idle limit on the path. Reconnect with jittered backoff, honor `Retry-After`, stop on a refusal, and show whether the view is live, reconnecting or limited. Cap the streams per person and per replica.
+6. **Check access while the stream is open.** Revoked access, an ended session or a changed account closes the stream; the check at connection time is not enough.
+
+## 10. Work that outlives a request: jobs, agents and people in the loop
+
+1. **Size the lease for the longest ordinary pause.** A sleeping laptop, a rolling update or a long model call can stop renewals although the worker is alive. Renew well before expiry. After any pause, check lease and fence in the store before the next write or external effect.
+2. **Count lost workers apart from failed work.** An expired lease says nothing about the task. Bound both separately and record which bound ended the job.
+3. **Wait without holding a worker.** A job that waits for a child job, a person or another system stores its state, gives its slot back and resumes on the event, with a deadline as fallback. Otherwise a few waiting parents block the children they wait for.
+4. **Let a group wait end on the first final failure.** A parent that waits only for overall success sleeps until its deadline over a failure that is already known. Deliver each failure once.
+5. **Bound the whole chain.** Limit depth, children, total starts and cost per root, because each single job of an agent loop can look harmless. A stop names the limit that was reached and who may raise it.
+6. **Ask a person once about one exact action.** Bind the question to actor, action, target and input, accept one answer and give it an expiry. Keep unanswered, refused and expired apart. A changed input needs a new question, and a standing permission needs none for the actions it covers.

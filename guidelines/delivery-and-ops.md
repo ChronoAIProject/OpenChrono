@@ -19,6 +19,14 @@ Operational standards shared across **NyxID**, **CMA**, **Lean4Human** and Chron
 2. **Staleness & merge commits**: Keep branches within `workflow.json` staleness bounds (`max_behind_commits: 3`, `max_age_hours: 24`). Merge into `dev` and `main` using **merge commits (`--no-ff` / Create a merge commit)**—never squash release branches, because staging-to-production digest promotion and Main Merge Guard verify exact Git commit ancestry.
 3. **Commit-pinned PRs & DCO**: Open and inspect PRs at exact commit SHAs via `chrono-pr` (`.chrono-harness/pr-policy.json`, required status check `check`). Add `Signed-off-by: Name <public-address>` on repos enforcing DCO (such as CMA). Separate mechanical moves from behavioral changes into distinct PRs.
 
+### Evidence for merging and releasing
+
+1. **Evidence belongs to one commit.** The review, the full test run, the image digest and the revision that the servers report must name the same SHA. A green run on an earlier or similar commit does not carry over, and a new push voids both the run and the review.
+2. **Know what the gate skipped.** Path-filtered PR runs, push-only jobs and nightly jobs leave gaps. Before merging, compile every target including the tests, run the complete suite of each changed service, and start push-only jobs by hand on the candidate.
+3. **Never merge onto a red `target_branch`** unless the change repairs it: a known failure hides the next one. Test the combined tree when the target has moved, because two changes can pass alone and fail together.
+4. **Read a failure before rerunning it.** Rerun only the failed part on the same commit and record it as described in [verify](../skills/verify/SKILL.md#4-keep-the-evidence-trustworthy). When a signing, provenance or scanning service is down, wait for it; never publish without that step.
+5. **Freeze the commit, not the team.** A release candidate is a fixed commit, so merges and staging continue while it is checked. An approval covers the release, setting or restart it names and has to be asked for again next time.
+
 ### Promoting `dev` (staging) to `main` (production) and urgent hotfixes
 
 Follow the unified NyxID (`main-merge-guard.yml` + `cut-release.sh`), CMA (`staging-cd.yml` → `prod-cd.yml`) and Lean4Human (`release/current` / `hotfix/<topic>`) release flow:
@@ -26,7 +34,7 @@ Follow the unified NyxID (`main-merge-guard.yml` + `cut-release.sh`), CMA (`stag
 | Release path | Branch & Guard Rule | Image & Rollout Behavior |
 | --- | --- | --- |
 | **Batch promotion** | Freeze a staging-verified `dev` commit SHA as `release/current` (Lean4Human) or `release/YYYY-MM-DD` (NyxID) and open a PR into `main`. | **Never rebuilds.** Promotes the exact immutable GHCR `@sha256:...` digests already verified on staging. Delete `release/current` with `--force-with-lease` only after production readback passes. |
-| **Single urgent fix** | Branch `hotfix/<name>` from `main` carrying only the minimal fix and required dependencies; also merge/cherry-pick to `dev` and verify on staging + production candidate. | Main Merge Guard verifies `hotfix/<name>` contains current `main` tip and stays synchronized with `dev` so `main` and `dev` never diverge. |
+| **Single urgent fix** | Branch `hotfix/<name>` from `main` carrying only the minimal fix and required dependencies; never merge `dev` into it. The repository's guard decides when `dev` receives the fix: first, so that staging proves it, or after the release, because the guard refuses commits that exist only in `dev`. Release as soon as the fix is proven, without waiting for a planned release, and **merge `main` back into `dev`** before the next release is frozen. | Main Merge Guard verifies that `hotfix/<name>` contains the current `main` tip and, depending on the repository, that `dev` already holds the change or that no unreleased `dev` commit slipped in. The merge back stops `main` and `dev` from diverging. |
 
 ## 2. Standard library releases and package updates
 
@@ -42,7 +50,7 @@ Follow the unified NyxID (`main-merge-guard.yml` + `cut-release.sh`), CMA (`stag
    - `github-actions` (daily, grouping `chrono-harness/*` bootstrap/pr/release actions),
    - `cargo` (daily on `/api` or workspace root),
    - `npm` (daily on `/web` or `/frontend` with a **3-day `cooldown`** for third-party npm packages to mitigate supply-chain compromise, excluding internal `@chronoai/*` and `@nyxids/*` packages).
-   Pair with `dependabot-auto-merge.yml` using `enablePullRequestAutoMerge` bound to `expectedHeadOid: $HEAD_SHA` so compatible updates merge automatically **only** after the required `check` gate passes.
+   Pair with `dependabot-auto-merge.yml` using `enablePullRequestAutoMerge` bound to `expectedHeadOid: $HEAD_SHA` so compatible updates merge automatically **only** after the required `check` gate passes. Auto-merge waits only for checks that the repository requires: allow auto-merge and make `check` a required status check on the target branch first, otherwise the request is refused or the update merges without waiting for it.
 3. **Breaking, BSON or toolchain upgrades**: Handle Cargo major/0.x breaks (`0.20` → `0.21`), MongoDB/BSON major transitions (`bson-2` vs `bson-3`), and `rust-toolchain.toml` / `.mise.toml` updates on an `integration/` branch with stored-format BSON fixtures tested across old and new readers.
 
 ## 3. Setting up CD and observability with `chrono-cd`
@@ -66,3 +74,14 @@ Pure libraries and plugins run `chrono-harness` CI and tag releases without `chr
 5. **Standard `chrono-cd` logging & telemetry**:
    - Emit structured JSON `http_request` stdout lines correlated by `X-Request-Id` (`fields.event`, `fields.request_id`, `fields.method`, `fields.route` template without raw URLs/tokens/PII, `fields.status`, `fields.duration_ms`) and wire `chrono-cd-telemetry` (`opentelemetry = "=0.31.0"`).
    - Diagnose hosted incidents read-only through production NyxID (`nyxid proxy request chrono-cd .../logs` with `previous=true` when `app_restarts > 0`, and `.../telemetry/logs` over 90-day VictoriaLogs history).
+
+## 4. Rollouts while old and new versions run together
+
+Every rolling update serves two versions at once, and a rollback brings the old one back. Plan for both.
+
+1. **Ship readers before writers.** New stored values, enum variants, required inputs and protocol messages go live only after every running replica declares that it understands them. Judge readiness by what the replicas report, not by a deployment having started, and keep the feature switched off until then.
+2. **Switching a feature off is not a rollback.** It stops new use, but the data already written stays. Drain or convert that data before an older binary returns, and keep old readers out of the fleet once they can no longer read it.
+3. **Prepare the way back first.** Before deploying, record the running `@sha256` digests, the configuration generation and the last point from which a rollback is safe. Rehearse the rollback command outside production. Past that point the only direction is forward, so name it in the release notes.
+4. **Order settings with the code that reads them.** Add a setting shortly before the version that needs it, after proving that the running version tolerates it. Read it back, and compare the other settings to be sure that nothing else changed.
+5. **Keep browsers off the seam.** One replica can serve a page that names hashed files which only the other replica has, and a CDN can store that miss for everybody. Keep the previous assets available, never let error responses for assets be cached, and start browser walk-throughs only when a single version serves.
+6. **Release one version at a time and watch longer than the rollout.** Compare new error kinds, restarts, latency and connection use with an equal window before the release, and repeat the action that used to fail. Finish when ordinary traffic has used the new path, then start the next release.

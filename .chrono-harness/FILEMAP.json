@@ -1404,6 +1404,26 @@
       ]
     },
     {
+      "path": "skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
       "path": "skills/verify/examples/chrono-harness-backend/.gitignore",
       "owner": "sample-backend",
       "surface": "product",

@@ -23,7 +23,7 @@
 
 暂不便改造目录接入 `.chrono-harness/` 的仓库，可直接按“仅规范模式”使用本插件（或在自身 `AGENTS.md` / `CLAUDE.md` 中链接 [guidelines/engineering-guidelines.md](guidelines/engineering-guidelines.md)）。Agent 只读取 1 页核心准则和当前任务涉及的专题章节，调用仓库原有的 `--locked` 构建与测试命令，并将未配置的 Harness 门禁标记为未验证。
 
-## 安装插件
+## 安装插件与已发布 CLI
 
 | Agent Harness | 安装或加载方式 |
 | --- | --- |
@@ -31,6 +31,23 @@
 | **Claude Code** | 执行 `/plugin install openchrono --marketplace ChronoAIProject/OpenChrono`（或单次会话 `claude --plugin-dir /path/to/OpenChrono`） |
 | **Antigravity (`agy`)** | 执行 `agy plugin install https://github.com/ChronoAIProject/OpenChrono`（或本地目录 `agy plugin install /path/to/OpenChrono`） |
 | **其他支持插件的 Agent Harness** | 直接读取仓库根目录遵循 Agent Plugins 1.0.0 标准的 `plugin.json` |
+
+### 安装指定已发布版本（`v0.5.0`）
+
+1. **锁定已发布的插件标签版本**：检出附注发布标签（`git clone --branch v0.5.0 --depth 1 https://github.com/ChronoAIProject/OpenChrono.git`），将客户端指向该本地检出目录（`claude --plugin-dir ./OpenChrono`、`agy plugin install ./OpenChrono`），或导出确定性独立压缩包（`mise exec -- openchrono kit export ./openchrono-v0.5.0.zip --root ./OpenChrono`）。
+2. **通过 `mise` 锁定已发布的 `openchrono` 二进制**（参见 [`skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml`](skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml) 与 [GitHub Releases](https://github.com/ChronoAIProject/OpenChrono/releases/tag/v0.5.0)）：
+
+   ```toml
+   # .config/mise/conf.d/openchrono.toml
+   [tools."http:openchrono"]
+   version = "0.5.0"
+   bin = "openchrono"
+   [tools."http:openchrono".platforms]
+   linux-x64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.0/openchrono-linux-x86_64", checksum = "sha256:f93ed79f24c4e674fedbb787de818eada02f99e4066d4d8316f67a6fe70138d3" }
+   macos-arm64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.0/openchrono-macos-aarch64", checksum = "sha256:4401ab3d485479ccdc59ae95f0b40fe6a8aa0185111fce49791fd0383bc4dce7" }
+   ```
+
+   然后运行 `mise trust && mise install && mise exec -- openchrono --version`。
 
 ## 共享工程规范（`guidelines/`）
 

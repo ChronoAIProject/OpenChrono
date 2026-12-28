@@ -1,7 +1,14 @@
 # Host tools for OpenChrono Rust crates and dependency license/ban checks.
-# Client repositories adopting published OpenChrono releases pin `http:openchrono`
-# here using the `openchrono-linux-x86_64` and `openchrono-macos-aarch64` assets
-# and SHA-256 digests from https://github.com/ChronoAIProject/OpenChrono/releases.
+# Note: OpenChrono's own CI compiles and verifies the candidate `crates/openchrono`
+# from source so pull requests test unmerged CLI changes directly. Client repositories
+# pin the published `openchrono` binary in `.config/mise/conf.d/openchrono.toml`:
+#
+# [tools."http:openchrono"]
+# version = "0.5.0"
+# bin = "openchrono"
+# [tools."http:openchrono".platforms]
+# linux-x64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.0/openchrono-linux-x86_64", checksum = "sha256:f93ed79f24c4e674fedbb787de818eada02f99e4066d4d8316f67a6fe70138d3" }
+# macos-arm64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.0/openchrono-macos-aarch64", checksum = "sha256:4401ab3d485479ccdc59ae95f0b40fe6a8aa0185111fce49791fd0383bc4dce7" }
 
 [tools."http:cargo-deny"]
 version = "0.20.2"

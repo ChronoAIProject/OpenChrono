@@ -17,6 +17,7 @@
     {"path": ".chrono-harness/rules.json", "owner": "host", "surface": "instruction-policy", "cost": "unmeasured", "edges": []},
     {"path": ".chrono-harness/workflow.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/worktree.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
+    {"path": ".config/mise/conf.d/openchrono.toml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:policy"}, {"kind": "runtime-input", "to": "project:adapter"}, {"kind": "test-execution", "to": "test:policy-tests"}, {"kind": "test-execution", "to": "test:adapter-tests"}]},
     {"path": ".gitignore", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": []},
     {"path": "Cargo.lock", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:policy"}, {"kind": "runtime-input", "to": "project:adapter"}, {"kind": "test-execution", "to": "test:policy-tests"}, {"kind": "test-execution", "to": "test:adapter-tests"}]},
     {"path": "Cargo.toml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:policy"}, {"kind": "runtime-input", "to": "project:adapter"}, {"kind": "test-execution", "to": "test:policy-tests"}, {"kind": "test-execution", "to": "test:adapter-tests"}]},

@@ -1,0 +1,6 @@
+[tools."http:openchrono"]
+version = "0.5.0"
+bin = "openchrono"
+[tools."http:openchrono".platforms]
+linux-x64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.0/openchrono-linux-x86_64", checksum = "sha256:f93ed79f24c4e674fedbb787de818eada02f99e4066d4d8316f67a6fe70138d3" }
+macos-arm64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.0/openchrono-macos-aarch64", checksum = "sha256:4401ab3d485479ccdc59ae95f0b40fe6a8aa0185111fce49791fd0383bc4dce7" }

@@ -1,0 +1,222 @@
+{
+  "schema_version": 2,
+  "status": "active",
+  "owners": [
+    "host",
+    "policy",
+    "policy-tests",
+    "adapter",
+    "adapter-tests"
+  ],
+  "projects": [
+    {
+      "id": "policy",
+      "kind": "production",
+      "root": "crates/policy",
+      "language": "rust",
+      "test_project": "policy-tests",
+      "manifest": "crates/policy/Cargo.toml",
+      "lockfile": "Cargo.lock",
+      "actions": {
+        "build": {
+          "operation": "build.policy",
+          "tool": "cargo",
+          "argv": [
+            "build",
+            "--locked",
+            "--manifest-path",
+            "Cargo.toml",
+            "-p",
+            "sample-policy",
+            "--target-dir",
+            ".chrono-harness/state/cargo"
+          ]
+        },
+        "rust_contracts": {
+          "operation": "validate.policy-rust-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json",
+            "policy"
+          ]
+        },
+        "verify_policy": {
+          "operation": "verify.policy",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/verify.policy.rlib,dep-info=.chrono-harness/state/verify.policy.rlib.d",
+            "crates/policy/src/lib.rs",
+            "-o",
+            ".chrono-harness/state/verify.policy.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "proof_controls": {
+          "operation": "verify.proof-controls",
+          "tool": "sh",
+          "argv": [
+            ".chrono-harness/verification/run_backend_gates.sh",
+            "proof-controls",
+            "--config",
+            ".chrono-harness/backend-gates.json"
+          ]
+        }
+      }
+    },
+    {
+      "id": "policy-tests",
+      "kind": "test",
+      "language": "rust",
+      "tests_for": "policy",
+      "actions": {
+        "execute": {
+          "operation": "test.policy",
+          "tool": "cargo",
+          "argv": [
+            "test",
+            "--locked",
+            "--manifest-path",
+            "Cargo.toml",
+            "-p",
+            "sample-policy",
+            "--target-dir",
+            ".chrono-harness/state/cargo"
+          ]
+        }
+      }
+    },
+    {
+      "id": "adapter",
+      "kind": "production",
+      "root": "crates/adapter",
+      "language": "rust",
+      "test_project": "adapter-tests",
+      "manifest": "crates/adapter/Cargo.toml",
+      "lockfile": "Cargo.lock",
+      "actions": {
+        "build": {
+          "operation": "build.adapter",
+          "tool": "cargo",
+          "argv": [
+            "build",
+            "--locked",
+            "--manifest-path",
+            "Cargo.toml",
+            "-p",
+            "sample-adapter",
+            "--target-dir",
+            ".chrono-harness/state/cargo"
+          ]
+        },
+        "rust_contracts": {
+          "operation": "validate.adapter-rust-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json",
+            "adapter"
+          ]
+        },
+        "verify_receipt": {
+          "operation": "verify.adapter-receipt",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/verify.adapter-receipt.rlib,dep-info=.chrono-harness/state/verify.adapter-receipt.rlib.d",
+            "crates/adapter/src/receipt_policy.rs",
+            "-o",
+            ".chrono-harness/state/verify.adapter-receipt.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "boundaries": {
+          "operation": "verify.crate-boundaries",
+          "tool": "sh",
+          "argv": [
+            ".chrono-harness/verification/run_backend_gates.sh",
+            "boundaries",
+            "--config",
+            ".chrono-harness/backend-gates.json"
+          ]
+        },
+        "boundary_flow": {
+          "operation": "verify.boundary-flow",
+          "tool": "sh",
+          "argv": [
+            ".chrono-harness/verification/run_backend_gates.sh",
+            "boundary-flow",
+            "--config",
+            ".chrono-harness/backend-gates.json"
+          ]
+        },
+        "unit_mutants": {
+          "operation": "verify.unit-mutants",
+          "tool": "sh",
+          "argv": [
+            ".chrono-harness/verification/run_backend_gates.sh",
+            "unit-mutants",
+            "--config",
+            ".chrono-harness/backend-gates.json"
+          ]
+        }
+      }
+    },
+    {
+      "id": "adapter-tests",
+      "kind": "test",
+      "language": "rust",
+      "tests_for": "adapter",
+      "actions": {
+        "execute": {
+          "operation": "test.adapter",
+          "tool": "cargo",
+          "argv": [
+            "test",
+            "--locked",
+            "--manifest-path",
+            "Cargo.toml",
+            "-p",
+            "sample-adapter",
+            "--target-dir",
+            ".chrono-harness/state/cargo"
+          ]
+        },
+        "rust_contract_inventory": {
+          "operation": "validate.rust-contract-inventory",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json"
+          ]
+        }
+      },
+      "test_groups": {
+        "adapter-tests": "execute",
+        "rust-contract-inventory": "rust_contract_inventory"
+      }
+    }
+  ],
+  "scripts": []
+}

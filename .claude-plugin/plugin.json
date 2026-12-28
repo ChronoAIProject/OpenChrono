@@ -1,0 +1,12 @@
+{
+  "name": "openchrono",
+  "version": "0.5.0",
+  "description": "ChronoAI engineering methodology, infrastructure workflows and Chrono Harness CI plugin for Codex, Claude Code, Antigravity and compatible agent harnesses.",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "ChronoAI",
+    "url": "https://github.com/ChronoAIProject"
+  },
+  "homepage": "https://github.com/ChronoAIProject/OpenChrono",
+  "repository": "https://github.com/ChronoAIProject/OpenChrono"
+}

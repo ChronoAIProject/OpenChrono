@@ -1,0 +1,49 @@
+{
+  "schema": "openchrono-backend-gates/v1",
+  "boundaries": {
+    "manifest_path": "Cargo.toml",
+    "packages": {
+      "sample-policy": {
+        "allowed_dependencies": []
+      },
+      "sample-adapter": {
+        "allowed_dependencies": [
+          "sample-policy"
+        ]
+      }
+    },
+    "external_checks": []
+  },
+  "boundary_flow": {
+    "sources": [
+      "crates/adapter/src/lib.rs"
+    ]
+  },
+  "proof_controls": [
+    {
+      "id": "reserve-units-conservation-control",
+      "source": "crates/policy/src/lib.rs",
+      "root": "crates/policy/src/lib.rs",
+      "find": "Ok(balance - amount)",
+      "replace": "Ok(0)",
+      "expect_output": "postcondition not satisfied"
+    }
+  ],
+  "unit_mutants": [
+    {
+      "id": "adapter-persistence-mutant",
+      "source": "crates/adapter/src/lib.rs",
+      "find": "store.write_balance(account, remaining)?;",
+      "replace": "store.write_balance(account, current)?;",
+      "test_argv": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "Cargo.toml",
+        "-p",
+        "sample-adapter"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,222 @@
+{
+  "schema_version": 2,
+  "status": "active",
+  "owners": [
+    "host",
+    "plugin",
+    "plugin-tests",
+    "sample-backend",
+    "sample-backend-tests"
+  ],
+  "projects": [
+    {
+      "id": "sample-backend",
+      "kind": "production",
+      "root": "skills/verify/examples/chrono-harness-backend",
+      "language": "rust",
+      "test_project": "sample-backend-tests",
+      "manifest": "skills/verify/examples/chrono-harness-backend/Cargo.toml",
+      "lockfile": "skills/verify/examples/chrono-harness-backend/Cargo.lock",
+      "actions": {
+        "build": {
+          "operation": "build.sample-backend",
+          "tool": "cargo",
+          "argv": [
+            "build",
+            "--locked",
+            "--manifest-path",
+            "skills/verify/examples/chrono-harness-backend/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/sample-cargo"
+          ]
+        },
+        "rust_contracts": {
+          "operation": "validate.sample-backend-rust-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json",
+            "sample-backend"
+          ]
+        },
+        "verify_policy": {
+          "operation": "verify.sample-policy",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/verify.sample-policy.rlib,dep-info=.chrono-harness/state/verify.sample-policy.rlib.d",
+            "skills/verify/examples/chrono-harness-backend/crates/policy/src/lib.rs",
+            "-o",
+            ".chrono-harness/state/verify.sample-policy.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_adapter_receipt": {
+          "operation": "verify.sample-adapter-receipt",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/verify.sample-adapter-receipt.rlib,dep-info=.chrono-harness/state/verify.sample-adapter-receipt.rlib.d",
+            "skills/verify/examples/chrono-harness-backend/crates/adapter/src/receipt_policy.rs",
+            "-o",
+            ".chrono-harness/state/verify.sample-adapter-receipt.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_remaining": {
+          "operation": "verify.example-remaining",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/verify.example-remaining.rlib,dep-info=.chrono-harness/state/verify.example-remaining.rlib.d",
+            "skills/verify/examples/verus/remaining.rs",
+            "-o",
+            ".chrono-harness/state/verify.example-remaining.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_reservation": {
+          "operation": "verify.example-reservation",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/verify.example-reservation.rlib,dep-info=.chrono-harness/state/verify.example-reservation.rlib.d",
+            "skills/verify/examples/verus/reservation.rs",
+            "-o",
+            ".chrono-harness/state/verify.example-reservation.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_examples": {
+          "operation": "verify.examples-and-gates",
+          "tool": "sh",
+          "argv": [
+            ".chrono-harness/verification/verify_examples.sh"
+          ]
+        }
+      }
+    },
+    {
+      "id": "sample-backend-tests",
+      "kind": "test",
+      "language": "rust",
+      "tests_for": "sample-backend",
+      "actions": {
+        "execute": {
+          "operation": "test.sample-backend",
+          "tool": "cargo",
+          "argv": [
+            "test",
+            "--locked",
+            "--manifest-path",
+            "skills/verify/examples/chrono-harness-backend/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/sample-cargo"
+          ]
+        },
+        "rust_contract_inventory": {
+          "operation": "validate.rust-contract-inventory",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json"
+          ]
+        }
+      },
+      "test_groups": {
+        "sample-backend-tests": "execute",
+        "sample-rust-contracts": "rust_contract_inventory"
+      }
+    }
+  ],
+  "scripts": [
+    {
+      "id": "plugin",
+      "language": "python",
+      "path": "tools/kit.py",
+      "test_script": "plugin-tests",
+      "actions": {
+        "validate_bundle": {
+          "operation": "validate.plugin-bundle",
+          "tool": "python3",
+          "argv": [
+            "-B",
+            "tools/kit.py",
+            "check"
+          ]
+        },
+        "validate_ci": {
+          "operation": "validate.github-ci",
+          "tool": "chrono-ci",
+          "argv": [
+            "verify",
+            "--host-root",
+            ".",
+            "--config",
+            ".chrono-harness/ci/github.json"
+          ]
+        }
+      }
+    },
+    {
+      "id": "plugin-tests",
+      "language": "python",
+      "path": "tools/test_kit.py",
+      "tests_for": "plugin",
+      "actions": {
+        "execute": {
+          "operation": "test.plugin-suite",
+          "tool": "python3",
+          "argv": [
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "tools"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,1643 @@
+{
+  "schema_version": 2,
+  "status": "active",
+  "contract_freeze": [
+    {
+      "path": ".claude-plugin/marketplace.json"
+    },
+    {
+      "path": ".claude-plugin/plugin.json"
+    },
+    {
+      "path": "LICENSE"
+    },
+    {
+      "path": "plugin.json"
+    },
+    {
+      "path": "plugins/marketplace.json"
+    }
+  ],
+  "files": [
+    {
+      "path": ".chrono-harness/.gitignore",
+      "owner": "host",
+      "surface": "membership",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/FILEMAP.json",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-rust-contracts"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/ci/bootstrap.sh",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": ".chrono-harness/ci/check.json",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-rust-contracts"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/ci/github.json",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-rust-contracts"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/config.json",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-rust-contracts"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/judges.json",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-rust-contracts"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/pr-policy.json",
+      "owner": "host",
+      "surface": "membership",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/projects.json",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-rust-contracts"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/verification/verify_examples.sh",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        }
+      ]
+    },
+    {
+      "path": ".chrono-harness/workflow.json",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-rust-contracts"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/worktree.json",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-rust-contracts"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".claude-plugin/marketplace.json",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": ".claude-plugin/plugin.json",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": ".config/mise/conf.d/.gitignore",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": ".config/mise/conf.d/chrono-harness.toml",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": ".github/dependabot.yml",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": ".github/workflows/check.yml",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": ".github/workflows/dependabot-auto-merge.yml",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": ".gitignore",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "LICENSE",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "README.md",
+      "owner": "plugin",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "README.zh.md",
+      "owner": "plugin",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "guidelines/chrono-harness-ci.md",
+      "owner": "plugin",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "guidelines/delivery-and-ops.md",
+      "owner": "plugin",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "guidelines/engineering-guidelines.md",
+      "owner": "plugin",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "guidelines/standard-patterns.md",
+      "owner": "plugin",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "plugin.json",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "plugins/marketplace.json",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/architect/SKILL.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/deploy-local/SKILL.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/deploy-local/references/chrono-cd.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/deploy-local/scripts/rehearse.sh",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/implement/SKILL.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/implement/scripts/check.sh",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/interrogate/SKILL.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/interrogate/references/change-review.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/project-setup/SKILL.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/ship-change/SKILL.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/SKILL.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/.gitignore",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/FILEMAP.json",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/backend-gates.json",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/ci/check.json",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/ci/github.json",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/config.json",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/judges.json",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/pr-policy.json",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/projects.json",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/rules.json",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/verification/run_backend_gates.sh",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/workflow.json",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.chrono-harness/worktree.json",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/.gitignore",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/Cargo.lock",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/Cargo.toml",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/README.md",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/crates/adapter/Cargo.toml",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/crates/adapter/src/lib.rs",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/crates/adapter/src/receipt_policy.rs",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "skills/verify/examples/chrono-harness-backend/crates/adapter/src/receipt_policy.rs",
+            "operation": "verify.sample-adapter-receipt"
+          }
+        ]
+      }
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/crates/adapter/tests/adapter_test.rs",
+      "owner": "sample-backend-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/crates/policy/Cargo.toml",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/crates/policy/src/lib.rs",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "skills/verify/examples/chrono-harness-backend/crates/policy/src/lib.rs",
+            "operation": "verify.sample-policy"
+          }
+        ]
+      }
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/crates/policy/tests/policy_test.rs",
+      "owner": "sample-backend-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/chrono-harness-backend/rust-toolchain.toml",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/examples/verus/remaining.rs",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "skills/verify/examples/verus/remaining.rs",
+            "operation": "verify.example-remaining"
+          }
+        ]
+      }
+    },
+    {
+      "path": "skills/verify/examples/verus/reservation.rs",
+      "owner": "sample-backend",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:sample-backend"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "skills/verify/examples/verus/reservation.rs",
+            "operation": "verify.example-reservation"
+          }
+        ]
+      }
+    },
+    {
+      "path": "skills/verify/references/local-ci.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/references/registered-proofs.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/scripts/backend_gates.py",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/scripts/ci_plan.py",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/scripts/ci_process.py",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/scripts/discover.py",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/scripts/harness.py",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/scripts/local_ci.py",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/scripts/outcomes.py",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/scripts/project.sh",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/verify/scripts/verus.sh",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/whythishappened/SKILL.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/whythishappened/references/online.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "skills/whythishappened/scripts/chrono_logs.py",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "tools/kit.py",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "script:plugin"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "tools/test_backend_gates.py",
+      "owner": "plugin-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "tools/test_discover.py",
+      "owner": "plugin-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "tools/test_harness.py",
+      "owner": "plugin-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "tools/test_kit.py",
+      "owner": "plugin-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "tools/test_local_ci.py",
+      "owner": "plugin-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "tools/test_outcomes.py",
+      "owner": "plugin-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "tools/test_whythishappened.py",
+      "owner": "plugin-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    }
+  ],
+  "project_edges": [],
+  "execution_plans": {
+    "test:plugin-tests": {
+      "operations": [
+        "validate.plugin-bundle",
+        "validate.github-ci",
+        "test.plugin-suite"
+      ],
+      "timeout_seconds": 600,
+      "output_limit_bytes": 2097152
+    },
+    "test:sample-backend-tests": {
+      "operations": [
+        "validate.sample-backend-rust-contracts",
+        "verify.sample-policy",
+        "verify.sample-adapter-receipt",
+        "verify.example-remaining",
+        "verify.example-reservation",
+        "build.sample-backend",
+        "test.sample-backend",
+        "verify.examples-and-gates"
+      ],
+      "timeout_seconds": 600,
+      "output_limit_bytes": 2097152
+    },
+    "test:sample-rust-contracts": {
+      "operations": [
+        "validate.rust-contract-inventory"
+      ],
+      "timeout_seconds": 60,
+      "output_limit_bytes": 65536
+    }
+  },
+  "cost_models": {
+    "unmeasured": {
+      "cpu_ms": null,
+      "wall_ms": null,
+      "peak_rss_bytes": null,
+      "io_bytes": null,
+      "basis": "unknown"
+    }
+  },
+  "test_costs": [
+    {
+      "test": "plugin-tests",
+      "cost": "unmeasured"
+    },
+    {
+      "test": "sample-backend-tests",
+      "cost": "unmeasured"
+    },
+    {
+      "test": "sample-rust-contracts",
+      "cost": "unmeasured"
+    }
+  ]
+}

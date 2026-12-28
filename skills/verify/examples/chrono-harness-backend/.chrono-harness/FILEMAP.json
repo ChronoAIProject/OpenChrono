@@ -1,0 +1,80 @@
+{
+  "schema_version": 2,
+  "status": "active",
+  "contract_freeze": [
+    {"path": "crates/policy/Cargo.toml"}
+  ],
+  "files": [
+    {"path": ".chrono-harness/.gitignore", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/FILEMAP.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-contract-inventory"}], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/backend-gates.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:policy-tests"}, {"kind": "test-execution", "to": "test:adapter-tests"}], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/ci/check.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-contract-inventory"}], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/ci/github.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/config.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-contract-inventory"}], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/judges.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/pr-policy.json", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": []},
+    {"path": ".chrono-harness/projects.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-contract-inventory"}], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/rules.json", "owner": "host", "surface": "instruction-policy", "cost": "unmeasured", "edges": []},
+    {"path": ".chrono-harness/verification/run_backend_gates.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:policy-tests"}, {"kind": "test-execution", "to": "test:adapter-tests"}]},
+    {"path": ".chrono-harness/workflow.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
+    {"path": ".chrono-harness/worktree.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
+    {"path": ".gitignore", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": []},
+    {"path": "Cargo.lock", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:policy"}, {"kind": "runtime-input", "to": "project:adapter"}, {"kind": "test-execution", "to": "test:policy-tests"}, {"kind": "test-execution", "to": "test:adapter-tests"}]},
+    {"path": "Cargo.toml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:policy"}, {"kind": "runtime-input", "to": "project:adapter"}, {"kind": "test-execution", "to": "test:policy-tests"}, {"kind": "test-execution", "to": "test:adapter-tests"}]},
+    {"path": "README.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
+    {"path": "rust-toolchain.toml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:policy"}, {"kind": "runtime-input", "to": "project:adapter"}, {"kind": "test-execution", "to": "test:policy-tests"}, {"kind": "test-execution", "to": "test:adapter-tests"}]},
+    {"path": "crates/policy/Cargo.toml", "owner": "policy", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:policy"}, {"kind": "test-execution", "to": "test:policy-tests"}, {"kind": "test-execution", "to": "test:adapter-tests"}]},
+    {"path": "crates/policy/src/lib.rs", "owner": "policy", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:policy"}, {"kind": "test-execution", "to": "test:policy-tests"}, {"kind": "test-execution", "to": "test:adapter-tests"}], "verification": {"role": "program", "roots": [{"path": "crates/policy/src/lib.rs", "operation": "verify.policy"}]}},
+    {"path": "crates/policy/tests/policy_test.rs", "owner": "policy-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:policy-tests"}]},
+    {"path": "crates/adapter/Cargo.toml", "owner": "adapter", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:adapter"}, {"kind": "test-execution", "to": "test:adapter-tests"}]},
+    {"path": "crates/adapter/src/lib.rs", "owner": "adapter", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:adapter"}, {"kind": "test-execution", "to": "test:adapter-tests"}]},
+    {"path": "crates/adapter/src/receipt_policy.rs", "owner": "adapter", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:adapter"}, {"kind": "test-execution", "to": "test:adapter-tests"}], "verification": {"role": "program", "roots": [{"path": "crates/adapter/src/receipt_policy.rs", "operation": "verify.adapter-receipt"}]}},
+    {"path": "crates/adapter/tests/adapter_test.rs", "owner": "adapter-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:adapter-tests"}]}
+  ],
+  "project_edges": [],
+  "execution_plans": {
+    "test:policy-tests": {
+      "operations": [
+        "validate.policy-rust-contracts",
+        "verify.policy",
+        "verify.proof-controls",
+        "test.policy"
+      ],
+      "timeout_seconds": 600,
+      "output_limit_bytes": 2097152
+    },
+    "test:adapter-tests": {
+      "operations": [
+        "validate.adapter-rust-contracts",
+        "verify.adapter-receipt",
+        "verify.crate-boundaries",
+        "verify.boundary-flow",
+        "test.adapter",
+        "verify.unit-mutants"
+      ],
+      "timeout_seconds": 600,
+      "output_limit_bytes": 2097152
+    },
+    "test:rust-contract-inventory": {
+      "operations": [
+        "validate.rust-contract-inventory"
+      ],
+      "timeout_seconds": 30,
+      "output_limit_bytes": 65536
+    }
+  },
+  "cost_models": {
+    "unmeasured": {
+      "cpu_ms": null,
+      "wall_ms": null,
+      "peak_rss_bytes": null,
+      "io_bytes": null,
+      "basis": "unknown"
+    }
+  },
+  "test_costs": [
+    {"test": "policy-tests", "cost": "unmeasured"},
+    {"test": "adapter-tests", "cost": "unmeasured"},
+    {"test": "rust-contract-inventory", "cost": "unmeasured"}
+  ]
+}

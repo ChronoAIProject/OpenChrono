@@ -15,13 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-pub const FORBIDDEN_HOST_PATHS: [&str; 5] = [
-    ".agents",
-    ".claude",
-    "AGENTS.md",
-    "CLAUDE.md",
-    ".openchrono",
-];
+pub const FORBIDDEN_HOST_PATHS: [&str; 3] = [".agents", ".claude", ".openchrono"];
 
 pub const SKILLS: [&str; 8] = [
     "project-setup",

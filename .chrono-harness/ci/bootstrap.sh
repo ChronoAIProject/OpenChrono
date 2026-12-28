@@ -16,6 +16,7 @@ fi
 
 mise trust
 if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    sh .chrono-harness/install-tools.sh
     mise install
 fi
 

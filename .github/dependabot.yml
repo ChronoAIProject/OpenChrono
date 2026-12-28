@@ -2,22 +2,33 @@ version: 2
 updates:
   - directory: /
     groups:
+      chrono-host-bootstrap:
+        patterns:
+        - chrono-harness/chrono-harness-host-bootstrap
+      chrono-host-release:
+        patterns:
+        - chrono-harness/chrono-harness-host-release
+      chrono-pr:
+        patterns:
+        - chrono-harness/chrono-harness-pr
       github-actions:
         patterns:
-          - "*"
+        - '*'
     package-ecosystem: github-actions
     schedule:
       interval: daily
+    target-branch: main
   - directories:
-      - /crates/openchrono
-      - /crates/openchrono-tests
+    - /crates/openchrono
+    - /crates/openchrono-tests
     groups:
       cargo:
         patterns:
-          - "*"
+        - '*'
     ignore:
-      - dependency-name: "vstd"
-      - dependency-name: "verus_*"
+    - dependency-name: vstd
+    - dependency-name: verus_*
     package-ecosystem: cargo
     schedule:
       interval: daily
+    target-branch: main

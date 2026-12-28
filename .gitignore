@@ -1,5 +1,5 @@
-__pycache__/
-*.py[cod]
 .DS_Store
+/.chrono-harness/bin/
+/.chrono-harness/state/
 /target/
 /crates/*/target/

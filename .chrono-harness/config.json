@@ -107,7 +107,6 @@
   "artifacts": [
     {"path": ".chrono-harness/state/", "owner": "host", "kind": "evidence", "tracked": false},
     {"path": ".chrono-harness/bin/", "owner": "host", "kind": "installed-tools", "tracked": false},
-    {"path": ".chrono-harness/pr.json", "owner": "host", "kind": "pr-binding", "tracked": false},
     {"path": ".chrono-harness/pr-reminders.sqlite3", "owner": "host", "kind": "pr-reminder-state", "tracked": false},
     {"path": ".chrono-harness/pr-reminders.sqlite3-journal", "owner": "host", "kind": "pr-reminder-state", "tracked": false},
     {"path": ".chrono-harness/pr-reminders.sqlite3-wal", "owner": "host", "kind": "pr-reminder-state", "tracked": false},

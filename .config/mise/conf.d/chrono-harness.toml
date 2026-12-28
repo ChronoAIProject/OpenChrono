@@ -1,4 +1,6 @@
 
+[env]
+CHRONO_INSTRUCTIONS_LOCALE = "en"
 # Resolve and verify the selected tools before task execution installs anything.
 [settings.task]
 run_auto_install = false
@@ -46,11 +48,11 @@ linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-host-boots
 macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-host-bootstrap/releases/download/v0.2.0/chrono-host-bootstrap-macos-aarch64", checksum = "sha256:c6c5b67aa7ac1fd62bc0c714cef19ae3a8bd02194274b74b1e51252abb83af67" }
 
 [tools."http:chrono-host-release"]
-version = "0.2.2"
+version = "0.2.1"
 bin = "chrono-host-release"
 [tools."http:chrono-host-release".platforms]
-linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v0.2.2/chrono-host-release-linux-x86_64", checksum = "sha256:1bc0d33e86235780dad778358ea53731fceb0c74667b755d2f50b3cf92826136" }
-macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v0.2.2/chrono-host-release-macos-aarch64", checksum = "sha256:22b30ecdc4a288bfda45219a1a86400273d773f6d794fb55947d5e6608aee61e" }
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v0.2.1/chrono-host-release-linux-x86_64", checksum = "sha256:c5cd482394f77b58522741d8e27dc9bb9cace3e859d3e89289d4aba2e5d7dd6b" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v0.2.1/chrono-host-release-macos-aarch64", checksum = "sha256:7415c5d8c677146da8a7e7774e2422f8c5eacaafd29018fe37a55d60bb2c0a16" }
 
 [tools."http:chrono-inputs"]
 version = "0.2.1"
@@ -59,7 +61,12 @@ bin = "chrono-inputs"
 linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-inputs/releases/download/v0.2.1/chrono-inputs-linux-x86_64", checksum = "sha256:4b2255d0cf823b52b216133dee03205e871a97e47b1e915158fe13c52337506a" }
 macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-inputs/releases/download/v0.2.1/chrono-inputs-macos-aarch64", checksum = "sha256:cf1c67d4e5131fcfbf9361298838d457d153e4b326f6251badb7ba8e878fe053" }
 
-
+[tools."http:chrono-instructions"]
+version = "0.1.26"
+bin = "chrono-instructions"
+[tools."http:chrono-instructions".platforms]
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-instructions/releases/download/v0.1.26/chrono-instructions-linux-x86_64", checksum = "sha256:dfed22abba5bff683b633b4cfb440482627209221fe4a433cd1a39a1c1c0fd6c" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-instructions/releases/download/v0.1.26/chrono-instructions-macos-aarch64", checksum = "sha256:a8073bff48d3cb2c97a3ed85b348a277e4138d036e27947a491d8be36e305549" }
 
 [tools."http:chrono-judge-ci"]
 version = "0.2.0"
@@ -149,7 +156,6 @@ macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-worktree
 [tools.rust]
 version = "1.100.1"
 profile = "minimal"
-components = "rustfmt,clippy"
 
 
 [tools."http:verus"]
@@ -168,6 +174,6 @@ macos-arm64 = { url = "https://github.com/verus-lang/verus/releases/download/rel
 description = "Install this repository's selected tools"
 
 
-run = ["mise install", "sh .chrono-harness/ci/bootstrap.sh"]
+run = ["sh .chrono-harness/install-tools.sh", "mise exec -- chrono-instructions sync-rules --host-root ."]
 
 

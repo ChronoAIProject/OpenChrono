@@ -2032,6 +2032,10 @@
       "operations": [
         "validate.openchrono-rust-contracts",
         "verify.openchrono",
+        "validate.openchrono-fmt",
+        "validate.openchrono-tests-fmt",
+        "validate.openchrono-clippy",
+        "validate.openchrono-tests-clippy",
         "validate.openchrono-deny",
         "validate.openchrono-tests-deny",
         "build.openchrono",

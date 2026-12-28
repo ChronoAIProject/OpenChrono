@@ -1,0 +1,77 @@
+_commit: v0.2.10
+_src_path: gh:chrono-harness/chrono-harness-copier
+dependabot_auto_merge: true
+dependabot_compatible_only: false
+dependabot_updates:
+-   directory: /
+    groups:
+        chrono-host-bootstrap:
+            patterns:
+            - chrono-harness/chrono-harness-host-bootstrap
+        chrono-host-release:
+            patterns:
+            - chrono-harness/chrono-harness-host-release
+        chrono-pr:
+            patterns:
+            - chrono-harness/chrono-harness-pr
+        github-actions:
+            patterns:
+            - '*'
+    package-ecosystem: github-actions
+    schedule:
+        interval: daily
+-   directories:
+    - /crates/openchrono
+    - /crates/openchrono-tests
+    groups:
+        cargo:
+            patterns:
+            - '*'
+    ignore:
+    -   dependency-name: vstd
+    -   dependency-name: verus_*
+    package-ecosystem: cargo
+    schedule:
+        interval: daily
+dev_branch: main
+features:
+- cache
+- ci
+- diagnostics
+- distribution
+- harness
+- host-bootstrap
+- host-release
+- inputs
+- instructions
+- judge-ci
+- judge-cost
+- judge-filemap
+- judge-mixed
+- judge-projects
+- registration
+- judge-routes
+- judge-workflow
+- pr
+- test-git
+- worktree
+- verus
+generate_check: false
+github_templates: true
+language: en
+local_check_retention: false
+manage_roadmap: false
+native_check_keep_seconds: 0
+portable_guides: false
+project_guide: Repository-specific engineering invariants, architecture rules, dependency
+    admission and Chrono Harness CI gates live in [guidelines/engineering-guidelines.md](guidelines/engineering-guidelines.md)
+    (overview in [README.md](README.md) · [简体中文](README.zh.md)).
+release_plan: {}
+repository: ChronoAIProject/OpenChrono
+required_check: check
+rust_contracts: true
+strict_host_adapters: {}
+tool_install_channels: stable
+tool_versions: {}
+worktree_maintenance: false
+

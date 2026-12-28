@@ -193,6 +193,8 @@ fn kit_export_is_standalone_reproducible_and_refuses_overwrite() {
     let (_tmp, root) = clone_plugin_to_temp();
     fs::create_dir_all(root.join("records")).unwrap();
     fs::write(root.join("records/product.md"), b"host record only").unwrap();
+    fs::write(root.join("CLAUDE.md"), b"# Host instructions\n").unwrap();
+    symlink("CLAUDE.md", root.join("AGENTS.md")).unwrap();
     let expected = check_checkout(&root).unwrap();
     let rev = commit_temp_repo(&root);
 
@@ -212,6 +214,8 @@ fn kit_export_is_standalone_reproducible_and_refuses_overwrite() {
     let expected_names: Vec<String> = expected.keys().cloned().collect();
     assert_eq!(parsed.names, expected_names);
     assert_eq!(parsed.entries, expected);
+    assert!(!parsed.names.contains(&"AGENTS.md".to_owned()));
+    assert!(!parsed.names.contains(&"CLAUDE.md".to_owned()));
     for forbidden in FORBIDDEN_HOST_PATHS {
         assert!(
             !parsed

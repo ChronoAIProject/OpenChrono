@@ -259,7 +259,7 @@ where
     Ok(oid)
 }
 
-// verus-boundary 1ff07577a4938a1fef98208f6dccbe1f17d8af16dca50dd978f15f1dca609a9b Walks parent directories from `cwd` to locate the enclosing Git checkout root and delegates override and nested-registration admission to verified_receipts::decide_checkout_resolution.
+// verus-boundary fe9f9bda8b0e66aaefb11eaf832aa3b519b4e0fe7052f20ba879516eb2f3a3aa Walks parent directories from `cwd` to locate the enclosing Git checkout root and delegates override and nested-registration admission to verified_receipts::decide_checkout_resolution.
 pub fn resolve_checkout(
     cwd: &Path,
     env_map: &BTreeMap<String, String>,
@@ -267,70 +267,65 @@ pub fn resolve_checkout(
     let has_override = OVERRIDES
         .iter()
         .any(|key| env_map.get(*key).is_some_and(|v| !v.is_empty()));
-    let start_res = cwd.canonicalize();
-    if has_override {
-        let _ = decide_checkout_resolution(&CheckoutResolutionFacts {
-            has_git_or_dispatch_override: true,
-            is_git_tracked: false,
-            toplevel_matches_git_folder: false,
-            has_nested_ci_registration: false,
-        });
-        return Err(Stopped(
-            "Remove Git overrides or recursive dispatch.".to_owned(),
-        ));
-    }
-    let start =
-        start_res.map_err(|_| Stopped("Cannot establish this checkout's root.".to_owned()))?;
+    let start = match cwd.canonicalize() {
+        Ok(s) => s,
+        Err(_) if has_override => PathBuf::new(),
+        Err(_) => return Err(Stopped("Cannot establish this checkout's root.".to_owned())),
+    };
     let mut parents = Vec::new();
-    let mut cur_opt: Option<&Path> = Some(start.as_path());
-    while let Some(p) = cur_opt {
-        parents.push(p.to_path_buf());
-        cur_opt = p.parent();
+    if !start.as_os_str().is_empty() {
+        let mut cur_opt: Option<&Path> = Some(start.as_path());
+        while let Some(p) = cur_opt {
+            parents.push(p.to_path_buf());
+            cur_opt = p.parent();
+        }
     }
     let local_idx = parents.iter().position(|folder| {
         ENTRIES
             .iter()
             .any(|name| fs::symlink_metadata(folder.join(name)).is_ok())
     });
+    let mut resolved_folder: Option<PathBuf> = None;
+    let mut is_git_tracked = false;
+    let mut toplevel_matches = false;
+    let mut has_nested = false;
     for (idx, folder) in parents.iter().enumerate() {
         if fs::symlink_metadata(folder.join(".git")).is_ok() {
             let top_opt = run_git_query(&start, &["rev-parse", "--show-toplevel"])?;
             let top_canon_opt = top_opt.and_then(|t| Path::new(&t).canonicalize().ok());
-            let toplevel_matches = top_canon_opt.as_ref() == Some(folder);
-            let has_nested = local_idx.is_some_and(|li| li < idx);
-            return match decide_checkout_resolution(&CheckoutResolutionFacts {
-                has_git_or_dispatch_override: false,
-                is_git_tracked: true,
-                toplevel_matches_git_folder: toplevel_matches,
-                has_nested_ci_registration: has_nested,
-            }) {
-                CheckoutResolutionVerdict::Admitted => Ok((folder.clone(), true)),
-                CheckoutResolutionVerdict::OverridePresent => Err(Stopped(
-                    "Remove Git overrides or recursive dispatch.".to_owned(),
-                )),
-                CheckoutResolutionVerdict::ToplevelMismatch => {
-                    Err(Stopped("Cannot establish this checkout's root.".to_owned()))
-                }
-                CheckoutResolutionVerdict::NestedRegistration => Err(Stopped(
-                    "A nested CI registration conflicts with the checkout. Register the complete plan at its root."
-                        .to_owned(),
-                )),
-            };
+            resolved_folder = Some(folder.clone());
+            is_git_tracked = true;
+            toplevel_matches = top_canon_opt.as_ref() == Some(folder);
+            has_nested = local_idx.is_some_and(|li| li < idx);
+            break;
         }
     }
-    let _ = decide_checkout_resolution(&CheckoutResolutionFacts {
-        has_git_or_dispatch_override: false,
-        is_git_tracked: false,
-        toplevel_matches_git_folder: true,
-        has_nested_ci_registration: false,
+    let out_root = resolved_folder.unwrap_or_else(|| {
+        local_idx
+            .map(|i| parents[i].clone())
+            .unwrap_or_else(|| start.clone())
     });
-    let fallback = local_idx
-        .map(|i| parents[i].clone())
-        .unwrap_or_else(|| start.clone());
-    Ok((fallback, false))
+    match decide_checkout_resolution(&CheckoutResolutionFacts {
+        has_git_or_dispatch_override: has_override,
+        is_git_tracked,
+        toplevel_matches_git_folder: toplevel_matches,
+        has_nested_ci_registration: has_nested,
+    }) {
+        CheckoutResolutionVerdict::Admitted => Ok((out_root, is_git_tracked)),
+        CheckoutResolutionVerdict::OverridePresent => Err(Stopped(
+            "Remove Git overrides or recursive dispatch.".to_owned(),
+        )),
+        CheckoutResolutionVerdict::ToplevelMismatch => {
+            Err(Stopped("Cannot establish this checkout's root.".to_owned()))
+        }
+        CheckoutResolutionVerdict::NestedRegistration => Err(Stopped(
+            "A nested CI registration conflicts with the checkout. Register the complete plan at its root."
+                .to_owned(),
+        )),
+    }
 }
 
-// verus-boundary 07d6570e5f2e6ff523e7366d2772c860d0e74e1600a5ee88d42cc897ca329371 Inspects `.chrono-harness/config.json`, `.chrono-harness/ci/check.json`, `.agents/skills/verify/verify` and Git index/HEAD tracking, delegating single-authority adjudication to verified_receipts::decide_ci_authority.
+// verus-boundary 5d5f071dd7f18dc2dc9ed2237c396a5325a5f380b23702e579ed948220bc4612 Inspects `.chrono-harness/config.json`, `.chrono-harness/ci/check.json`, `.agents/skills/verify/verify` and Git index/HEAD tracking, delegating single-authority adjudication to verified_receipts::decide_ci_authority.
 pub fn resolve_authority(root: &Path) -> Result<Option<Authority>, Stopped> {
     let found: BTreeSet<&str> = ENTRIES
         .iter()
@@ -395,10 +390,10 @@ pub fn resolve_authority(root: &Path) -> Result<Option<Authority>, Stopped> {
 
     if has_host_config && !has_driver {
         let entry_path = inside_path(root, HOST_CONFIG, false)?;
-        selected_entry_regular_file = file_id(&entry_path)?.is_some();
+        selected_entry_regular_file = matches!(file_id(&entry_path), Ok(Some(_)));
     } else if has_driver && !has_host_config && !has_default_profile {
         let entry_path = inside_path(root, DRIVER, false)?;
-        selected_entry_regular_file = file_id(&entry_path)?.is_some();
+        selected_entry_regular_file = matches!(file_id(&entry_path), Ok(Some(_)));
         if selected_entry_regular_file {
             driver_is_executable = fs::symlink_metadata(&entry_path)
                 .map(|m| (m.permissions().mode() & 0o111) != 0)
@@ -1279,7 +1274,7 @@ pub struct HarnessCheckContext<'a> {
     pub check_source_env: &'a str,
 }
 
-// verus-boundary 7ad88e59575ac0a931109536280eff5f8b6396065a25243c482822eda71f9a2f Delegates preflight admission to verified_receipts::decide_harness_preflight, invokes `.chrono-harness/bin/chrono-harness check`, verifies fresh report publication via verified_receipts::decide_harness_publication, confirms receipts, and verifies post-run stability via verified_receipts::admit_post_check_stability.
+// verus-boundary 16c3312577104366aa0e536daa297c7126e8402759f0b02cc0059a2f7f33ae84 Delegates preflight admission to verified_receipts::decide_harness_preflight, invokes `.chrono-harness/bin/chrono-harness check`, verifies fresh report publication via verified_receipts::decide_harness_publication, confirms receipts, and verifies post-run stability via verified_receipts::admit_post_check_stability.
 pub fn run_harness_check_with_runner<R, G>(
     root: &Path,
     step_argv: &[String],
@@ -1317,11 +1312,7 @@ where
     } else {
         false
     };
-    let argv_matches = if worktree_clean {
-        registered_harness(root)? == step_argv
-    } else {
-        false
-    };
+    let argv_matches = registered_harness(root)? == step_argv;
     let runner_bin = inside_path(root, ".chrono-harness/bin", false)?.join("chrono-harness");
     let runner_exec = fs::metadata(&runner_bin)
         .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
@@ -1409,13 +1400,9 @@ where
     let single_matching_locator = retained_opt.is_some_and(|r| locators == [r]);
     let retained_under_state = retained_opt.is_some_and(|r| r.starts_with(STATE_PREFIX));
     let retained_bytes_match = if let Some(retained) = retained_opt {
-        if retained_under_state {
-            inside_path(root, retained, false)
-                .and_then(|full| read_bounded_stable(&full, REPORT_READ_LIMIT))
-                .is_ok_and(|bytes| bytes == data)
-        } else {
-            false
-        }
+        inside_path(root, retained, false)
+            .and_then(|full| read_bounded_stable(&full, REPORT_READ_LIMIT))
+            .is_ok_and(|bytes| bytes == data)
     } else {
         false
     };

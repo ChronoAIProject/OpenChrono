@@ -1953,3 +1953,867 @@ fn interrupt_message_and_unchanged_checkout_exit_3_issue_29() {
     assert_eq!(int_json["status"], "failed");
     assert_eq!(int_json["error"], "Interrupted. Rerun the checks.");
 }
+
+/// Per-fact end-to-end tests for `openchrono plan` and `openchrono check` (`#34`).
+///
+/// Documented logical implications where one extracted fact cannot flip an invalid input alone:
+/// - `HarnessRegistrationFacts::{profile_under_harness_dir, profile_outside_state_dir, profile_not_host_config}`:
+///   `resolve_profile_path` validates `is_admitted_profile_rel_path(profile_rel)` (proved in Verus)
+///   before `registered_harness` constructs `HarnessRegistrationFacts`.
+/// - `HarnessPublicationFacts::report_identity_changed`: `before_id` and `after_id` compare full
+///   POSIX `(dev, ino, size, mtime, mtime_nsec, ctime, ctime_nsec)` metadata; writing different
+///   bytes (`report_sha_changed == true`) advances file metadata or inode identity.
+/// - `TerminalExecutionFacts::operations_count_matches_executed`: `admit_harness_report` also
+///   verifies `executed_matches_operations` (`executed.len() == operations_count`) and
+///   `ops.len() == f.operations_count`, which together imply `ops.len() == executed.len()`.
+/// - `admit_unchanged_ci_state::authority_unchanged`: `perform_local_ci` only runs `verify_unchanged`
+///   when `entry == Some(Authority::Harness)`, so `original_host_id` is `Some(...)`; changing
+///   `resolve_authority` to `Ok(None)` or `Ok(Some(Authority::Driver))` requires removing
+///   `.chrono-harness/config.json`, which simultaneously flips `host_id_unchanged` to `false`.
+#[test]
+fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
+    use openchrono::local_ci::resolve_checkout;
+    use std::collections::BTreeMap;
+
+    let bin = ensure_openchrono_built();
+
+    // 1. `CheckoutResolutionFacts`: override env var, untracked directory, and mismatched `--show-toplevel`.
+    {
+        let repo = tempfile::tempdir().unwrap();
+        let repo_root = repo.path().canonicalize().unwrap();
+        git_in(&repo_root, &["init", "-q"]);
+        write_valid_harness_files(&repo_root);
+        let mut env_ov = BTreeMap::new();
+        env_ov.insert("OPENCHRONO_PROJECT_DISPATCH".to_owned(), "1".to_owned());
+        assert_eq!(
+            resolve_checkout(&repo_root, &env_ov),
+            Err(Stopped(
+                "Remove Git overrides or recursive dispatch.".to_owned()
+            ))
+        );
+
+        let untracked = tempfile::tempdir().unwrap();
+        let untracked_root = untracked.path().canonicalize().unwrap();
+        let drv = untracked_root.join(DRIVER);
+        fs::create_dir_all(drv.parent().unwrap()).unwrap();
+        fs::write(&drv, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&drv, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            resolve_checkout(&untracked_root, &BTreeMap::new()).unwrap(),
+            (untracked_root.clone(), false)
+        );
+        let untracked_out = Command::new(&bin)
+            .args(["check", "--json"])
+            .current_dir(&untracked_root)
+            .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+            .env_remove("CHRONO_CHECK_SOURCE")
+            .output()
+            .unwrap();
+        assert_eq!(untracked_out.status.code(), Some(1));
+        let untracked_json: Value = serde_json::from_slice(&untracked_out.stdout).unwrap();
+        assert_eq!(
+            untracked_json["error"],
+            "The native project verifier requires a Git checkout."
+        );
+
+        // Empty `.git` directory (not a valid Git repo) -> `is_git_tracked == true` and
+        // `toplevel_matches_git_folder == false`.
+        let fake_git = tempfile::tempdir().unwrap();
+        let fake_git_root = fake_git.path().canonicalize().unwrap();
+        fs::create_dir_all(fake_git_root.join(".git")).unwrap();
+        write_valid_harness_files(&fake_git_root);
+        assert_eq!(
+            resolve_checkout(&fake_git_root, &BTreeMap::new()),
+            Err(Stopped("Cannot establish this checkout's root.".to_owned()))
+        );
+    }
+
+    // 2. `AuthorityFacts`: corrupt `.git/index`, missing `HEAD` tree object, orphan `check.json`,
+    //    directory in place of `config.json`, and non-executable `.agents/skills/verify/verify`.
+    {
+        let bad_idx = tempfile::tempdir().unwrap();
+        let bad_idx_root = bad_idx.path().canonicalize().unwrap();
+        git_in(&bad_idx_root, &["init", "-q"]);
+        write_valid_harness_files(&bad_idx_root);
+        fs::write(bad_idx_root.join(".git/index"), b"corrupt-index").unwrap();
+        assert_eq!(
+            resolve_authority(&bad_idx_root),
+            Err(Stopped(
+                "Cannot check the local CI registrations in Git.".to_owned()
+            ))
+        );
+
+        let bad_head = tempfile::tempdir().unwrap();
+        let bad_head_root = bad_head.path().canonicalize().unwrap();
+        git_in(&bad_head_root, &["init", "-q"]);
+        write_valid_harness_files(&bad_head_root);
+        git_in(
+            &bad_head_root,
+            &["add", "--", HOST_CONFIG, HARNESS_PROFILE_DEFAULT],
+        );
+        git_in(
+            &bad_head_root,
+            &[
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "--no-gpg-sign",
+                "-m",
+                "Init",
+            ],
+        );
+        let tree_oid = git_in(&bad_head_root, &["rev-parse", "HEAD^{tree}"]);
+        let loose_tree = bad_head_root
+            .join(".git/objects")
+            .join(&tree_oid[..2])
+            .join(&tree_oid[2..]);
+        let mut perms = fs::metadata(&loose_tree).unwrap().permissions();
+        perms.set_mode(0o644);
+        fs::set_permissions(&loose_tree, perms).unwrap();
+        fs::remove_file(&loose_tree).unwrap();
+        assert_eq!(
+            resolve_authority(&bad_head_root),
+            Err(Stopped(
+                "Cannot check committed CI registrations.".to_owned()
+            ))
+        );
+
+        let orphan_prof = tempfile::tempdir().unwrap();
+        let orphan_root = orphan_prof.path().canonicalize().unwrap();
+        let def_prof = orphan_root.join(HARNESS_PROFILE_DEFAULT);
+        fs::create_dir_all(def_prof.parent().unwrap()).unwrap();
+        fs::write(&def_prof, "{}").unwrap();
+        assert_eq!(
+            resolve_authority(&orphan_root),
+            Err(Stopped(
+                "Incomplete Harness registration. Check the host config and CI profile.".to_owned()
+            ))
+        );
+
+        let dir_cfg = tempfile::tempdir().unwrap();
+        let dir_cfg_root = dir_cfg.path().canonicalize().unwrap();
+        fs::create_dir_all(dir_cfg_root.join(HOST_CONFIG)).unwrap();
+        assert_eq!(
+            resolve_authority(&dir_cfg_root),
+            Err(Stopped("The registered check is missing.".to_owned()))
+        );
+
+        let non_exec_drv = tempfile::tempdir().unwrap();
+        let non_exec_root = non_exec_drv.path().canonicalize().unwrap();
+        git_in(&non_exec_root, &["init", "-q"]);
+        let drv_file = non_exec_root.join(DRIVER);
+        fs::create_dir_all(drv_file.parent().unwrap()).unwrap();
+        fs::write(&drv_file, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&drv_file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            resolve_authority(&non_exec_root),
+            Err(Stopped(
+                "The registered project verifier must be executable.".to_owned()
+            ))
+        );
+        let drv_cli = Command::new(&bin)
+            .args(["plan", "--json"])
+            .current_dir(&non_exec_root)
+            .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+            .output()
+            .unwrap();
+        assert_eq!(drv_cli.status.code(), Some(1));
+        let drv_json: Value = serde_json::from_slice(&drv_cli.stdout).unwrap();
+        assert_eq!(
+            drv_json["error"],
+            "The registered project verifier must be executable."
+        );
+    }
+
+    // 3. `HarnessRegistrationFacts`: valid v2 profile + every single-field host/profile refusal.
+    {
+        let sh_v2 = SyntheticHarness::new(false, false, false);
+        assert_eq!(
+            registered_harness(&sh_v2.root).unwrap(),
+            vec![RUNNER.to_owned(), "check".to_owned()]
+        );
+
+        // v2 with non-object policy (`policy_is_object=true`) and v2 with empty `units` (`has_units_key=false`).
+        for (label, bad_v2_policy) in [
+            ("v2_policy_null", Value::Null),
+            ("v2_empty_units", json!({"units": {}})),
+        ] {
+            let sh = SyntheticHarness::new(false, false, false);
+            let mut p = sh.profile.clone();
+            p["policy"] = bad_v2_policy;
+            sh.write_json(PROFILE_REL, &p);
+            assert!(
+                registered_harness(&sh.root).is_err(),
+                "expected {label} rejected"
+            );
+        }
+
+        for (label, mutate_reg) in [
+            (
+                "schema_not_v5",
+                Box::new(|sh: &mut SyntheticHarness| sh.host["schema_version"] = json!(4))
+                    as Box<dyn Fn(&mut SyntheticHarness)>,
+            ),
+            (
+                "status_not_active",
+                Box::new(|sh| sh.host["status"] = json!("disabled")),
+            ),
+            (
+                "enforcement_not_enabled",
+                Box::new(|sh| sh.host["enforcement"] = json!("advisory")),
+            ),
+            (
+                "runner_path_mismatch",
+                Box::new(|sh| sh.host["runner"]["path"] = json!("bin/other")),
+            ),
+            (
+                "operation_not_validate_delta",
+                Box::new(|sh| sh.host["canonical_check"]["operation"] = json!("other")),
+            ),
+            (
+                "argv_mismatch",
+                Box::new(|sh| sh.host["canonical_check"]["argv"] = json!([RUNNER, "plan"])),
+            ),
+            (
+                "empty_local_input_operation",
+                Box::new(|sh| {
+                    sh.host["canonical_check"]["inputs"]["local"]["operation"] = json!("")
+                }),
+            ),
+            (
+                "profile_equals_host_config",
+                Box::new(|sh| sh.host["canonical_check"]["profile"] = json!(HOST_CONFIG)),
+            ),
+            (
+                "profile_schema_v1",
+                Box::new(|sh| sh.profile["schema"] = json!("chrono-ci-check/v1")),
+            ),
+            (
+                "report_path_outside_state_dir",
+                Box::new(|sh| sh.profile["report_path"] = json!(".chrono-harness/report.json")),
+            ),
+        ] {
+            let mut sh = SyntheticHarness::new(false, false, true);
+            mutate_reg(&mut sh);
+            sh.write_json(HOST_CONFIG, &sh.host);
+            sh.write_json(PROFILE_REL, &sh.profile);
+            assert!(
+                registered_harness(&sh.root).is_err(),
+                "HarnessRegistrationFacts case {label} was not refused"
+            );
+        }
+    }
+
+    // 4. `HarnessPreflightFacts`, `HarnessPublicationFacts` and `admit_post_check_stability`
+    //    (#34 table: dirty worktree before run, dirty worktree after run, kept report != published report).
+    {
+        let argv = vec![RUNNER.to_owned(), "check".to_owned()];
+
+        // 4a. Dirty worktree before run (`worktree_is_clean=true`): runner must NOT launch.
+        let sh_dirty = SyntheticHarness::new(false, false, true);
+        let launched = Cell::new(false);
+        let err_dirty = run_harness_check_with_runner(
+            &sh_dirty.root,
+            &argv,
+            10,
+            &mut Map::new(),
+            HarnessCheckContext {
+                head: Some(HEAD),
+                base: Some(BASE),
+                check_source_env: "local",
+            },
+            |_, _, _| {
+                launched.set(true);
+                Ok((0, Vec::new()))
+            },
+            |_| Ok(Some(" M dirty.rs\0".to_owned())),
+        )
+        .unwrap_err();
+        assert!(!launched.get(), "runner must not launch on dirty worktree");
+        assert!(
+            err_dirty.0.contains("clean committed candidate"),
+            "got: {}",
+            err_dirty.0
+        );
+
+        // 4b. Wrong `step_argv` (`argv_matches_registered=true`).
+        let bad_argv = vec![RUNNER.to_owned(), "plan".to_owned()];
+        let err_argv = run_harness_check_with_runner(
+            &sh_dirty.root,
+            &bad_argv,
+            10,
+            &mut Map::new(),
+            HarnessCheckContext {
+                head: Some(HEAD),
+                base: Some(BASE),
+                check_source_env: "local",
+            },
+            |_, _, _| {
+                launched.set(true);
+                Ok((0, Vec::new()))
+            },
+            |_| Ok(Some(String::new())),
+        )
+        .unwrap_err();
+        assert!(!launched.get());
+        assert!(err_argv.0.contains("Harness registration"));
+
+        // 4c. Non-executable runner binary (`runner_is_executable_file=true`).
+        let sh_nonexec = SyntheticHarness::new(false, false, true);
+        fs::set_permissions(
+            sh_nonexec.root.join(RUNNER),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let err_nonexec = run_harness_check_with_runner(
+            &sh_nonexec.root,
+            &argv,
+            10,
+            &mut Map::new(),
+            HarnessCheckContext {
+                head: Some(HEAD),
+                base: Some(BASE),
+                check_source_env: "local",
+            },
+            |_, _, _| {
+                launched.set(true);
+                Ok((0, Vec::new()))
+            },
+            |_| Ok(Some(String::new())),
+        )
+        .unwrap_err();
+        assert!(!launched.get());
+        assert!(
+            err_nonexec
+                .0
+                .contains("Prepare the registered Harness executable"),
+            "got: {}",
+            err_nonexec.0
+        );
+
+        // 4d. `HarnessPublicationFacts::report_sha_changed`: new inode (`remove_file` + write) with
+        //     identical prior report bytes must be rejected as stale.
+        let sh_pub = SyntheticHarness::new(false, false, true);
+        let retained = sh_pub.report["retained_report"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sh_pub.write_json(SLOT_REL, &sh_pub.report);
+        let err_same_sha = run_harness_check_with_runner(
+            &sh_pub.root,
+            &argv,
+            10,
+            &mut Map::new(),
+            HarnessCheckContext {
+                head: Some(HEAD),
+                base: Some(BASE),
+                check_source_env: "local",
+            },
+            |_, _, _| {
+                fs::remove_file(sh_pub.root.join(SLOT_REL)).unwrap();
+                sh_pub.write_json(SLOT_REL, &sh_pub.report);
+                sh_pub.write_json(&retained, &sh_pub.report);
+                Ok((0, format!("Original report: {retained}\n").into_bytes()))
+            },
+            |_| Ok(Some(String::new())),
+        )
+        .unwrap_err();
+        assert!(err_same_sha.0.contains("fresh"), "got: {}", err_same_sha.0);
+
+        // 4e. Missing or duplicate `Original report:` locator (`single_matching_locator=true`).
+        let sh_loc = SyntheticHarness::new(false, false, true);
+        let err_no_loc = run_harness_check_with_runner(
+            &sh_loc.root,
+            &argv,
+            10,
+            &mut Map::new(),
+            HarnessCheckContext {
+                head: Some(HEAD),
+                base: Some(BASE),
+                check_source_env: "local",
+            },
+            |_, _, _| {
+                sh_loc.write_json(SLOT_REL, &sh_loc.report);
+                sh_loc.write_json(&retained, &sh_loc.report);
+                Ok((0, b"no locator line\n".to_vec()))
+            },
+            |_| Ok(Some(String::new())),
+        )
+        .unwrap_err();
+        assert!(err_no_loc.0.contains("Cannot confirm"));
+
+        // 4f. `retained_report` outside `.chrono-harness/state/` (`retained_under_state_dir=true`).
+        let mut sh_out_state = SyntheticHarness::new(false, false, true);
+        let bad_ret = ".chrono-harness/outside-state.json";
+        sh_out_state.report["retained_report"] = json!(bad_ret);
+        let err_out_state = run_harness_check_with_runner(
+            &sh_out_state.root,
+            &argv,
+            10,
+            &mut Map::new(),
+            HarnessCheckContext {
+                head: Some(HEAD),
+                base: Some(BASE),
+                check_source_env: "local",
+            },
+            |_, _, _| {
+                sh_out_state.write_json(SLOT_REL, &sh_out_state.report);
+                sh_out_state.write_json(bad_ret, &sh_out_state.report);
+                Ok((0, format!("Original report: {bad_ret}\n").into_bytes()))
+            },
+            |_| Ok(Some(String::new())),
+        )
+        .unwrap_err();
+        assert!(err_out_state.0.contains("Cannot confirm"));
+
+        // 4g. Kept report differs from published report (#34 table, `retained_bytes_match_slot=true`).
+        let sh_diff_ret = SyntheticHarness::new(false, false, true);
+        let err_diff_ret = run_harness_check_with_runner(
+            &sh_diff_ret.root,
+            &argv,
+            10,
+            &mut Map::new(),
+            HarnessCheckContext {
+                head: Some(HEAD),
+                base: Some(BASE),
+                check_source_env: "local",
+            },
+            |_, _, _| {
+                sh_diff_ret.write_json(SLOT_REL, &sh_diff_ret.report);
+                let mut altered = sh_diff_ret.report.clone();
+                altered["extra_note"] = json!("diverged");
+                sh_diff_ret.write_json(&retained, &altered);
+                Ok((0, format!("Original report: {retained}\n").into_bytes()))
+            },
+            |_| Ok(Some(String::new())),
+        )
+        .unwrap_err();
+        assert!(err_diff_ret.0.contains("Cannot confirm"));
+
+        // 4h. `admit_post_check_stability`: worktree dirtied during run (#34 table),
+        //     `HOST_CONFIG` modified during run, and `PROFILE_REL` modified during run.
+        let sh_post_dirty = SyntheticHarness::new(false, false, true);
+        let status_calls = Cell::new(0usize);
+        let err_post_dirty = run_harness_check_with_runner(
+            &sh_post_dirty.root,
+            &argv,
+            10,
+            &mut Map::new(),
+            HarnessCheckContext {
+                head: Some(HEAD),
+                base: Some(BASE),
+                check_source_env: "local",
+            },
+            |_, _, _| {
+                sh_post_dirty.write_json(SLOT_REL, &sh_post_dirty.report);
+                sh_post_dirty.write_json(&retained, &sh_post_dirty.report);
+                Ok((0, format!("Original report: {retained}\n").into_bytes()))
+            },
+            |_| {
+                let c = status_calls.get();
+                status_calls.set(c + 1);
+                if c == 0 {
+                    Ok(Some(String::new()))
+                } else {
+                    Ok(Some("?? leaked-by-runner.tmp\0".to_owned()))
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(err_post_dirty.0.contains("Cannot confirm"));
+
+        for target_rel in [HOST_CONFIG, PROFILE_REL] {
+            let sh_mod = SyntheticHarness::new(false, false, true);
+            let err_mod = run_harness_check_with_runner(
+                &sh_mod.root,
+                &argv,
+                10,
+                &mut Map::new(),
+                HarnessCheckContext {
+                    head: Some(HEAD),
+                    base: Some(BASE),
+                    check_source_env: "local",
+                },
+                |_, _, _| {
+                    sh_mod.write_json(SLOT_REL, &sh_mod.report);
+                    sh_mod.write_json(&retained, &sh_mod.report);
+                    let p = sh_mod.root.join(target_rel);
+                    let mut bytes = fs::read(&p).unwrap();
+                    bytes.push(b'\n');
+                    fs::write(&p, bytes).unwrap();
+                    Ok((0, format!("Original report: {retained}\n").into_bytes()))
+                },
+                |_| Ok(Some(String::new())),
+            )
+            .unwrap_err();
+            assert!(
+                err_mod.0.contains("Cannot confirm"),
+                "modifying {target_rel} during check must fail"
+            );
+        }
+    }
+
+    // 5. `admit_unchanged_ci_state`: end-to-end CLI tests where the runner moves `HEAD` (#34 table)
+    //    or replaces `.chrono-harness/config.json` with a new inode carrying identical bytes.
+    for (mode, expected_err) in [
+        ("move_head", "HEAD changed during this run."),
+        (
+            "replace_host_inode",
+            "The project or its CI registration changed during this run.",
+        ),
+        (
+            "dirty_before",
+            "Harness requires a clean committed candidate. Keep edits intact and follow the project guide.",
+        ),
+    ] {
+        let repo = tempfile::tempdir().unwrap();
+        let repo_root = repo.path().canonicalize().unwrap();
+        git_in(&repo_root, &["init", "-q"]);
+        write_valid_harness_files(&repo_root);
+        fs::write(
+            repo_root.join(".chrono-harness/.gitignore"),
+            "/bin/\n/state/\n",
+        )
+        .unwrap();
+        git_in(
+            &repo_root,
+            &[
+                "add",
+                "--",
+                ".chrono-harness/.gitignore",
+                HOST_CONFIG,
+                HARNESS_PROFILE_DEFAULT,
+            ],
+        );
+        git_in(
+            &repo_root,
+            &[
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "--no-gpg-sign",
+                "-m",
+                "Initial commit",
+            ],
+        );
+        let head_sha = git_in(&repo_root, &["rev-parse", "HEAD"]);
+        let host_bytes = fs::read(repo_root.join(HOST_CONFIG)).unwrap();
+        let prof_bytes = fs::read(repo_root.join(HARNESS_PROFILE_DEFAULT)).unwrap();
+        let host_sha = sha256_hex(&host_bytes);
+        let prof_sha = sha256_hex(&prof_bytes);
+
+        let dir_rel = format!("{STATE_PREFIX}current.operations-{RUN_ID}");
+        let root_str = repo_root.to_string_lossy().into_owned();
+        let entry_val = json!({"cwd": root_str, "argv": [RUNNER, "check"]});
+        let plan_val = json!({
+            "schema": "chrono-execution-plan/v2",
+            "identity": PLAN_ID,
+            "binding": {
+                "base": Value::Null,
+                "candidate": head_sha,
+                "run": RUN_ID,
+                "config": prof_sha,
+                "entry": entry_val,
+                "operation_state": dir_rel,
+            },
+            "root": root_str,
+            "selected": {"caller": {"operations": ["unit"]}},
+            "operations": [{"method": {"operation": "unit"}}],
+        });
+        let plan_bytes = serde_json::to_vec(&plan_val).unwrap();
+        let plan_rel = format!("{dir_rel}/plan.json");
+        let rec_val = json!({
+            "operation": "unit",
+            "digest": "e".repeat(64),
+            "method": "f".repeat(64),
+            "plan": PLAN_ID,
+            "process": success_proc(),
+        });
+        let op_val = json!({
+            "schema": "chrono-project-operation-result/v1",
+            "operation": "unit",
+            "state": "completed",
+            "status": "passed",
+            "error": null,
+            "receipt": rec_val,
+        });
+        let op_bytes = serde_json::to_vec(&op_val).unwrap();
+        let op_rel = format!("{dir_rel}.operation-0/result.json");
+        let state_val = json!({
+            "schema": "chrono-project-execution-result/v1",
+            "terminal": true,
+            "state": "returned",
+            "plan": PLAN_ID,
+            "plan_original": {
+                "path": plan_rel,
+                "length": plan_bytes.len(),
+                "sha256": sha256_hex(&plan_bytes),
+            },
+            "tests": {"caller": "passed"},
+            "operations": [{
+                "path": op_rel,
+                "length": op_bytes.len(),
+                "sha256": sha256_hex(&op_bytes),
+            }],
+        });
+        let state_bytes = serde_json::to_vec(&state_val).unwrap();
+        let state_rel = format!("{dir_rel}/result.json");
+        let retained_rel = format!("{STATE_PREFIX}retained-stability.json");
+        let slot_rel = ".chrono-harness/state/collection/check.json";
+        let report_val = json!({
+            "schema": "chrono-check-report/v1",
+            "retained_report": retained_rel,
+            "publication": {
+                "schema": "chrono-report-publication/v1",
+                "slot": slot_rel,
+                "exit_code": 0,
+                "snapshot_failure": null,
+            },
+            "request": {
+                "request_id": RUN_ID,
+                "protocol": "chrono-ci-judge/v1",
+                "candidate": head_sha,
+                "base": Value::Null,
+                "host_root": root_str,
+                "initial": true,
+                "config_path": HARNESS_PROFILE_DEFAULT,
+                "config_sha256": prof_sha,
+                "observations": {
+                    "entry": entry_val,
+                    "preparation": {
+                        "request": {
+                            "host_config_sha256": host_sha,
+                            "profile_sha256": prof_sha,
+                            "source": "local",
+                            "selection": {"kind": "all"},
+                        },
+                        "result": {
+                            "scope": null,
+                            "source": "local",
+                            "candidate": head_sha,
+                            "base": Value::Null,
+                            "initial": true,
+                        }
+                    }
+                }
+            },
+            "judge": success_proc(),
+            "response": {
+                "request_id": RUN_ID,
+                "protocol": "chrono-ci-judge/v1",
+                "results": [
+                    {"id": "ci.inventory", "status": "passed"},
+                    {"id": "unit", "status": "passed", "exit_code": 0}
+                ],
+                "status": "passed",
+                "evidence": {
+                    "plan": plan_val,
+                    "operation_state": {
+                        "path": state_rel,
+                        "length": state_bytes.len(),
+                        "sha256": sha256_hex(&state_bytes),
+                    },
+                    "operations": ["unit"],
+                    "selected": ["caller"],
+                    "blocked": [],
+                    "scope": "chrono-ci-check/v3",
+                    "base": Value::Null,
+                    "candidate": head_sha,
+                    "changed_paths": ["src/lib.rs"],
+                    "mode": "initial-inventory",
+                    "execution_evidence_schema": "chrono-ci-executions/v2",
+                    "executed": [{"operation": "unit", "receipt": rec_val}],
+                    "acceptance": "global",
+                    "assigned_elsewhere": [],
+                    "execution_scope": null,
+                    "global_selected": ["caller"],
+                }
+            }
+        });
+        let report_bytes = serde_json::to_vec(&report_val).unwrap();
+        let payloads = tempfile::tempdir().unwrap();
+        let p_plan = payloads.path().join("plan.json");
+        let p_op = payloads.path().join("op.json");
+        let p_state = payloads.path().join("state.json");
+        let p_rep = payloads.path().join("rep.json");
+        let p_host_bak = payloads.path().join("host.bak");
+        fs::write(&p_plan, &plan_bytes).unwrap();
+        fs::write(&p_op, &op_bytes).unwrap();
+        fs::write(&p_state, &state_bytes).unwrap();
+        fs::write(&p_rep, &report_bytes).unwrap();
+
+        let post_cmd = match mode {
+            "move_head" => {
+                "git -c user.name=Example -c user.email=test@example.invalid commit --allow-empty -q --no-gpg-sign -m Moved >/dev/null 2>&1".to_owned()
+            }
+            "replace_host_inode" => format!(
+                "cp {HOST_CONFIG} {p_host_bak:?} && rm {HOST_CONFIG} && cp {p_host_bak:?} {HOST_CONFIG}"
+            ),
+            "dirty_before" => {
+                fs::write(repo_root.join("uncommitted.txt"), b"dirty").unwrap();
+                ":".to_owned()
+            }
+            _ => unreachable!(),
+        };
+
+        let runner_bin = repo_root.join(RUNNER);
+        fs::create_dir_all(runner_bin.parent().unwrap()).unwrap();
+        fs::write(
+            &runner_bin,
+            format!(
+                "#!/bin/sh\nmkdir -p {dir_rel} {dir_rel}.operation-0 .chrono-harness/state/collection\ncp {p_plan:?} {plan_rel}\ncp {p_op:?} {op_rel}\ncp {p_state:?} {state_rel}\ncp {p_rep:?} {retained_rel}\ncp {p_rep:?} {slot_rel}\n{post_cmd}\necho 'Original report: {retained_rel}'\nexit 0\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let out = Command::new(&bin)
+            .args(["check", "--json"])
+            .current_dir(&repo_root)
+            .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+            .env_remove("CHRONO_CHECK_SOURCE")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "mode {mode} must exit 1");
+        let out_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            out_json["error"], expected_err,
+            "mode {mode} unexpected error"
+        );
+    }
+
+    // 6. Remaining `admit_referenced_state_blob`, `HarnessReportFacts`, `TerminalExecutionFacts`,
+    //    and `OperationReceiptFacts` single-field mutations.
+    {
+        // 6a. `admit_referenced_state_blob: under_state_dir=true`
+        let mut sh = SyntheticHarness::new(false, false, true);
+        let outside_ref = sh.write_json("outside-state.json", &sh.state);
+        sh.report["response"]["evidence"]["operation_state"] = outside_ref;
+        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+
+        // 6b. `TerminalExecutionFacts::tests_count_matches_selected=true`
+        let mut sh = SyntheticHarness::new(false, false, true);
+        sh.state["tests"] = json!({"caller": "passed", "extra_unselected": "passed"});
+        let dir = directory_rel();
+        let state_ref = sh.write_json(&format!("{dir}/result.json"), &sh.state);
+        sh.report["response"]["evidence"]["operation_state"] = state_ref;
+        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+
+        // 6c. `OperationReceiptFacts::unique_operation=true` (2 scheduled/executed ops, stored
+        //     `operation-0` and `operation-1` both duplicate `"unit"`).
+        let mut sh = SyntheticHarness::new(false, false, true);
+        let mut lint_rec = sh.receipt.clone();
+        lint_rec["operation"] = json!("lint");
+        sh.plan["operations"] =
+            json!([{"method": {"operation": "unit"}}, {"method": {"operation": "lint"}}]);
+        sh.evidence["operations"] = json!(["unit", "lint"]);
+        sh.evidence["executed"] = json!([
+            {"operation": "unit", "receipt": sh.receipt.clone()},
+            {"operation": "lint", "receipt": lint_rec}
+        ]);
+        sh.results
+            .push(json!({"id": "lint", "status": "passed", "exit_code": 0}));
+        sh.seal();
+        let op0 = sh.write_json(&format!("{dir}.operation-0/result.json"), &sh.operation);
+        let op1 = sh.write_json(&format!("{dir}.operation-1/result.json"), &sh.operation);
+        sh.state["operations"] = json!([op0, op1]);
+        let state_ref = sh.write_json(&format!("{dir}/result.json"), &sh.state);
+        sh.report["response"]["evidence"]["operation_state"] = state_ref;
+        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+
+        // 6d. `HarnessReportFacts::executed_ops_unique=true`
+        let mut sh = SyntheticHarness::new(false, false, true);
+        sh.evidence["executed"] = json!([
+            {"operation": "unit", "receipt": sh.receipt.clone()},
+            {"operation": "unit", "receipt": sh.receipt.clone()}
+        ]);
+        sh.seal();
+        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+
+        // 6e. `HarnessReportFacts::executed_matches_operations=true` (without breaking
+        //     `executed_results_and_receipts_valid` or `in_executed_set`).
+        let mut sh = SyntheticHarness::new(false, false, true);
+        let mut other_rec = sh.receipt.clone();
+        other_rec["operation"] = json!("other");
+        sh.evidence["executed"] = json!([{"operation": "other", "receipt": other_rec.clone()}]);
+        sh.operation["operation"] = json!("other");
+        sh.operation["receipt"] = other_rec;
+        sh.results
+            .push(json!({"id": "other", "status": "passed", "exit_code": 0}));
+        sh.seal();
+        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+
+        // 6f. `HarnessReportFacts::plan_selected_matches_selected=true` (keeping `"caller"` covered
+        //     so `selected_tests_covered_by_operations` stays `true`).
+        let mut sh = SyntheticHarness::new(false, false, true);
+        sh.plan["selected"] = json!({
+            "caller": {"operations": ["unit"]},
+            "extra": {"operations": ["unit"]}
+        });
+        sh.seal();
+        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+
+        // 6g. `HarnessReportFacts::initial_commit_has_tree_header=true` and `req_base_is_null=true`
+        let sh_init = SyntheticHarness::new(false, true, true);
+        assert!(
+            sh_init
+                .confirm_with_git(None, |_| Ok(Some("author Example\n\nno tree".to_owned())))
+                .is_err()
+        );
+
+        let mut sh_init_base = SyntheticHarness::new(false, true, true);
+        sh_init_base.request["base"] = json!(BASE);
+        sh_init_base.request["observations"]["preparation"]["result"]["base"] = json!(BASE);
+        sh_init_base.evidence["base"] = json!(BASE);
+        sh_init_base.plan["binding"]["base"] = json!(BASE);
+        sh_init_base.seal();
+        assert!(
+            sh_init_base
+                .confirm_with_git(None, |_| Ok(Some("tree abc\n\nroot".to_owned())))
+                .is_err()
+        );
+
+        // Initial inventory with empty `changed_paths` / zero operations is refused (`is_initial`).
+        let mut sh_init_empty = SyntheticHarness::new(true, true, true);
+        sh_init_empty.evidence["changed_paths"] = json!([]);
+        sh_init_empty.seal();
+        assert!(
+            sh_init_empty
+                .confirm_with_git(None, |_| Ok(Some("tree abc\n\nroot".to_owned())))
+                .is_err()
+        );
+
+        // 6h. `HarnessReportFacts::ungrouped_schema_is_v2=true` and `units_object_nonempty=true`.
+        let mut sh_ug = SyntheticHarness::new(false, false, false);
+        sh_ug.profile["schema"] = json!("chrono-ci-check/v3");
+        let prof_ref = sh_ug.write_json(PROFILE_REL, &sh_ug.profile);
+        let new_sha = prof_ref["sha256"].as_str().unwrap().to_owned();
+        sh_ug.request["config_sha256"] = json!(new_sha);
+        sh_ug.request["observations"]["preparation"]["request"]["profile_sha256"] = json!(new_sha);
+        sh_ug.plan["binding"]["config"] = json!(new_sha);
+        sh_ug.evidence["scope"] = json!("chrono-ci-check/v3");
+        sh_ug.seal();
+        assert!(sh_ug.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+
+        let mut sh_empty_units = SyntheticHarness::new(false, false, true);
+        sh_empty_units.profile["policy"]["units"] = json!({});
+        let prof_ref2 = sh_empty_units.write_json(PROFILE_REL, &sh_empty_units.profile);
+        let new_sha2 = prof_ref2["sha256"].as_str().unwrap().to_owned();
+        sh_empty_units.request["config_sha256"] = json!(new_sha2);
+        sh_empty_units.request["observations"]["preparation"]["request"]["profile_sha256"] =
+            json!(new_sha2);
+        sh_empty_units.plan["binding"]["config"] = json!(new_sha2);
+        sh_empty_units.seal();
+        assert!(
+            sh_empty_units
+                .confirm_with_git(Some(BASE), |_| Ok(None))
+                .is_err()
+        );
+    }
+}

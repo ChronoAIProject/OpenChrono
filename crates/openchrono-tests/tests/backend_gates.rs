@@ -1096,3 +1096,157 @@ fn nested_bounded_gate_cleans_up_inner_cargo_test_and_tempdir_on_outer_timeout_i
         "inner temporary workspace leaked after outer timeout: {leftover_mutant_dirs:?}"
     );
 }
+
+#[test]
+fn boundary_flow_reason_facts_enforce_flow_explanation_named_proven_and_uncalled_proven_issue_34() {
+    let tmp = setup_sample();
+    let policy_path = tmp.path().join("crates/policy/src/lib.rs");
+    let orig_policy = fs::read_to_string(&policy_path).expect("read policy");
+    let extended_policy = format!(
+        "{orig_policy}\n#[cfg_attr(verus_keep_ghost, verus_spec(ok =>\n    ensures\n        ok == (balance > 0),\n))]\npub fn minimum_balance(balance: u32) -> bool {{\n    balance > 0\n}}\n"
+    );
+    fs::write(&policy_path, &extended_policy).expect("write extended policy");
+
+    let adapter_path = tmp.path().join("crates/adapter/src/lib.rs");
+    let sha = "0".repeat(64);
+    let make_branching_adapter = |reason: &str| {
+        format!(
+            "use sample_policy::reserve_units;\n\npub trait BalanceStore {{\n    fn read_balance(&self, account: &str) -> Result<u32, &'static str>;\n    fn write_balance(&mut self, account: &str, next: u32) -> Result<(), &'static str>;\n}}\n\n// verus-boundary {sha} {reason}\npub fn apply_reservation<S: BalanceStore>(\n    store: &mut S,\n    account: &str,\n    amount: u32,\n) -> Result<u32, &'static str> {{\n    if account.is_empty() {{\n        return Err(\"missing_account\");\n    }}\n    let current = store.read_balance(account)?;\n    let remaining = reserve_units(current, amount)?;\n    store.write_balance(account, remaining)?;\n    Ok(remaining)\n}}\n"
+        )
+    };
+
+    // Baseline: explains flow (>=5 words + flow verb), names called `reserve_units`, zero uncalled proven fns -> passes!
+    fs::write(
+        &adapter_path,
+        make_branching_adapter(
+            "Reads current balance, checks empty account input before delegating to reserve_units, and writes balance.",
+        ),
+    )
+    .unwrap();
+    run_gates(
+        tmp.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect("valid explained boundary calling reserve_units must pass");
+
+    // 1. `explains_flow` required (#34 table: "boundary-flow: the reason explains the control flow"):
+    //    `names_called_proven` is true (`reserve_units` is named and called) and `has_uncalled` is false,
+    //    so `explains_flow == false` is the sole failing condition in every case below.
+    for (case_label, bad_reason) in [
+        ("too_few_words", "Checks via reserve_units."),
+        (
+            "no_flow_verb",
+            "Thin adapter around reserve_units and balance persistence store.",
+        ),
+        (
+            "false_without_branching_claim",
+            "Reads balance and delegates admission to reserve_units without branching.",
+        ),
+        (
+            "false_branch_free_claim",
+            "Branch-free adapter reading balance and delegating to reserve_units.",
+        ),
+    ] {
+        fs::write(&adapter_path, make_branching_adapter(bad_reason)).unwrap();
+        let err = run_gates(
+            tmp.path(),
+            ".chrono-harness/backend-gates.json",
+            "boundary-flow",
+        )
+        .expect_err(&format!(
+            "explains_flow negative case {case_label} must fail"
+        ));
+        assert!(
+            err.contains("control-flow violations"),
+            "case {case_label} unexpected error: {err}"
+        );
+    }
+
+    // `explains_flow` also required on `mechanical:` functions (<5 words after prefix or no flow verb).
+    for (case_label, mech_reason) in [
+        ("mechanical_too_short", "mechanical: checks empty account."),
+        (
+            "mechanical_no_flow_verb",
+            "mechanical: thin helper around mutable buffer slice output.",
+        ),
+    ] {
+        fs::write(
+            &adapter_path,
+            format!(
+                "// verus-boundary {sha} {mech_reason}\npub fn touch_buf(src: &[u8], out: &mut Vec<u8>) {{\n    if !src.is_empty() {{\n        out.extend_from_slice(src);\n    }}\n}}\n"
+            ),
+        )
+        .unwrap();
+        run_gates(
+            tmp.path(),
+            ".chrono-harness/backend-gates.json",
+            "boundary-flow",
+        )
+        .expect_err(&format!("explains_flow {case_label} must fail"));
+    }
+
+    // 2. `names_called_proven` required (#34 table: "boundary-flow: the reason names a proved function that is called"):
+    //    `explains_flow` is true (>=5 words + flow verbs `reads` and `checks`), `has_uncalled` is false,
+    //    `reserve_units` IS called in the body, and the reason omits `reserve_units`.
+    fs::write(
+        &adapter_path,
+        make_branching_adapter(
+            "Reads current balance, checks empty account input, and writes updated balance.",
+        ),
+    )
+    .unwrap();
+    let err_unnamed = run_gates(
+        tmp.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect_err("omitting the called proved function name from reason must fail");
+    assert!(
+        err_unnamed.contains("control-flow violations"),
+        "got: {err_unnamed}"
+    );
+
+    // 3. `has_uncalled` rejected even when all other conditions hold (#34 table: "boundary-flow: a named function that is not called fails"):
+    // 3a. Non-mechanical function calls `reserve_units` (`names_called_proven == true`, `explains_flow == true`)
+    //     while also naming proved `minimum_balance` which it does NOT call (`has_uncalled == true` is sole failing fact).
+    fs::write(
+        &adapter_path,
+        make_branching_adapter(
+            "Reads current balance, checks empty account via reserve_units and minimum_balance, and writes balance.",
+        ),
+    )
+    .unwrap();
+    let err_extra_uncalled = run_gates(
+        tmp.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect_err("naming uncalled proved function alongside a called proved function must fail");
+    assert!(
+        err_extra_uncalled.contains("names Verus-proved function 'minimum_balance'")
+            && err_extra_uncalled.contains("does not call 'minimum_balance'"),
+        "got: {err_extra_uncalled}"
+    );
+
+    // 3b. `mechanical:` function with valid flow explanation that names `reserve_units` without calling it
+    //     (`is_declared_mechanical == true`, `!returns_bool == true`, `explains_flow == true`, so `has_uncalled == true` is sole failing fact).
+    fs::write(
+        &adapter_path,
+        format!(
+            "// verus-boundary {sha} mechanical: loops over input chunks and checks non-empty slices via reserve_units.\npub fn flush_chunks(chunks: &[&[u8]], out: &mut Vec<u8>) {{\n    for ch in chunks {{\n        if !ch.is_empty() {{\n            out.extend_from_slice(ch);\n        }}\n    }}\n}}\n"
+        ),
+    )
+    .unwrap();
+    let err_mech_uncalled = run_gates(
+        tmp.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect_err("mechanical function naming uncalled proved function must fail");
+    assert!(
+        err_mech_uncalled.contains("names Verus-proved function 'reserve_units'")
+            && err_mech_uncalled.contains("does not call 'reserve_units'"),
+        "got: {err_mech_uncalled}"
+    );
+}

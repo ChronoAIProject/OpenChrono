@@ -1353,11 +1353,33 @@ fn verify_workflow_yaml_no_shell_branches_or_loops(label: &str, text: &str) -> R
         };
 
         if let Some((parent_indent, after_run)) = after_run_opt {
+            let unquote_yaml_inline = |raw: &str| -> String {
+                let s = raw.trim();
+                if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
+                    return s[1..s.len() - 1].replace("''", "'");
+                }
+                if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+                    let mut out = String::with_capacity(s.len() - 2);
+                    let mut chars = s[1..s.len() - 1].chars();
+                    while let Some(c) = chars.next() {
+                        if c == '\\' {
+                            if let Some(next_c) = chars.next() {
+                                out.push(next_c);
+                            }
+                        } else {
+                            out.push(c);
+                        }
+                    }
+                    return out;
+                }
+                s.to_owned()
+            };
+
             let inline = after_run.trim();
             let is_block_scalar = matches!(inline, "|" | "|-" | "|+" | ">" | ">-" | ">+");
-            let mut block_lines = Vec::new();
+            let mut block_lines: Vec<String> = Vec::new();
             if !is_block_scalar && !inline.is_empty() {
-                block_lines.push(inline);
+                block_lines.push(unquote_yaml_inline(inline));
                 idx += 1;
             } else {
                 idx += 1;
@@ -1378,13 +1400,14 @@ fn verify_workflow_yaml_no_shell_branches_or_loops(label: &str, text: &str) -> R
                             content_indent = Some(bindent);
                         }
                         if !btrim.starts_with('#') {
-                            block_lines.push(btrim);
+                            block_lines.push(btrim.to_owned());
                         }
                     }
                     idx += 1;
                 }
             }
-            for stmt in block_lines {
+            for raw_stmt in &block_lines {
+                let stmt = raw_stmt.trim_start_matches(['(', ' ', '\t']);
                 for forbidden in [
                     "if ", "if\t", "elif ", "else", "fi", "case ", "case\t", "esac", "for ",
                     "for\t", "while ", "while\t", "until ", "until\t",
@@ -1396,7 +1419,7 @@ fn verify_workflow_yaml_no_shell_branches_or_loops(label: &str, text: &str) -> R
                         || stmt.contains(&format!("| {forbidden}"))
                     {
                         return Err(format!(
-                            "workflow {label} contains shell branch/loop `{stmt}` in run step"
+                            "workflow {label} contains shell branch/loop `{raw_stmt}` in run step"
                         ));
                     }
                 }
@@ -3800,6 +3823,235 @@ fn documented_verus_proved_functions_sample_configs_and_zero_shell_scripts_issue
         assert!(
             !skill_txt.contains("openchrono check --base \"$base\""),
             "{skill_rel} must not hardcode unconditional `--base \"$base\"` (#69 point 3)"
+        );
+    }
+}
+
+#[test]
+fn verus_example_unit_tests_execute_and_kit_checks_pins_modules_and_quoted_workflow_loops_issue_71()
+{
+    let ws = workspace_root();
+
+    // --- Point 1: Compile and run all 5 `#[test]` functions in `skills/verify/examples/verus/remaining.rs`
+    //     (2 tests) and `reservation.rs` (3 tests), and verify mutating `Some(3)` -> `Some(2)` fails! ---
+    let ex_tmp = tempfile::tempdir().unwrap();
+    for (rel, bin_name, expected_passed) in [
+        (
+            "skills/verify/examples/verus/remaining.rs",
+            "ex_remaining",
+            2usize,
+        ),
+        (
+            "skills/verify/examples/verus/reservation.rs",
+            "ex_reservation",
+            3usize,
+        ),
+    ] {
+        let src_path = ws.join(rel);
+        let out_bin = ex_tmp.path().join(bin_name);
+        let comp = Command::new("rustc")
+            .args([
+                "--edition=2021",
+                "--test",
+                src_path.to_str().unwrap(),
+                "-o",
+                out_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("compile Verus example with rustc --test");
+        assert!(
+            comp.status.success(),
+            "compiling {rel} failed: {}",
+            String::from_utf8_lossy(&comp.stderr)
+        );
+        let run_out = Command::new(&out_bin)
+            .output()
+            .expect("run compiled Verus example test binary");
+        let stdout_txt = String::from_utf8_lossy(&run_out.stdout);
+        assert!(
+            run_out.status.success()
+                && stdout_txt.contains(&format!(
+                    "test result: ok. {expected_passed} passed; 0 failed"
+                )),
+            "{rel} tests failed or count mismatched:\n{stdout_txt}\n{}",
+            String::from_utf8_lossy(&run_out.stderr)
+        );
+    }
+
+    // Mutate `remaining(4, 1), Some(3)` -> `remaining(4, 1), Some(2)` in a temporary copy and confirm failure!
+    let mutated_rem_src = ex_tmp.path().join("remaining_bad.rs");
+    let mutated_rem_bin = ex_tmp.path().join("remaining_bad");
+    let orig_rem_txt =
+        fs::read_to_string(ws.join("skills/verify/examples/verus/remaining.rs")).unwrap();
+    let bad_rem_txt = orig_rem_txt.replace("remaining(4, 1), Some(3)", "remaining(4, 1), Some(2)");
+    assert_ne!(orig_rem_txt, bad_rem_txt);
+    fs::write(&mutated_rem_src, bad_rem_txt).unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                "--edition=2021",
+                "--test",
+                mutated_rem_src.to_str().unwrap(),
+                "-o",
+                mutated_rem_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bad_rem_run = Command::new(&mutated_rem_bin).output().unwrap();
+    assert!(
+        !bad_rem_run.status.success()
+            && String::from_utf8_lossy(&bad_rem_run.stdout)
+                .contains("tests::exact_remainder_including_equality ... FAILED"),
+        "wrong expectation in remaining.rs must fail: {}",
+        String::from_utf8_lossy(&bad_rem_run.stdout)
+    );
+
+    // --- Point 2: `kit check` refuses swapped Linux/macOS `sha256:` checksums in `README.md` / `README.zh.md`
+    //     AND refuses checksums moved into trailing `#` comments in `sample/openchrono.toml`! ---
+    let sample_mise_rel =
+        "skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml";
+    let sample_mise_txt = fs::read_to_string(ws.join(sample_mise_rel)).unwrap();
+    let mut lin_sha = String::new();
+    let mut mac_sha = String::new();
+    for line in sample_mise_txt.lines() {
+        let t = line.trim();
+        if t.starts_with("linux-x64") {
+            let idx = t.find("sha256:").unwrap();
+            lin_sha = t[idx..idx + 71].to_owned();
+        } else if t.starts_with("macos-arm64") {
+            let idx = t.find("sha256:").unwrap();
+            mac_sha = t[idx..idx + 71].to_owned();
+        }
+    }
+    assert_eq!(lin_sha.len(), 71);
+    assert_eq!(mac_sha.len(), 71);
+    assert_ne!(lin_sha, mac_sha);
+
+    for readme_rel in ["README.md", "README.zh.md"] {
+        let (_tmp_sw, sw_root) = clone_plugin_to_temp();
+        let rpath = sw_root.join(readme_rel);
+        let swapped = fs::read_to_string(&rpath)
+            .unwrap()
+            .replace(&lin_sha, "__SWAP_TMP_SHA__")
+            .replace(&mac_sha, &lin_sha)
+            .replace("__SWAP_TMP_SHA__", &mac_sha);
+        fs::write(&rpath, swapped).unwrap();
+        let err_sw = check_checkout(&sw_root).expect_err(&format!(
+            "swapped Linux/macOS checksums in {readme_rel} must fail (#71 point 2a)"
+        ));
+        assert!(
+            err_sw.contains("release version/URLs/checksums do not match"),
+            "got: {err_sw}"
+        );
+    }
+
+    {
+        let (_tmp_cm, cm_root) = clone_plugin_to_temp();
+        let spath = cm_root.join(sample_mise_rel);
+        let commented_checksums: String = fs::read_to_string(&spath)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                if let Some((before, after)) = l.split_once(", checksum = ")
+                    && let Some(without_brace) = after.trim().strip_suffix('}')
+                {
+                    return format!("{before} }} # checksum = {}", without_brace.trim());
+                }
+                l.to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&spath, commented_checksums).unwrap();
+        let err_cm = check_checkout(&cm_root).expect_err(
+            "commented-out checksums in sample openchrono.toml must fail (#71 point 2b)",
+        );
+        assert!(
+            err_cm.contains("invalid version, release URLs or distinct SHA-256 checksums"),
+            "got: {err_cm}"
+        );
+    }
+
+    // --- Point 3: `kit check` checks the module prefix on qualified `Verus-proved` references! ---
+    {
+        let (_tmp_m, m_root) = clone_plugin_to_temp();
+        // Copy `crates/openchrono/src` so `check_documented_proven_functions` inspects real modules.
+        let dst_src = m_root.join("crates/openchrono/src");
+        fs::create_dir_all(&dst_src).unwrap();
+        for ent in fs::read_dir(ws.join("crates/openchrono/src")).unwrap() {
+            let ent = ent.unwrap();
+            if ent.path().is_file() {
+                fs::copy(ent.path(), dst_src.join(ent.file_name())).unwrap();
+            }
+        }
+        let local_ci_rel = "skills/verify/references/local-ci.md";
+        let orig_local_ci = fs::read_to_string(m_root.join(local_ci_rel)).unwrap();
+
+        // Valid module qualification passes:
+        fs::write(
+            m_root.join(local_ci_rel),
+            format!("{orig_local_ci}\nVerified via Verus-proved function `verified_receipts::admit_harness_report()`.\n"),
+        )
+        .unwrap();
+        check_checkout(&m_root)
+            .expect("valid owning module `verified_receipts::admit_harness_report()` must pass");
+
+        // Nonexistent or wrong owning module fails:
+        for bad_ref in [
+            "no_such_module::admit_harness_report()",
+            "verified_logs::admit_harness_report()",
+            "extra::verified_receipts::admit_harness_report()",
+        ] {
+            fs::write(
+                m_root.join(local_ci_rel),
+                format!("{orig_local_ci}\nVerified via Verus-proved function `{bad_ref}`.\n"),
+            )
+            .unwrap();
+            let err_mod = check_checkout(&m_root)
+                .expect_err(&format!("wrong module `{bad_ref}` must fail (#71 point 3)"));
+            assert!(err_mod.contains(bad_ref), "got: {err_mod}");
+        }
+    }
+
+    // --- Point 4: Sample backend README describes `.chrono-harness/FILEMAP.json` accurately! ---
+    let sample_readme =
+        fs::read_to_string(ws.join("skills/verify/examples/chrono-harness-backend/README.md"))
+            .unwrap();
+    let sample_filemap: Value = serde_json::from_slice(
+        &fs::read(
+            ws.join("skills/verify/examples/chrono-harness-backend/.chrono-harness/FILEMAP.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let fm_files = sample_filemap["files"].as_array().unwrap();
+    let zero_edge_count = fm_files
+        .iter()
+        .filter(|e| e["edges"].as_array().is_some_and(Vec::is_empty))
+        .count();
+    assert!(zero_edge_count > 0);
+    assert!(
+        !sample_readme.contains("maps every file to"),
+        "sample README must not claim FILEMAP.json maps every file to test edges (#71 point 4)"
+    );
+    assert!(
+        sample_readme.contains("edges: []"),
+        "sample README must describe `edges: []` on documentation/host metadata (#71 point 4)"
+    );
+
+    // --- Point 5: Workflow shell branch/loop check catches single- and double-quoted one-line `run:` steps! ---
+    let check_yml = fs::read_to_string(ws.join(".github/workflows/check.yml")).unwrap();
+    for quoted_step in [
+        "      - run: 'for x in a b; do echo \"$x\"; done'\n",
+        "      - run: \"for x in a b; do echo \\\"$x\\\"; done\"\n",
+        "      - run: 'if [ -f Cargo.toml ]; then echo yes; fi'\n",
+    ] {
+        let mutated_wf = format!("{check_yml}\n{quoted_step}");
+        assert!(
+            verify_workflow_yaml_no_shell_branches_or_loops("check.yml", &mutated_wf).is_err(),
+            "quoted loop/branch step must be rejected (#71 point 5): {quoted_step}"
         );
     }
 }

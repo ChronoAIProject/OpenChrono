@@ -3,7 +3,7 @@
 use crate::verified_selection::{
     decide_boundary_function, is_callback_carrier_call, is_deciding_ast_node_kind,
     is_deciding_binary_op, is_deciding_combinator, is_deciding_macro_name, is_deciding_macro_token,
-    is_hex64_digest,
+    is_deciding_without_arguments, is_hex64_digest,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::{Node, Parser, Tree};
@@ -395,7 +395,7 @@ fn extract_callee_identifier<'a>(
     }
 }
 
-// verus-boundary 77aff4bf5b0241c3d7d209d412fce586e6c3cf9e6015178af0b2a34fee6e18a8 Walks non-literal `token_tree` nodes inside a macro invocation and classifies hidden branching tokens, `let ... else`, deciding macros (`matches!`, `select!`), and deciding combinator calls via verified_selection::is_deciding_macro_token, verified_selection::is_deciding_macro_name, and verified_selection::is_deciding_combinator.
+// verus-boundary 558cb33c5080181dc1bdb68d5411ac7194f13ebc44695304a0b42ba23b9c934d Walks non-literal `token_tree` nodes inside a macro invocation and classifies hidden branching tokens, `let ... else`, deciding macros (`matches!`, `select!`), and deciding combinator calls (excluding zero-argument getters via verified_selection::is_deciding_without_arguments) via verified_selection::is_deciding_macro_token, verified_selection::is_deciding_macro_name, and verified_selection::is_deciding_combinator.
 fn scan_macro_token_tree(source: &str, token_tree: Node<'_>, hits: &mut Vec<ControlFlowHit>) {
     let mut stack = vec![token_tree];
     while let Some(tree_node) = stack.pop() {
@@ -467,9 +467,14 @@ fn scan_macro_token_tree(source: &str, token_tree: Node<'_>, hits: &mut Vec<Cont
                         }
                         None => false,
                     };
-                    if next_is_call {
-                        let prev_is_dot = idx > 0
-                            && children[idx - 1].utf8_text(source.as_bytes()).ok() == Some(".");
+                    let prev_is_dot =
+                        idx > 0 && children[idx - 1].utf8_text(source.as_bytes()).ok() == Some(".");
+                    let is_getter_call = prev_is_dot
+                        && !is_deciding_without_arguments(tok)
+                        && children
+                            .get(idx + 1)
+                            .is_some_and(|n| n.kind() == "token_tree" && n.child_count() == 2);
+                    if next_is_call && !is_getter_call {
                         let label = if prev_is_dot {
                             format!(".{tok}()")
                         } else {
@@ -728,7 +733,7 @@ fn is_locally_bound_at(
     })
 }
 
-// verus-boundary 91b8ac415e875f56edcb0dc32716ea2eedb5e102d682659f9ae90f825af26110 Walks a boundary function body syntax tree to collect direct calls, method calls, and callback arguments (via verified_selection::is_callback_carrier_call, excluding `let`/parameter value bindings, calls inside nested `fn` items, and non-callback value wrappers) and classify branches, `let ... else`, loops, operators, macros and combinators via verified_selection::is_deciding_ast_node_kind, verified_selection::is_deciding_binary_op, verified_selection::is_deciding_macro_name, and verified_selection::is_deciding_combinator.
+// verus-boundary 1b4bfa01880cf640126dfcb89b1d9a104eaf27f1167b74970174bccddd526791 Walks a boundary function body syntax tree to collect direct calls, method calls, and callback arguments (via verified_selection::is_callback_carrier_call, excluding `let`/parameter value bindings, calls inside nested `fn` items, and non-callback value wrappers) and classify branches, `let ... else`, loops, operators, macros and combinators (excluding zero-argument getters via verified_selection::is_deciding_without_arguments) via verified_selection::is_deciding_ast_node_kind, verified_selection::is_deciding_binary_op, verified_selection::is_deciding_macro_name, and verified_selection::is_deciding_combinator.
 fn collect_control_flow_and_calls_in_body(
     source: &str,
     params_opt: Option<Node<'_>>,
@@ -866,7 +871,12 @@ fn collect_control_flow_and_calls_in_body(
                             }
                         }
                     }
-                    if is_deciding_combinator(callee_name) {
+                    let is_getter_call = is_method
+                        && !is_deciding_without_arguments(callee_name)
+                        && node
+                            .child_by_field_name("arguments")
+                            .is_some_and(|a| a.named_child_count() == 0);
+                    if is_deciding_combinator(callee_name) && !is_getter_call {
                         let label = if is_method {
                             format!(".{callee_name}()")
                         } else {
@@ -1280,7 +1290,7 @@ fn extract_impl_self_type(source: &str, impl_node: Node<'_>) -> Option<String> {
     if norm.is_empty() { None } else { Some(norm) }
 }
 
-// verus-boundary 28e17f8f1e6a88f2c4993f99ca475affc9ac673be9e8d1844f6ad8e15ad30029 mechanical: verifies whether a qualified (`module::fn`) or unqualified (`fn`) Verus-proved function reference in `<reason>` matches a direct call, method call, `Self::` associated call, alias, or compatible import in the function body while rejecting calls to clearly different module paths or crate-root shadows (including `crate::f` and `self::f` in the crate root).
+// verus-boundary c73592990a3da687d146fa333758fea42734534a3b9f2a0fa9701b6a9136fc41 mechanical: verifies whether a qualified (`module::fn`) or unqualified (`fn`) Verus-proved function reference in `<reason>` matches a direct call, method call, `Self::` associated call, alias, or compatible import in the function body while rejecting calls to clearly different module paths or crate-root shadows (including `crate::f` and `self::f` against nested child modules).
 fn body_calls_named_proven_ref(
     token_ref: &str,
     fn_name: &str,
@@ -1308,7 +1318,8 @@ fn body_calls_named_proven_ref(
         if root_call
             && reason_resolved.iter().all(|r| {
                 r.rsplit_once("::")
-                    .is_some_and(|(prefix, _)| import_ctx.child_modules.contains(prefix))
+                    .and_then(|(prefix, _)| prefix.split("::").next())
+                    .is_some_and(|first| import_ctx.child_modules.contains(first))
             })
         {
             continue;
@@ -1480,7 +1491,7 @@ fn evaluate_boundary_reason(
     }
 }
 
-// verus-boundary 9b1bec192708923d705c1f22bf620176e5afb6888400a36ced2ca558c373c9c9 Scans syntax-tree sibling lists (including nested module and function bodies with lexical module-scoped `use` bindings) for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies and module-qualified call sets, and adjudicates each function via verified_selection::decide_boundary_function.
+// verus-boundary 66b991f8530c8855516e929fa2dd12d5d229bb8574abc78cebfcba18d0f786b0 Scans syntax-tree sibling lists (including nested module and function bodies with lexical module-scoped `use` bindings) for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies (including Verus named `bool` return types) and module-qualified call sets, and adjudicates each function via verified_selection::decide_boundary_function.
 pub fn inspect_boundary_functions_in_file(
     rel_path: &str,
     source: &str,
@@ -1575,7 +1586,16 @@ pub fn inspect_boundary_functions_in_file(
                     let returns_bool = fn_node
                         .child_by_field_name("return_type")
                         .and_then(|rt| rt.utf8_text(source.as_bytes()).ok())
-                        .is_some_and(|txt| txt.trim_start_matches("->").trim() == "bool");
+                        .is_some_and(|txt| {
+                            // Verus also allows a named result: `-> (allowed: bool)`.
+                            let ty = txt.trim_start_matches("->").trim();
+                            let ty = ty
+                                .strip_prefix('(')
+                                .and_then(|t| t.strip_suffix(')'))
+                                .and_then(|t| t.split_once(':'))
+                                .map_or(ty, |(_, t)| t.trim());
+                            ty == "bool"
+                        });
 
                     let fn_import_ctx = with_function_body_imports(&import_ctx, body_node, source);
                     let (control_flow, body_calls) =

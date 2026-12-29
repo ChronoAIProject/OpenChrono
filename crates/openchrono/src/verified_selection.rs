@@ -259,7 +259,18 @@ pub fn is_deciding_combinator(method_name: &str) -> (deciding: bool)
                 || method_name@ == "pop_if"@
                 || method_name@ == "pop_front_if"@
                 || method_name@ == "pop_back_if"@
-                || method_name@ == "next_if"@),
+                || method_name@ == "next_if"@
+                || method_name@ == "rfind"@
+                || method_name@ == "partition_point"@
+                || method_name@ == "map_while"@
+                || method_name@ == "min_by"@
+                || method_name@ == "min_by_key"@
+                || method_name@ == "max_by"@
+                || method_name@ == "max_by_key"@
+                || method_name@ == "dedup_by"@
+                || method_name@ == "dedup_by_key"@
+                || method_name@ == "binary_search_by"@
+                || method_name@ == "binary_search_by_key"@),
 {
     method_name == "filter"
         || method_name == "filter_map"
@@ -303,6 +314,29 @@ pub fn is_deciding_combinator(method_name: &str) -> (deciding: bool)
         || method_name == "pop_front_if"
         || method_name == "pop_back_if"
         || method_name == "next_if"
+        || method_name == "rfind"
+        || method_name == "partition_point"
+        || method_name == "map_while"
+        || method_name == "min_by"
+        || method_name == "min_by_key"
+        || method_name == "max_by"
+        || method_name == "max_by_key"
+        || method_name == "dedup_by"
+        || method_name == "dedup_by_key"
+        || method_name == "binary_search_by"
+        || method_name == "binary_search_by_key"
+}
+
+/// Classifies whether a method call without arguments (`x.foo()`) can decide: only these three
+/// select or fall back without a predicate; `msg.partition()` or `cursor.position()` is a getter.
+pub fn is_deciding_without_arguments(method_name: &str) -> (deciding: bool)
+    ensures
+        deciding
+            == (method_name@ == "min"@
+                || method_name@ == "max"@
+                || method_name@ == "unwrap_or_default"@),
+{
+    method_name == "min" || method_name == "max" || method_name == "unwrap_or_default"
 }
 
 /// Classifies whether a function or method call (`receiver.<method>(cb)` or lowercase

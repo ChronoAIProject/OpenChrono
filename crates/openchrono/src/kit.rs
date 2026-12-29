@@ -215,10 +215,20 @@ pub fn load_plugin_sources(
     Ok(out)
 }
 
-// verus-boundary f8d67d24edf06cabb657a6d5f4847f91b6312760012122611ade01ec8812c618 mechanical: iterates heading characters to format GitHub's Markdown anchor slug (lowercased, punctuation stripped, spaces converted to hyphens).
+// verus-boundary decf99c6b5e424ae9f740557af86bb321662a759ff39b5d1ba49ca28d122caa7 mechanical: strips Markdown link targets from headings and iterates visible heading characters to format GitHub's Markdown anchor slug (lowercased, punctuation stripped, spaces converted to hyphens).
 pub fn heading_anchor(heading: &str) -> String {
+    // The anchor uses the visible text: `[label](target)` counts as `label`.
+    let mut visible = String::new();
+    let mut rest = heading.trim();
+    while let Some(end) = rest.find("](") {
+        visible.push_str(&rest[..end]);
+        rest = rest[end..]
+            .find(')')
+            .map_or("", |close| &rest[end + close + 1..]);
+    }
+    visible.push_str(rest);
     let mut out = String::new();
-    for ch in heading.trim().chars() {
+    for ch in visible.chars() {
         for lower in ch.to_lowercase() {
             if lower.is_alphanumeric() || lower == '_' || lower == '-' {
                 out.push(lower);
@@ -351,7 +361,25 @@ fn check_links(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
     Ok(())
 }
 
-// verus-boundary 390c9d9c52c2994731ee1b860363402a7c38650fed6f254e349f81b0d4c74544 mechanical: scans stripped Markdown prose after each "Verus-proved" phrase to extract backticked Rust function identifiers (`raw_token`, `short_fn_name`).
+// verus-boundary d163db5a624084bbc3748065dbbcabeb670c3f720e4c0e5d3977f3f4187ca275 mechanical: scans over spaces and one Markdown line break and stops at a paragraph boundary.
+fn skip_gap(text: &str) -> &str {
+    let rest = text.trim_start_matches([' ', '\t', '\r']);
+    match rest.strip_prefix('\n') {
+        Some(next) => {
+            let next = next.trim_start_matches([' ', '\t', '\r']);
+            if next.starts_with('\n') { rest } else { next }
+        }
+        None => rest,
+    }
+}
+
+// verus-boundary 9c8f1e49d525b29706f07b9aada216980f97af97ce6bde7872e5156b8d265559 mechanical: extracts the text after a separator word that is followed by white space.
+fn strip_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    text.strip_prefix(word)
+        .filter(|rest| rest.starts_with([' ', '\t', '\r', '\n']))
+}
+
+// verus-boundary c080585960b43fd4fadc989e75b721af59e2c115dda5ac5620519e4a03d61da7 mechanical: scans stripped Markdown prose after each "Verus-proved" phrase (across single line breaks within a paragraph) to extract backticked Rust function identifiers (`raw_token`, `short_fn_name`).
 pub fn extract_documented_proven_functions(stripped_markdown: &str) -> Vec<(String, String)> {
     let parse_fn_candidate = |raw: &str| -> Option<String> {
         let trimmed = raw.strip_suffix("()").unwrap_or(raw);
@@ -498,10 +526,7 @@ pub fn extract_documented_proven_functions(stripped_markdown: &str) -> Vec<(Stri
                 }
             }
         } else {
-            let mut list_cur = cur
-                .strip_prefix(':')
-                .unwrap_or(cur)
-                .trim_start_matches([' ', '\t']);
+            let mut list_cur = skip_gap(cur.strip_prefix(':').unwrap_or(cur));
             while let Some(after_b1) = list_cur.strip_prefix('`') {
                 let Some(b2) = after_b1.find('`') else {
                     break;
@@ -511,16 +536,16 @@ pub fn extract_documented_proven_functions(stripped_markdown: &str) -> Vec<(Stri
                     break;
                 };
                 extracted.push((tok.to_owned(), short));
-                let mut sep = after_b1[b2 + 1..].trim_start_matches([' ', '\t']);
+                let mut sep = skip_gap(&after_b1[b2 + 1..]);
                 if let Some(s) = sep.strip_prefix(',') {
-                    sep = s.trim_start_matches([' ', '\t']);
+                    sep = skip_gap(s);
                 }
-                if let Some(s) = sep.strip_prefix("and ") {
-                    sep = s.trim_start_matches([' ', '\t']);
-                } else if let Some(s) = sep.strip_prefix("or ") {
-                    sep = s.trim_start_matches([' ', '\t']);
+                if let Some(s) = strip_word(sep, "and") {
+                    sep = skip_gap(s);
+                } else if let Some(s) = strip_word(sep, "or") {
+                    sep = skip_gap(s);
                 } else if let Some(s) = sep.strip_prefix('/') {
-                    sep = s.trim_start_matches([' ', '\t']);
+                    sep = skip_gap(s);
                 }
                 list_cur = sep;
             }

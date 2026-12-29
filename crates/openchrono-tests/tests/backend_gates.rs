@@ -7705,3 +7705,639 @@ pub fn is_public(row: &Row) -> (ok: bool)
         });
     }
 }
+
+#[test]
+fn issue_120_custom_nextest_wrapper_zero_arg_getters_success_output_tap_titles_nested_root_shadow_named_bool_and_combinators()
+ {
+    let ws = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf();
+
+    // --- Done-when #2: `guidelines/chrono-harness-ci.md` describes zero-argument calls and TAP titles ---
+    let ci_md = fs::read_to_string(ws.join("guidelines/chrono-harness-ci.md")).unwrap();
+    assert!(
+        ci_md.contains("not ok")
+            && ci_md.contains("msg.partition()")
+            && ci_md.contains("unwrap_or_default"),
+        "guidelines/chrono-harness-ci.md must document TAP `not ok` titles and zero-argument method getters (#120): {ci_md}"
+    );
+
+    // --- Points 1 & 3 (`unit-mutants`):
+    //     1. Custom runner wrapping nextest (`["env", "RUST_BACKTRACE=0", cargo_prog, "nextest", "run", "--locked"]`
+    //        with `expect_failure_output`) MUST still see captured panic text (no `NEXTEST_FAILURE_OUTPUT=never`).
+    //     3. Cargo nextest runner with `--success-output immediate` / `--success-output=immediate` and
+    //        `--final-status-level none` MUST normalize `--success-output` to `never` so the failed test is not swallowed! ---
+    let nx_tmp = tempfile::tempdir().unwrap();
+    let nx_dir = nx_tmp.path().join("fee120");
+    fs::create_dir_all(nx_dir.join("src")).unwrap();
+    write_file(
+        &nx_dir,
+        "Cargo.toml",
+        "[package]\nname = \"fee120\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(
+        &nx_dir,
+        "src/lib.rs",
+        r#"pub fn total(cents: u32) -> u32 { cents + 2 }
+
+#[test]
+fn baseline_passes() {
+    println!("passed test stdout");
+    assert_eq!(2 + 2, 4);
+}
+
+#[test]
+fn adds_fee() {
+    assert_eq!(total(100), 102, "adds_fee charged the wrong amount");
+}
+"#,
+    );
+    assert!(
+        Command::new("cargo")
+            .args(["generate-lockfile"])
+            .current_dir(&nx_dir)
+            .env("CARGO_NET_OFFLINE", "false")
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let fake_bin_dir = nx_tmp.path().join("fake-bin");
+    fs::create_dir_all(&fake_bin_dir).unwrap();
+    let fake_cargo_rs = fake_bin_dir.join("fake_cargo_120.rs");
+    let fake_cargo_bin = fake_bin_dir.join("cargo");
+    fs::write(
+        &fake_cargo_rs,
+        r#"fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let src = std::fs::read_to_string("src/lib.rs").expect("read src/lib.rs");
+
+    let mut cli_success_output: Option<String> = None;
+    let mut cli_failure_output: Option<String> = None;
+    let mut cli_final_status: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--" {
+            break;
+        }
+        if a == "--success-output" {
+            if let Some(v) = args.get(i + 1) {
+                cli_success_output = Some(v.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(v) = a.strip_prefix("--success-output=") {
+            cli_success_output = Some(v.to_owned());
+            i += 1;
+            continue;
+        }
+        if a == "--failure-output" {
+            if let Some(v) = args.get(i + 1) {
+                cli_failure_output = Some(v.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(v) = a.strip_prefix("--failure-output=") {
+            cli_failure_output = Some(v.to_owned());
+            i += 1;
+            continue;
+        }
+        if a == "--final-status-level" {
+            if let Some(v) = args.get(i + 1) {
+                cli_final_status = Some(v.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(v) = a.strip_prefix("--final-status-level=") {
+            cli_final_status = Some(v.to_owned());
+            i += 1;
+            continue;
+        }
+        i += 1;
+    }
+
+    let success_output = cli_success_output
+        .or_else(|| std::env::var("NEXTEST_SUCCESS_OUTPUT").ok())
+        .unwrap_or_else(|| "never".to_owned());
+    let failure_output = cli_failure_output
+        .or_else(|| std::env::var("NEXTEST_FAILURE_OUTPUT").ok())
+        .unwrap_or_else(|| "immediate".to_owned());
+    let final_status = cli_final_status
+        .or_else(|| std::env::var("NEXTEST_FINAL_STATUS_LEVEL").ok())
+        .unwrap_or_else(|| "none".to_owned());
+
+    if src.contains("cents + 1") {
+        eprintln!("    Starting 2 tests across 1 binary");
+        eprintln!("        PASS [   0.004s] (1/2) fee120 baseline_passes");
+        if success_output != "never" {
+            eprintln!("  stdout ───");
+            eprintln!("    passed test stdout");
+        }
+        eprintln!("        FAIL [   0.004s] (2/2) fee120 adds_fee");
+        if failure_output != "never" {
+            eprintln!("  stdout ───");
+            eprintln!("    thread 'adds_fee' panicked: adds_fee charged the wrong amount");
+        }
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.005s] 2 tests run: 1 passed, 1 failed, 0 skipped");
+        if final_status == "fail" {
+            eprintln!("        FAIL [   0.004s] (2/2) fee120 adds_fee");
+        }
+        std::process::exit(100);
+    }
+
+    eprintln!("    Starting 2 tests across 1 binary");
+    eprintln!("        PASS [   0.004s] (1/2) fee120 baseline_passes");
+    eprintln!("        PASS [   0.004s] (2/2) fee120 adds_fee");
+    eprintln!("────────────");
+    eprintln!("     Summary [   0.005s] 2 tests run: 2 passed, 0 skipped");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                fake_cargo_rs.to_str().unwrap(),
+                "-o",
+                fake_cargo_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let has_real_nextest = Command::new("cargo")
+        .args(["nextest", "--version"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let mut runners: Vec<(&str, &str)> = vec![("standin", fake_cargo_bin.to_str().unwrap())];
+    if has_real_nextest {
+        runners.push(("real", "cargo"));
+    }
+
+    for (rlabel, cprog) in &runners {
+        // Point 1: Custom runner (`env RUST_BACKTRACE=0 <cargo> nextest run --locked`) with `expect_failure_output`!
+        write_file(
+            &nx_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "fee",
+                    "source": "src/lib.rs",
+                    "find": "cents + 2",
+                    "replace": "cents + 1",
+                    "test_argv": ["env", "RUST_BACKTRACE=0", cprog, "nextest", "run", "--locked"],
+                    "expect_test": "adds_fee",
+                    "expect_failure_output": "charged the wrong amount"
+                }]
+            })
+            .to_string(),
+        );
+        let ok_p1 = run_gates(&nx_dir, "gates.json", "unit-mutants").unwrap_or_else(|e| {
+            panic!(
+                "custom runner wrapping nextest ({rlabel}) must kill `adds_fee` (#120 point 1): {e}"
+            )
+        });
+        assert_eq!(ok_p1.results["unit_mutants"]["mutants_killed"], 1);
+
+        // Point 3: `--success-output immediate` and `--success-output=immediate` with `--final-status-level none`!
+        for extra in [
+            vec![
+                "--success-output",
+                "immediate",
+                "--final-status-level",
+                "none",
+            ],
+            vec!["--success-output=immediate", "--final-status-level=none"],
+        ] {
+            let mut argv = vec![
+                (*cprog).to_owned(),
+                "nextest".to_owned(),
+                "run".to_owned(),
+                "--locked".to_owned(),
+                "--test-threads=1".to_owned(),
+            ];
+            for a in extra {
+                argv.push(a.to_owned());
+            }
+            write_file(
+                &nx_dir,
+                "gates.json",
+                &json!({
+                    "schema": "openchrono-backend-gates/v1",
+                    "unit_mutants": [{
+                        "id": "success-output-norm",
+                        "source": "src/lib.rs",
+                        "find": "cents + 2",
+                        "replace": "cents + 1",
+                        "test_argv": argv,
+                        "expect_test": "adds_fee"
+                    }]
+                })
+                .to_string(),
+            );
+            let ok_p3 = run_gates(&nx_dir, "gates.json", "unit-mutants").unwrap_or_else(|e| {
+                panic!("`--success-output` normalization ({rlabel}) must kill `adds_fee` (#120 point 3): {e}")
+            });
+            assert_eq!(ok_p3.results["unit_mutants"]["mutants_killed"], 1);
+        }
+    }
+
+    // --- Point 4 (`unit-mutants`): TAP title with spaces (`not ok 1 - adds the service fee`) ---
+    let tap_tmp = tempfile::tempdir().unwrap();
+    let tap_dir = tap_tmp.path();
+    write_file(tap_dir, "fee.js", "const fee = 2;\n");
+    let tap_runner_rs = tap_dir.join("tap_runner.rs");
+    let tap_runner_bin = tap_dir.join("tap_runner");
+    fs::write(
+        &tap_runner_rs,
+        r#"fn main() {
+    let src = std::fs::read_to_string("fee.js").unwrap();
+    if src.contains("fee = 1") {
+        println!("TAP version 14");
+        println!("1..1");
+        println!("not ok 1 - adds the service fee");
+        std::process::exit(1);
+    }
+    if src.contains("fee = 3") {
+        println!("TAP version 14");
+        println!("1..1");
+        println!("not ok 2 - adds the service fee # TODO");
+        std::process::exit(1);
+    }
+    if src.contains("fee = 9") {
+        println!("TAP version 14");
+        println!("1..1");
+        println!("not ok 1 - calculates another total");
+        std::process::exit(1);
+    }
+    println!("TAP version 14\n1..1\nok 1 - adds the service fee");
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                tap_runner_rs.to_str().unwrap(),
+                "-o",
+                tap_runner_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    for (rep, pat) in [
+        ("const fee = 1;\n", "not ok 1 - adds the service fee"),
+        ("const fee = 3;\n", "not ok"),
+    ] {
+        write_file(
+            tap_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "tap-title-spaces",
+                    "source": "fee.js",
+                    "find": "const fee = 2;\n",
+                    "replace": rep,
+                    "test_argv": [tap_runner_bin.to_str().unwrap()],
+                    "expect_test": "adds the service fee",
+                    "expect_failure_output": pat
+                }]
+            })
+            .to_string(),
+        );
+        let ok_tap = run_gates(tap_dir, "gates.json", "unit-mutants").expect(
+            "TAP failure line with spaces in title must match `expect_test` (#120 point 4)",
+        );
+        assert_eq!(ok_tap.results["unit_mutants"]["mutants_killed"], 1);
+    }
+    // Negative TAP: different title MUST still be refused!
+    write_file(
+        tap_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "tap-wrong-title",
+                "source": "fee.js",
+                "find": "const fee = 2;\n",
+                "replace": "const fee = 9;\n",
+                "test_argv": [tap_runner_bin.to_str().unwrap()],
+                "expect_test": "adds the service fee",
+                "expect_failure_output": "not ok"
+            }]
+        })
+        .to_string(),
+    );
+    let err_tap_neg = run_gates(tap_dir, "gates.json", "unit-mutants")
+        .expect_err("TAP failure of a different test title must stay refused (#120 point 4)");
+    assert!(
+        err_tap_neg.contains("expected test \"adds the service fee\" did not fail"),
+        "got: {err_tap_neg}"
+    );
+
+    // --- Point 2 (`boundary-flow`): zero-argument getters (`msg.partition()`, `cursor.position()`) pass
+    //     both directly and inside macro arguments, while `min()`, `max()`, `unwrap_or_default()` and
+    //     1-argument `partition(...)` / `position(...)` remain deciding! ---
+    let bf_tmp = tempfile::tempdir().unwrap();
+    let bf_dir = bf_tmp.path();
+    let sha = "a".repeat(64);
+    write_file(
+        bf_dir,
+        "src/policy.rs",
+        r#"use vstd::prelude::*;
+verus! {
+pub struct Row {
+    pub public: bool,
+    pub score: u32,
+}
+pub fn is_public(row: &Row) -> (ok: bool)
+    ensures ok == row.public,
+{
+    row.public
+}
+pub fn cmp_rows(a: &Row, b: &Row) -> (ord: core::cmp::Ordering)
+    ensures true,
+{
+    core::cmp::Ordering::Equal
+}
+pub fn row_key(row: &Row) -> (k: u32)
+    ensures k == row.score,
+{
+    row.score
+}
+pub fn same_row(a: &mut Row, b: &mut Row) -> (eq: bool)
+    ensures eq == a.public,
+{
+    a.public
+}
+pub fn map_public(row: Row) -> (out: Option<Row>)
+    ensures true,
+{
+    None
+}
+}
+"#,
+    );
+    write_file(
+        bf_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/lib.rs"]
+            }
+        })
+        .to_string(),
+    );
+
+    // 2a. Zero-argument getters (`msg.partition()`, `cursor.position()`, and inside `vec![...]`) MUST PASS:
+    write_file(
+        bf_dir,
+        "src/lib.rs",
+        &format!(
+            r#"pub mod policy;
+pub trait Message {{
+    fn partition(&self) -> i32;
+}}
+// verus-boundary {sha} Reads the broker partition number from the message.
+pub fn source_partition(msg: &impl Message) -> i32 {{
+    msg.partition()
+}}
+// verus-boundary {sha} Reads current byte offset from the cursor and packs values into a vector.
+pub fn cursor_offset_and_macro_getters(cursor: &std::io::Cursor<Vec<u8>>, msg: &impl Message) -> (u64, Vec<i32>) {{
+    (cursor.position(), vec![msg.partition()])
+}}
+"#
+        ),
+    );
+    run_gates(bf_dir, "gates.json", "boundary-flow").expect(
+        "zero-argument getters `msg.partition()` and `cursor.position()` must pass (#120 point 2)",
+    );
+
+    // 2b. Zero-argument `min()`, `max()`, and `unwrap_or_default()` (both directly and inside `vec![...]`) MUST stay refused!
+    for zero_arg_deciding_body in [
+        "pub fn f(it: std::vec::IntoIter<u32>) -> Option<u32> { it.min() }",
+        "pub fn f(it: std::vec::IntoIter<u32>) -> Option<u32> { it.max() }",
+        "pub fn f(opt: Option<u32>) -> u32 { opt.unwrap_or_default() }",
+        "pub fn f(it: std::vec::IntoIter<u32>) -> Vec<Option<u32>> { vec![it.min()] }",
+        "pub fn f(it: std::vec::IntoIter<u32>) -> Vec<Option<u32>> { vec![it.max()] }",
+        "pub fn f(opt: Option<u32>) -> Vec<u32> { vec![opt.unwrap_or_default()] }",
+    ] {
+        write_file(
+            bf_dir,
+            "src/lib.rs",
+            &format!(
+                "pub mod policy;\n// verus-boundary {sha} Reads value from input without naming a proved function.\n{zero_arg_deciding_body}\n"
+            ),
+        );
+        assert!(
+            run_gates(bf_dir, "gates.json", "boundary-flow").is_err(),
+            "zero-argument `{zero_arg_deciding_body}` must stay refused (#120 point 2)"
+        );
+    }
+
+    // --- Point 5 (`boundary-flow`): `crate::allowed(age)` and `self::allowed(age)` in crate root
+    //     MUST NOT count for 2-level nested `crate::policy::sales::allowed`! ---
+    let p5_tmp = tempfile::tempdir().unwrap();
+    let p5_dir = p5_tmp.path();
+    write_file(p5_dir, "src/policy/mod.rs", "pub mod sales;\n");
+    write_file(
+        p5_dir,
+        "src/policy/sales.rs",
+        r#"use vstd::prelude::*;
+verus! {
+pub fn allowed(age: u8) -> (ok: bool)
+    ensures ok == (age >= 18),
+{
+    age >= 18
+}
+}
+"#,
+    );
+    write_file(
+        p5_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/lib.rs"]
+            }
+        })
+        .to_string(),
+    );
+    for (call_expr, reason_target) in [
+        ("crate::allowed(age)", "crate::policy::sales::allowed"),
+        ("crate::allowed(age)", "policy::sales::allowed"),
+        ("self::allowed(age)", "crate::policy::sales::allowed"),
+        ("self::allowed(age)", "policy::sales::allowed"),
+    ] {
+        write_file(
+            p5_dir,
+            "src/lib.rs",
+            &format!(
+                "pub mod policy;\nfn allowed(_age: u8) -> bool {{ true }}\n// verus-boundary {sha} Checks age and delegates to {reason_target}.\npub fn gate(age: u8) -> bool {{\n    {call_expr}\n}}\n"
+            ),
+        );
+        assert!(
+            run_gates(p5_dir, "gates.json", "boundary-flow").is_err(),
+            "{call_expr} in crate root must be refused for nested {reason_target} (#120 point 5)"
+        );
+    }
+    // Positive 5b: calling `crate::policy::sales::allowed(age)` directly passes!
+    write_file(
+        p5_dir,
+        "src/lib.rs",
+        &format!(
+            "pub mod policy;\nfn allowed(_age: u8) -> bool {{ true }}\n// verus-boundary {sha} Checks age and delegates to crate::policy::sales::allowed.\npub fn gate(age: u8) -> bool {{\n    crate::policy::sales::allowed(age)\n}}\n"
+        ),
+    );
+    run_gates(p5_dir, "gates.json", "boundary-flow")
+        .expect("calling `crate::policy::sales::allowed(age)` directly must pass (#120 point 5)");
+
+    // --- Point 6 (`boundary-flow`): `-> (allowed: bool)` inside `verus! { }` is recognized as a `bool` return! ---
+    write_file(
+        bf_dir,
+        "src/lib.rs",
+        &format!(
+            r#"pub mod policy;
+use vstd::prelude::*;
+verus! {{
+// verus-boundary {sha} Reads the suspension flag from the user record.
+pub fn may_post(suspended: bool) -> (allowed: bool) {{
+    !suspended
+}}
+}}
+"#
+        ),
+    );
+    assert!(
+        run_gates(bf_dir, "gates.json", "boundary-flow").is_err(),
+        "`-> (allowed: bool)` inside `verus! {{ }}` must be treated as a `bool` decision return (#120 point 6)"
+    );
+    write_file(
+        bf_dir,
+        "src/lib.rs",
+        &format!(
+            r#"pub mod policy;
+use vstd::prelude::*;
+verus! {{
+// verus-boundary {sha} Reads the row and delegates visibility decision to policy::is_public.
+pub fn may_post(row: &policy::Row) -> (allowed: bool) {{
+    policy::is_public(row)
+}}
+}}
+"#
+        ),
+    );
+    run_gates(bf_dir, "gates.json", "boundary-flow")
+        .expect("`-> (allowed: bool)` delegating to `policy::is_public` must pass (#120 point 6)");
+
+    // --- Point 7 (`boundary-flow`): All 11 new selecting/comparing methods (`rfind`, `partition_point`,
+    //     `map_while`, `min_by`, `min_by_key`, `max_by`, `max_by_key`, `dedup_by`, `dedup_by_key`,
+    //     `binary_search_by`, `binary_search_by_key`) with operator-free arguments and non-`bool` return types ---
+    for (method_name, unproved_fn, proved_fn, reason_fn) in [
+        (
+            "rfind",
+            "pub fn step(rows: &[policy::Row]) -> Option<&policy::Row> {\n    rows.iter().rfind(|r| r.public)\n}",
+            "pub fn step(rows: &[policy::Row]) -> Option<&policy::Row> {\n    rows.iter().rfind(|r| policy::is_public(r))\n}",
+            "policy::is_public",
+        ),
+        (
+            "partition_point",
+            "pub fn step(rows: &[policy::Row]) -> usize {\n    rows.partition_point(|r| r.public)\n}",
+            "pub fn step(rows: &[policy::Row]) -> usize {\n    rows.partition_point(|r| policy::is_public(r))\n}",
+            "policy::is_public",
+        ),
+        (
+            "map_while",
+            "pub fn step(rows: Vec<policy::Row>, opt: Option<policy::Row>) -> Vec<policy::Row> {\n    rows.into_iter().map_while(|_| opt.clone()).collect()\n}",
+            "pub fn step(rows: Vec<policy::Row>) -> Vec<policy::Row> {\n    rows.into_iter().map_while(policy::map_public).collect()\n}",
+            "policy::map_public",
+        ),
+        (
+            "min_by",
+            "pub fn step(rows: &[policy::Row]) -> Option<&policy::Row> {\n    rows.iter().min_by(|_, _| core::cmp::Ordering::Equal)\n}",
+            "pub fn step(rows: &[policy::Row]) -> Option<&policy::Row> {\n    rows.iter().min_by(|a, b| policy::cmp_rows(a, b))\n}",
+            "policy::cmp_rows",
+        ),
+        (
+            "min_by_key",
+            "pub fn step(rows: &[policy::Row]) -> Option<&policy::Row> {\n    rows.iter().min_by_key(|r| r.score)\n}",
+            "pub fn step(rows: &[policy::Row]) -> Option<&policy::Row> {\n    rows.iter().min_by_key(|r| policy::row_key(r))\n}",
+            "policy::row_key",
+        ),
+        (
+            "max_by",
+            "pub fn step(rows: &[policy::Row]) -> Option<&policy::Row> {\n    rows.iter().max_by(|_, _| core::cmp::Ordering::Equal)\n}",
+            "pub fn step(rows: &[policy::Row]) -> Option<&policy::Row> {\n    rows.iter().max_by(|a, b| policy::cmp_rows(a, b))\n}",
+            "policy::cmp_rows",
+        ),
+        (
+            "max_by_key",
+            "pub fn step(rows: &[policy::Row]) -> Option<&policy::Row> {\n    rows.iter().max_by_key(|r| r.score)\n}",
+            "pub fn step(rows: &[policy::Row]) -> Option<&policy::Row> {\n    rows.iter().max_by_key(|r| policy::row_key(r))\n}",
+            "policy::row_key",
+        ),
+        (
+            "dedup_by",
+            "pub fn step(rows: &mut Vec<policy::Row>) {\n    rows.dedup_by(|a, _| a.public);\n}",
+            "pub fn step(rows: &mut Vec<policy::Row>) {\n    rows.dedup_by(|a, b| policy::same_row(a, b));\n}",
+            "policy::same_row",
+        ),
+        (
+            "dedup_by_key",
+            "pub fn step(rows: &mut Vec<policy::Row>) {\n    rows.dedup_by_key(|r| r.score);\n}",
+            "pub fn step(rows: &mut Vec<policy::Row>) {\n    rows.dedup_by_key(|r| policy::row_key(r));\n}",
+            "policy::row_key",
+        ),
+        (
+            "binary_search_by",
+            "pub fn step(rows: &[policy::Row]) -> Result<usize, usize> {\n    rows.binary_search_by(|_| core::cmp::Ordering::Equal)\n}",
+            "pub fn step(rows: &[policy::Row], probe: &policy::Row) -> Result<usize, usize> {\n    rows.binary_search_by(|r| policy::cmp_rows(r, probe))\n}",
+            "policy::cmp_rows",
+        ),
+        (
+            "binary_search_by_key",
+            "pub fn step(rows: &[policy::Row]) -> Result<usize, usize> {\n    rows.binary_search_by_key(&0u32, |r| r.score)\n}",
+            "pub fn step(rows: &[policy::Row]) -> Result<usize, usize> {\n    rows.binary_search_by_key(&0u32, |r| policy::row_key(r))\n}",
+            "policy::row_key",
+        ),
+    ] {
+        write_file(
+            bf_dir,
+            "src/lib.rs",
+            &format!(
+                "pub mod policy;\n// verus-boundary {sha} Processes slice without naming a proved function.\n{unproved_fn}\n"
+            ),
+        );
+        assert!(
+            run_gates(bf_dir, "gates.json", "boundary-flow").is_err(),
+            "`{method_name}` with operator-free predicate must be refused without a proved function (#120 point 7)"
+        );
+
+        write_file(
+            bf_dir,
+            "src/lib.rs",
+            &format!(
+                "pub mod policy;\n// verus-boundary {sha} Processes slice and delegates decision to {reason_fn}.\n{proved_fn}\n"
+            ),
+        );
+        run_gates(bf_dir, "gates.json", "boundary-flow").unwrap_or_else(|e| {
+            panic!("`{method_name}` delegating to `{reason_fn}` must pass (#120 point 7): {e}")
+        });
+    }
+}

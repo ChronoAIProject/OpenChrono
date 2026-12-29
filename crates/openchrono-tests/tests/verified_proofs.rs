@@ -894,18 +894,9 @@ fn openchrono_cli_prints_version_and_rejects_unknown_subcommands() {
         "unexpected display_version: {expected_display}"
     );
 
-    let status_out = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--locked",
-            "--manifest-path",
-            "../openchrono/Cargo.toml",
-            "--target-dir",
-            "../../.chrono-harness/state/openchrono-cargo",
-            "--",
-            "--version",
-        ])
+    let bin = openchrono_tests::openchrono_test_binary();
+    let status_out = Command::new(bin)
+        .arg("--version")
         .output()
         .expect("run openchrono --version");
     assert!(status_out.status.success());
@@ -914,18 +905,8 @@ fn openchrono_cli_prints_version_and_rejects_unknown_subcommands() {
         format!("openchrono {expected_display}")
     );
 
-    let unknown_out = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--locked",
-            "--manifest-path",
-            "../openchrono/Cargo.toml",
-            "--target-dir",
-            "../../.chrono-harness/state/openchrono-cargo",
-            "--",
-            "unknown-command",
-        ])
+    let unknown_out = Command::new(bin)
+        .arg("unknown-command")
         .output()
         .expect("run openchrono unknown-command");
     assert_eq!(unknown_out.status.code(), Some(2));

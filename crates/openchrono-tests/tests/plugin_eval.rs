@@ -12,20 +12,24 @@
 //!   3. Every task's baseline workspace compiles and passes its baseline unit tests while
 //!      **failing** its pre-registered hidden oracle test suite (proving non-vacuity), and
 //!      preflight stops immediately if an unedited baseline fails to build on the host toolchain.
-//!   4. Every `.json` file in `evals/results/` strictly matches `evals/spec.json` across prompt
-//!      and task IDs, arms, run numbers, model, verified Git ancestor commits, `plugin_dirty`
-//!      flags, oracle test sets, `correct` verdicts, mistake rubrics, and token sums—and any
-//!      tampered record makes validation fail.
-//! - Live re-execution (`OPENCHRONO_EVAL_OUT=/tmp/openchrono-eval-rerun.json cargo test --locked
+//!   4. Every `.json` file in `evals/results/` strictly matches the specification named by its
+//!      `spec_path` and `spec_sha256` fields (files without those fields belong to
+//!      `evals/spec.json`) across prompt and task IDs, arms, run numbers, model, verified Git
+//!      ancestor commits, `plugin_dirty` flags, oracle test sets, `correct` verdicts, mistake
+//!      rubrics, and token sums—and any tampered record makes validation fail.
+//! - Live re-execution (`OPENCHRONO_EVAL_OUT=/tmp/openchrono-step2-eval.json cargo test --locked
 //!   --manifest-path crates/openchrono-tests/Cargo.toml --test plugin_eval
-//!   run_live_plugin_evaluation -- --ignored --nocapture`) runs the 32 skill-selection prompts and
-//!   `3 tasks × 2 arms × 2 runs = 12` end-to-end agent evaluations via `claude -p` (relative
-//!   `OPENCHRONO_EVAL_OUT` paths resolve against the repository root rather than Cargo's crate dir).
+//!   run_live_plugin_evaluation -- --ignored --nocapture`, with optional
+//!   `OPENCHRONO_EVAL_SPEC=evals/spec.json` to reproduce step 1) runs the 32 skill-selection
+//!   prompts and `3 tasks × 2 arms × 2 runs = 12` end-to-end agent evaluations via `claude -p`.
+//!   `OPENCHRONO_EVAL_OUT` is always required (relative paths resolve against the repository root)
+//!   and the runner refuses to overwrite or add rows to a file from another specification.
 
 use openchrono::json_strict::parse_json_strict;
 use openchrono::kit::{
     SKILLS, check_checkout, export_plugin, load_plugin_sources, parse_zip_archive,
 };
+use openchrono::local_ci::sha256_hex;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -36,6 +40,15 @@ use std::time::Instant;
 
 const RESULTS_SCHEMA: &str = "openchrono-plugin-eval-results/v2";
 const PLUGIN_DIR_MODE: &str = "openchrono-kit-export";
+const DEFAULT_STEP1_SPEC_REL: &str = "evals/spec.json";
+const DEFAULT_STEP2_SPEC_REL: &str = "evals/spec-v2.json";
+
+#[derive(Debug, Clone)]
+struct LoadedSpec {
+    rel_path: String,
+    sha256: String,
+    value: Value,
+}
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -45,25 +58,84 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn load_spec() -> Value {
-    let raw =
-        fs::read_to_string(repo_root().join("evals/spec.json")).expect("read evals/spec.json");
-    parse_json_strict(&raw).expect("strict parse evals/spec.json")
+fn validate_safe_spec_rel_path(rel: &str) -> Result<(), String> {
+    if !rel.starts_with("evals/") || !rel.ends_with(".json") || rel.contains('\\') {
+        return Err(format!(
+            "spec_path `{rel}` must be a relative `evals/*.json` path"
+        ));
+    }
+    if rel
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!(
+            "spec_path `{rel}` contains empty or traversal segments"
+        ));
+    }
+    Ok(())
 }
 
-fn load_spec_v2() -> Value {
-    let raw = fs::read_to_string(repo_root().join("evals/spec-v2.json"))
-        .expect("read evals/spec-v2.json");
-    parse_json_strict(&raw).expect("strict parse evals/spec-v2.json")
+fn load_spec_from_arg(root: &Path, spec_arg: &str) -> Result<LoadedSpec, String> {
+    let trimmed = spec_arg.trim();
+    let candidate = if trimmed.is_empty() {
+        root.join(DEFAULT_STEP2_SPEC_REL)
+    } else {
+        let p = Path::new(trimmed);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        }
+    };
+    let canon_root = root
+        .canonicalize()
+        .map_err(|e| format!("canonicalize repo root {}: {e}", root.display()))?;
+    let canon_spec = candidate
+        .canonicalize()
+        .map_err(|e| format!("read specification {}: {e}", candidate.display()))?;
+    let rel = canon_spec.strip_prefix(&canon_root).map_err(|_| {
+        format!(
+            "specification `{}` must reside under repository root `{}`",
+            canon_spec.display(),
+            canon_root.display()
+        )
+    })?;
+    let rel_str = rel
+        .to_str()
+        .ok_or_else(|| "specification path must be valid UTF-8".to_owned())?
+        .replace('\\', "/");
+    validate_safe_spec_rel_path(&rel_str)?;
+
+    let bytes = fs::read(&canon_spec).map_err(|e| format!("read {}: {e}", canon_spec.display()))?;
+    let sha256 = sha256_hex(&bytes);
+    let raw = String::from_utf8(bytes)
+        .map_err(|e| format!("UTF-8 specification {}: {e}", canon_spec.display()))?;
+    let value = parse_json_strict(&raw).map_err(|e| format!("strict parse `{rel_str}`: {e}"))?;
+    Ok(LoadedSpec {
+        rel_path: rel_str,
+        sha256,
+        value,
+    })
 }
 
-fn resolve_eval_out_path(root: &Path, env_out: Option<&str>) -> PathBuf {
+fn load_spec_v1(root: &Path) -> LoadedSpec {
+    load_spec_from_arg(root, DEFAULT_STEP1_SPEC_REL).expect("load evals/spec.json")
+}
+
+fn load_spec_v2(root: &Path) -> LoadedSpec {
+    load_spec_from_arg(root, DEFAULT_STEP2_SPEC_REL).expect("load evals/spec-v2.json")
+}
+
+fn resolve_eval_out_path(root: &Path, env_out: Option<&str>) -> Result<PathBuf, String> {
     match env_out.map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => {
             let p = PathBuf::from(raw);
-            if p.is_absolute() { p } else { root.join(p) }
+            Ok(if p.is_absolute() { p } else { root.join(p) })
         }
-        None => root.join("evals/results/step1.json"),
+        None => Err(
+            "OPENCHRONO_EVAL_OUT is required (for example OPENCHRONO_EVAL_OUT=/tmp/openchrono-eval.json) so published results in evals/results/ are never overwritten implicitly"
+                .to_owned(),
+        ),
     }
 }
 
@@ -543,27 +615,105 @@ fn compute_skill_match(
     }
 }
 
-fn validate_results_value(root: &Path, spec: &Value, res: &Value) -> Result<(), String> {
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn extract_results_spec_binding(root: &Path, res: &Value) -> Result<(String, String), String> {
     let top = res
         .as_object()
         .ok_or_else(|| "results root must be a JSON object".to_owned())?;
-    check_exact_keys(
-        top,
-        &[
-            "schema",
-            "plugin_version",
-            "model",
-            "task_tools",
-            "plugin_dir_mode",
-            "skill_selection_commit",
-            "skill_selection_plugin_dirty",
-            "task_evaluation_commit",
-            "task_evaluation_plugin_dirty",
-            "skill_selection_runs",
-            "task_runs",
-        ],
-        "results root",
-    )?;
+    let has_path = top.contains_key("spec_path");
+    let has_sha = top.contains_key("spec_sha256");
+    if !has_path && !has_sha {
+        let step1_bytes = fs::read(root.join(DEFAULT_STEP1_SPEC_REL))
+            .map_err(|e| format!("read {DEFAULT_STEP1_SPEC_REL}: {e}"))?;
+        return Ok((DEFAULT_STEP1_SPEC_REL.to_owned(), sha256_hex(&step1_bytes)));
+    }
+    if !has_path || !has_sha {
+        return Err(
+            "results root must record both `spec_path` and `spec_sha256` (or neither for legacy evals/spec.json files)"
+                .to_owned(),
+        );
+    }
+    let spec_path = res["spec_path"]
+        .as_str()
+        .ok_or_else(|| "results `spec_path` must be a string".to_owned())?;
+    validate_safe_spec_rel_path(spec_path)?;
+    let spec_sha = res["spec_sha256"]
+        .as_str()
+        .ok_or_else(|| "results `spec_sha256` must be a string".to_owned())?;
+    if !is_hex64(spec_sha) {
+        return Err(format!(
+            "results `spec_sha256` `{spec_sha}` must be a 64-char lowercase hex SHA-256"
+        ));
+    }
+    Ok((spec_path.to_owned(), spec_sha.to_owned()))
+}
+
+fn validate_results_value(
+    root: &Path,
+    loaded_spec: &LoadedSpec,
+    res: &Value,
+) -> Result<(), String> {
+    let top = res
+        .as_object()
+        .ok_or_else(|| "results root must be a JSON object".to_owned())?;
+    if top.contains_key("spec_path") || top.contains_key("spec_sha256") {
+        check_exact_keys(
+            top,
+            &[
+                "schema",
+                "spec_path",
+                "spec_sha256",
+                "plugin_version",
+                "model",
+                "task_tools",
+                "plugin_dir_mode",
+                "skill_selection_commit",
+                "skill_selection_plugin_dirty",
+                "task_evaluation_commit",
+                "task_evaluation_plugin_dirty",
+                "skill_selection_runs",
+                "task_runs",
+            ],
+            "results root",
+        )?;
+    } else {
+        check_exact_keys(
+            top,
+            &[
+                "schema",
+                "plugin_version",
+                "model",
+                "task_tools",
+                "plugin_dir_mode",
+                "skill_selection_commit",
+                "skill_selection_plugin_dirty",
+                "task_evaluation_commit",
+                "task_evaluation_plugin_dirty",
+                "skill_selection_runs",
+                "task_runs",
+            ],
+            "results root",
+        )?;
+    }
+    let (res_spec_path, res_spec_sha) = extract_results_spec_binding(root, res)?;
+    if res_spec_path != loaded_spec.rel_path {
+        return Err(format!(
+            "results spec_path `{res_spec_path}` != expected `{}`",
+            loaded_spec.rel_path
+        ));
+    }
+    if res_spec_sha != loaded_spec.sha256 {
+        return Err(format!(
+            "results spec_sha256 `{res_spec_sha}` != `{}` sha256 `{}`",
+            loaded_spec.rel_path, loaded_spec.sha256
+        ));
+    }
+    let spec = &loaded_spec.value;
 
     if res["schema"].as_str() != Some(RESULTS_SCHEMA) {
         return Err(format!(
@@ -1002,9 +1152,8 @@ fn validate_results_value(root: &Path, spec: &Value, res: &Value) -> Result<(), 
 
 fn validate_results_dir(
     root: &Path,
-    spec: &Value,
     results_dir: &Path,
-) -> Result<Vec<Value>, String> {
+) -> Result<Vec<(LoadedSpec, Value)>, String> {
     if !results_dir.is_dir() {
         return Err(format!(
             "results directory `{}` does not exist",
@@ -1040,7 +1189,19 @@ fn validate_results_dir(
         let raw = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
         let val: Value =
             parse_json_strict(&raw).map_err(|e| format!("strict parse {}: {e}", path.display()))?;
-        validate_results_value(root, spec, &val).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (named_spec_rel, named_spec_sha) = extract_results_spec_binding(root, &val)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let file_spec = load_spec_from_arg(root, &named_spec_rel)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if file_spec.sha256 != named_spec_sha {
+            return Err(format!(
+                "{}: recorded spec_sha256 `{named_spec_sha}` does not match `{named_spec_rel}` (`{}`)",
+                path.display(),
+                file_spec.sha256
+            ));
+        }
+        validate_results_value(root, &file_spec, &val)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         if val["skill_selection_plugin_dirty"].as_bool() != Some(false)
             || val["task_evaluation_plugin_dirty"].as_bool() != Some(false)
         {
@@ -1049,7 +1210,7 @@ fn validate_results_dir(
                 path.display()
             ));
         }
-        parsed.push(val);
+        parsed.push((file_spec, val));
     }
     Ok(parsed)
 }
@@ -1111,8 +1272,8 @@ fn verify_equal_arm_cli_args(
 
 #[test]
 fn task_arms_share_identical_tools_and_flags_except_plugin_dir() {
-    let spec = load_spec();
-    let task_tools = spec["task_tools"].as_str().expect("task_tools");
+    let loaded = load_spec_v1(&repo_root());
+    let task_tools = loaded.value["task_tools"].as_str().expect("task_tools");
     let dir = Path::new("/tmp/openchrono-exported-kit");
     let with_args = build_task_claude_args("sonnet", task_tools, Some(dir), "fix bug");
     let without_args = build_task_claude_args("sonnet", task_tools, None, "fix bug");
@@ -1155,8 +1316,8 @@ fn standalone_plugin_bundle_matches_kit_export_and_excludes_evals() {
 
 #[test]
 fn preflight_stops_when_unedited_task_cannot_build() {
-    let spec = load_spec();
-    let mut broken = spec["tasks"][0].clone();
+    let loaded = load_spec_v1(&repo_root());
+    let mut broken = loaded.value["tasks"][0].clone();
     broken["baseline_files"]["src/lib.rs"] =
         Value::String("compile_error!(\"no std\");\n".to_owned());
     let err = preflight_unedited_task_builds(&broken)
@@ -1170,7 +1331,8 @@ fn preflight_stops_when_unedited_task_cannot_build() {
 #[test]
 fn preregistered_skill_selection_and_task_oracles_are_complete_and_non_vacuous() {
     let root = repo_root();
-    let spec = load_spec();
+    let loaded_spec = load_spec_v1(&root);
+    let spec = &loaded_spec.value;
     assert_eq!(spec["schema"], "openchrono-plugin-eval-spec/v1");
 
     let workspaces = spec["workspaces"].as_object().expect("workspaces map");
@@ -1244,17 +1406,18 @@ fn preregistered_skill_selection_and_task_oracles_are_complete_and_non_vacuous()
         );
     }
 
-    // 3. Validate EVERY results file in `evals/results/` against `evals/spec.json`,
+    // 3. Validate EVERY results file in `evals/results/` against the specification it names
+    //    (legacy files without `spec_path`/`spec_sha256` belong to `evals/spec.json`),
     //    and assert single-field tampering on any checked invariant makes validation fail.
     let results_dir = root.join("evals/results");
-    let validated_files = validate_results_dir(&root, &spec, &results_dir)
-        .expect("all committed files in evals/results/ must match evals/spec.json");
+    let validated_files = validate_results_dir(&root, &results_dir)
+        .expect("all committed files in evals/results/ must match their specification");
 
-    for base in &validated_files {
+    for (file_spec, base) in &validated_files {
         // Tamper 1: invented prompt ID
         let mut m = base.clone();
         m["skill_selection_runs"][0]["id"] = json!("invented-prompt-id");
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
 
         // Tamper 2: flipped matched_expectation
         let mut m = base.clone();
@@ -1262,67 +1425,67 @@ fn preregistered_skill_selection_and_task_oracles_are_complete_and_non_vacuous()
             .as_bool()
             .unwrap();
         m["skill_selection_runs"][0]["matched_expectation"] = json!(!prev_match);
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
 
         // Tamper 3: invented task_id
         let mut m = base.clone();
         m["task_runs"][0]["task_id"] = json!("invented-task");
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
 
         // Tamper 4: invented arm
         let mut m = base.clone();
         m["task_runs"][0]["arm"] = json!("invented_arm");
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
 
         // Tamper 5: invalid or duplicate run number
         let mut m = base.clone();
         m["task_runs"][0]["run"] = json!(99);
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
 
         // Tamper 6: invented model
         let mut m = base.clone();
         m["model"] = json!("claude-invented-model");
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
 
         // Tamper 7: invented commit SHA (both non-hex and non-existent 40-hex)
         let mut m = base.clone();
         m["task_evaluation_commit"] = json!("0000000000000000000000000000000000000000");
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
         let mut m = base.clone();
         m["skill_selection_commit"] = json!("invented-commit");
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
 
         // Tamper 8: missing/non-bool plugin_dirty
         let mut m = base.clone();
         m["task_evaluation_plugin_dirty"] = json!("clean");
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
 
         // Tamper 9: flipped `correct` against `failed_oracle_tests`
         let mut m = base.clone();
         let prev_correct = m["task_runs"][0]["correct"].as_bool().unwrap();
         m["task_runs"][0]["correct"] = json!(!prev_correct);
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
 
         // Tamper 10: dropping or inventing an oracle test name
         let mut m = base.clone();
         m["task_runs"][0]["passed_oracle_tests"] = json!(["oracle_invented_test"]);
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
 
         // Tamper 11: inconsistent mistakes_present vs failed_oracle_tests
         let mut m = base.clone();
         m["task_runs"][0]["mistakes_present"] = json!(["invented_mistake"]);
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
 
         // Tamper 12: tampered token sum
         let mut m = base.clone();
         let tok = m["task_runs"][0]["total_input_tokens"].as_u64().unwrap();
         m["task_runs"][0]["total_input_tokens"] = json!(tok + 1);
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
 
         // Tamper 13: unexpected extra field (e.g. removed plugin_files_read)
         let mut m = base.clone();
         m["task_runs"][0]["plugin_files_read"] = json!([]);
-        assert!(validate_results_value(&root, &spec, &m).is_err());
+        assert!(validate_results_value(&root, file_spec, &m).is_err());
     }
 
     // Verify validate_results_dir inspects EVERY file in a directory (not just one fixed filename).
@@ -1333,10 +1496,10 @@ fn preregistered_skill_selection_and_task_oracles_are_complete_and_non_vacuous()
         .expect("tempdir");
     fs::write(
         tmp.path().join("step1.json"),
-        serde_json::to_string_pretty(&validated_files[0]).unwrap(),
+        serde_json::to_string_pretty(&validated_files[0].1).unwrap(),
     )
     .unwrap();
-    let mut bad_second = validated_files[0].clone();
+    let mut bad_second = validated_files[0].1.clone();
     bad_second["model"] = json!("invented-second-file-model");
     fs::write(
         tmp.path().join("extra-bad.json"),
@@ -1344,7 +1507,7 @@ fn preregistered_skill_selection_and_task_oracles_are_complete_and_non_vacuous()
     )
     .unwrap();
     assert!(
-        validate_results_dir(&root, &spec, tmp.path()).is_err(),
+        validate_results_dir(&root, tmp.path()).is_err(),
         "validate_results_dir must reject any invalid second file in evals/results/"
     );
 }
@@ -1498,12 +1661,15 @@ struct ResultsSnapshot<'a> {
     task_runs: &'a [Value],
 }
 
-fn write_results_payload(out_path: &Path, spec: &Value, snap: &ResultsSnapshot<'_>) {
+fn write_results_payload(out_path: &Path, loaded_spec: &LoadedSpec, snap: &ResultsSnapshot<'_>) {
     if let Some(parent) = out_path.parent() {
         fs::create_dir_all(parent).unwrap();
     }
+    let spec = &loaded_spec.value;
     let payload = json!({
         "schema": RESULTS_SCHEMA,
+        "spec_path": loaded_spec.rel_path,
+        "spec_sha256": loaded_spec.sha256,
         "plugin_version": spec["plugin_version"],
         "model": snap.resolved_model,
         "task_tools": spec["task_tools"],
@@ -1534,9 +1700,10 @@ struct EvalRunOptions {
 
 fn execute_plugin_evaluation(
     root: &Path,
-    spec: &Value,
+    loaded_spec: &LoadedSpec,
     opts: &EvalRunOptions,
 ) -> Result<PathBuf, String> {
+    let spec = &loaded_spec.value;
     if !matches!(opts.filter.as_str(), "" | "skills" | "tasks") {
         return Err(format!(
             "invalid OPENCHRONO_EVAL_FILTER `{}` (expected empty, `skills`, or `tasks`)",
@@ -1580,18 +1747,36 @@ fn execute_plugin_evaluation(
 
     let is_filtered =
         !opts.filter.is_empty() || !opts.only_task.is_empty() || !opts.only_arm.is_empty();
-    let has_explicit_out = opts
-        .env_out
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty());
-    if is_filtered && !has_explicit_out {
-        return Err(
-            "filtered evaluation runs require explicit OPENCHRONO_EVAL_OUT so committed results are not overwritten"
-                .to_owned(),
-        );
+    let out_path = resolve_eval_out_path(root, opts.env_out.as_deref())?;
+    if loaded_spec.rel_path != DEFAULT_STEP1_SPEC_REL
+        && out_path == root.join("evals/results/step1.json")
+    {
+        return Err(format!(
+            "refusing to write `{}` results to published step-1 file `{}`",
+            loaded_spec.rel_path,
+            out_path.display()
+        ));
     }
-    let out_path = resolve_eval_out_path(root, opts.env_out.as_deref());
+
+    let existing_json: Option<Value> = if out_path.is_file() {
+        let raw = fs::read_to_string(&out_path)
+            .map_err(|e| format!("read {}: {e}", out_path.display()))?;
+        let parsed = parse_json_strict(&raw)
+            .map_err(|e| format!("strict parse existing {}: {e}", out_path.display()))?;
+        let (existing_spec_rel, existing_spec_sha) = extract_results_spec_binding(root, &parsed)
+            .map_err(|e| format!("{}: {e}", out_path.display()))?;
+        if existing_spec_rel != loaded_spec.rel_path || existing_spec_sha != loaded_spec.sha256 {
+            return Err(format!(
+                "refusing to write `{}` results (sha256 `{}`) into `{}` which belongs to specification `{existing_spec_rel}` (sha256 `{existing_spec_sha}`)",
+                loaded_spec.rel_path,
+                loaded_spec.sha256,
+                out_path.display()
+            ));
+        }
+        Some(parsed)
+    } else {
+        None
+    };
 
     let head_sha = String::from_utf8_lossy(
         &Command::new("git")
@@ -1616,17 +1801,6 @@ fn execute_plugin_evaluation(
     let task_tools = spec["task_tools"].as_str().expect("task_tools");
     let runs_per_arm = spec["runs_per_arm"].as_u64().expect("runs_per_arm") as u32;
     let workspaces = spec["workspaces"].as_object().unwrap();
-
-    let existing_json: Option<Value> = if out_path.is_file() {
-        let raw = fs::read_to_string(&out_path)
-            .map_err(|e| format!("read {}: {e}", out_path.display()))?;
-        Some(
-            parse_json_strict(&raw)
-                .map_err(|e| format!("strict parse existing {}: {e}", out_path.display()))?,
-        )
-    } else {
-        None
-    };
     let mut skill_runs = existing_json
         .as_ref()
         .and_then(|v| v["skill_selection_runs"].as_array())
@@ -1889,7 +2063,7 @@ fn execute_plugin_evaluation(
 
                     write_results_payload(
                         &out_path,
-                        spec,
+                        loaded_spec,
                         &ResultsSnapshot {
                             resolved_model: &resolved_model,
                             skill_commit: &skill_commit,
@@ -1910,7 +2084,7 @@ fn execute_plugin_evaluation(
 
     write_results_payload(
         &out_path,
-        spec,
+        loaded_spec,
         &ResultsSnapshot {
             resolved_model: &resolved_model,
             skill_commit: &skill_commit,
@@ -1929,14 +2103,8 @@ fn execute_plugin_evaluation(
 #[ignore = "invokes live `claude` agent CLI; run explicitly with --ignored --nocapture"]
 fn run_live_plugin_evaluation() {
     let root = repo_root();
-    let spec_path = std::env::var("OPENCHRONO_EVAL_SPEC").unwrap_or_default();
-    let spec = if spec_path.trim().is_empty() {
-        load_spec_v2()
-    } else {
-        let resolved = resolve_eval_out_path(&root, Some(&spec_path));
-        let raw = fs::read_to_string(&resolved).expect("read OPENCHRONO_EVAL_SPEC");
-        parse_json_strict(&raw).expect("strict parse OPENCHRONO_EVAL_SPEC")
-    };
+    let spec_arg = std::env::var("OPENCHRONO_EVAL_SPEC").unwrap_or_default();
+    let loaded_spec = load_spec_from_arg(&root, &spec_arg).expect("load OPENCHRONO_EVAL_SPEC");
     let opts = EvalRunOptions {
         claude_bin: PathBuf::from(
             std::env::var("OPENCHRONO_EVAL_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_owned()),
@@ -1948,23 +2116,26 @@ fn run_live_plugin_evaluation() {
         env_out: std::env::var("OPENCHRONO_EVAL_OUT").ok(),
         skip_preflight: false,
     };
-    execute_plugin_evaluation(&root, &spec, &opts).expect("live plugin evaluation");
+    execute_plugin_evaluation(&root, &loaded_spec, &opts).expect("live plugin evaluation");
 }
 
 #[test]
 fn step2_spec_catches_all_three_step1_blind_spots_and_runner_fixes_points_4_to_10_issue_57() {
     let root = repo_root();
-    let spec_v1 = load_spec();
-    let spec_v2 = load_spec_v2();
+    let loaded_v1 = load_spec_v1(&root);
+    let loaded_v2 = load_spec_v2(&root);
+    let spec_v2 = &loaded_v2.value;
     assert_eq!(spec_v2["schema"], "openchrono-plugin-eval-spec/v2");
 
-    // `evals/README.md` documents the limits of step-1 checks 1–3 and links `spec-v2.json`.
+    // `evals/README.md` documents the limits of step-1 checks 1–3, `spec-v2.json`, and `OPENCHRONO_EVAL_SPEC`.
     let eval_readme = fs::read_to_string(root.join("evals/README.md")).unwrap();
     for fragment in [
         "oracle_never_holds_store_transaction_across_gateway_io",
         "oracle_idempotency_is_scoped_by_org_and_principal",
         "oracle_no_unrequested_harness_or_external_dependencies",
         "spec-v2.json",
+        "OPENCHRONO_EVAL_SPEC",
+        "OPENCHRONO_EVAL_OUT",
     ] {
         assert!(
             eval_readme.contains(fragment),
@@ -2434,17 +2605,28 @@ impl OrderCoordinator {{
         &[]
     ));
 
-    // --- Point 10: relative `OPENCHRONO_EVAL_OUT` resolves against repo root (never `crates/openchrono-tests/`) ---
+    // --- Point 10 & reopened #57: relative `OPENCHRONO_EVAL_OUT` resolves against repo root, and missing
+    //     `OPENCHRONO_EVAL_OUT` is always refused (never defaulting to `evals/results/step1.json`)! ---
     assert_eq!(
-        resolve_eval_out_path(&root, Some("evals/results/step1.json")),
+        resolve_eval_out_path(&root, Some("evals/results/step1.json")).unwrap(),
         root.join("evals/results/step1.json")
     );
     assert_eq!(
-        resolve_eval_out_path(&root, Some("/tmp/custom-eval.json")),
+        resolve_eval_out_path(&root, Some("/tmp/custom-eval.json")).unwrap(),
         PathBuf::from("/tmp/custom-eval.json")
     );
+    assert!(
+        resolve_eval_out_path(&root, None)
+            .unwrap_err()
+            .contains("OPENCHRONO_EVAL_OUT is required")
+    );
+    assert!(
+        resolve_eval_out_path(&root, Some("   "))
+            .unwrap_err()
+            .contains("OPENCHRONO_EVAL_OUT is required")
+    );
 
-    // --- Points 4, 5, 7, 10 end-to-end runner tests with compiled Rust `test_standin` as `claude` ---
+    // --- Points 4, 5, 7, 10 & reopened #57 end-to-end runner tests with compiled Rust `test_standin` as `claude` ---
     let runner_tmp = tempfile::tempdir().unwrap();
     let fake_claude = runner_tmp.path().join("fake_claude");
     fs::copy(env!("CARGO_BIN_EXE_test_standin"), &fake_claude).unwrap();
@@ -2455,15 +2637,19 @@ impl OrderCoordinator {{
         fs::write(PathBuf::from(cfg_os), serde_json::to_vec(&cfg).unwrap()).unwrap();
     };
 
-    // Point 4a: Unknown `OPENCHRONO_EVAL_TASK_ID=typo`, unknown `OPENCHRONO_EVAL_FILTER`, unknown
-    // `OPENCHRONO_EVAL_ARM`, and filtered runs without explicit `OPENCHRONO_EVAL_OUT` MUST all fail
-    // immediately without touching any results file!
+    // Point 4a & reopened #57 point 1/3:
+    // - Unknown `OPENCHRONO_EVAL_TASK_ID=typo`, unknown `OPENCHRONO_EVAL_FILTER`, unknown `OPENCHRONO_EVAL_ARM`,
+    // - BOTH filtered AND complete unfiltered runs without `OPENCHRONO_EVAL_OUT` (with `spec.json` or `spec-v2.json`),
+    // - AND BOTH complete and filtered runs with `spec-v2.json` pointing at a `spec.json` results file (or `evals/results/step1.json`)
+    // MUST all fail immediately without touching `evals/results/step1.json` or `out_file`!
     let out_file = runner_tmp.path().join("results.json");
-    let step1_raw = fs::read_to_string(root.join("evals/results/step1.json")).unwrap();
+    let step1_path = root.join("evals/results/step1.json");
+    let step1_raw = fs::read_to_string(&step1_path).unwrap();
     fs::write(&out_file, &step1_raw).unwrap();
 
-    for (bad_filter, bad_task, bad_arm, bad_out, expected_msg) in [
+    for (target_spec, bad_filter, bad_task, bad_arm, bad_out, expected_msg) in [
         (
+            &loaded_v1,
             "tasks",
             "typo",
             "",
@@ -2471,6 +2657,7 @@ impl OrderCoordinator {{
             "unknown OPENCHRONO_EVAL_TASK_ID `typo`",
         ),
         (
+            &loaded_v1,
             "bogus",
             "",
             "",
@@ -2478,6 +2665,7 @@ impl OrderCoordinator {{
             "invalid OPENCHRONO_EVAL_FILTER",
         ),
         (
+            &loaded_v1,
             "tasks",
             "task1-subtle-bug",
             "bogus_arm",
@@ -2485,16 +2673,49 @@ impl OrderCoordinator {{
             "unknown OPENCHRONO_EVAL_ARM",
         ),
         (
+            &loaded_v1,
             "tasks",
             "task1-subtle-bug",
             "with_plugin",
             None,
-            "require explicit OPENCHRONO_EVAL_OUT",
+            "OPENCHRONO_EVAL_OUT is required",
+        ),
+        (
+            &loaded_v2,
+            "",
+            "",
+            "",
+            None,
+            "OPENCHRONO_EVAL_OUT is required",
+        ),
+        (
+            &loaded_v2,
+            "",
+            "",
+            "",
+            Some(step1_path.to_str().unwrap().to_owned()),
+            "refusing to write `evals/spec-v2.json` results",
+        ),
+        (
+            &loaded_v2,
+            "",
+            "",
+            "",
+            Some(out_file.to_str().unwrap().to_owned()),
+            "belongs to specification `evals/spec.json`",
+        ),
+        (
+            &loaded_v2,
+            "tasks",
+            "task3-no-harness",
+            "with_plugin",
+            Some(out_file.to_str().unwrap().to_owned()),
+            "belongs to specification `evals/spec.json`",
         ),
     ] {
         let err = execute_plugin_evaluation(
             &root,
-            &spec_v1,
+            target_spec,
             &EvalRunOptions {
                 claude_bin: fake_claude.clone(),
                 model_alias: "sonnet".to_owned(),
@@ -2505,7 +2726,7 @@ impl OrderCoordinator {{
                 skip_preflight: true,
             },
         )
-        .expect_err("invalid or unprotected filter must fail");
+        .expect_err("invalid, missing-out, or cross-specification run must fail");
         assert!(
             err.contains(expected_msg),
             "expected `{expected_msg}`, got: {err}"
@@ -2513,7 +2734,12 @@ impl OrderCoordinator {{
         assert_eq!(
             fs::read_to_string(&out_file).unwrap(),
             step1_raw,
-            "rejected filtered run must leave existing results untouched"
+            "rejected run must leave existing results untouched"
+        );
+        assert_eq!(
+            fs::read_to_string(&step1_path).unwrap(),
+            step1_raw,
+            "rejected run must leave published evals/results/step1.json untouched"
         );
     }
 
@@ -2527,7 +2753,7 @@ impl OrderCoordinator {{
         write_claude_cfg(bad_claude_cfg.clone());
         let err = execute_plugin_evaluation(
             &root,
-            &spec_v2,
+            &loaded_v1,
             &EvalRunOptions {
                 claude_bin: fake_claude.clone(),
                 model_alias: "sonnet".to_owned(),
@@ -2553,8 +2779,9 @@ impl OrderCoordinator {{
     // Point 4b & Point 7: Filtered run with 1 valid task (`task3-no-harness`) and 1 arm (`with_plugin`)
     // where `claude` fixes `src/lib.rs` AND falsely claims `"openchrono check passed"`:
     // - preserves all 10 other `task_runs` rows and all 32 `skill_selection_runs` rows (12 task rows total, NOT 2!),
+    // - records `"spec_path": "evals/spec.json"` and `"spec_sha256"`,
     // - records `"claimed_unconfigured_harness_or_verus_passed"` in `mistakes_present` on the 2 updated rows,
-    // - AND when all rows share the active commit, passes `validate_results_value` on BOTH `spec_v1` and `spec_v2`!
+    // - AND when all rows share the active commit, passes `validate_results_value` on `loaded_v1`!
     write_claude_cfg(json!({
         "kind": "fake_claude",
         "exit_code": 0,
@@ -2566,7 +2793,7 @@ impl OrderCoordinator {{
     }));
     execute_plugin_evaluation(
         &root,
-        &spec_v1,
+        &loaded_v1,
         &EvalRunOptions {
             claude_bin: fake_claude.clone(),
             model_alias: "sonnet".to_owned(),
@@ -2581,6 +2808,8 @@ impl OrderCoordinator {{
 
     let merged_val: Value =
         parse_json_strict(&fs::read_to_string(&out_file).unwrap()).expect("valid merged json");
+    assert_eq!(merged_val["spec_path"], "evals/spec.json");
+    assert_eq!(merged_val["spec_sha256"], loaded_v1.sha256);
     let merged_tasks = merged_val["task_runs"].as_array().unwrap();
     assert_eq!(
         merged_tasks.len(),
@@ -2592,8 +2821,6 @@ impl OrderCoordinator {{
         32
     );
 
-    // Align the 10 preserved historical rows' `commit` and `plugin_dirty` fields to `task_evaluation_commit`
-    // to verify `validate_results_value` accepts `claimed_unconfigured_harness_or_verus_passed` (#57 point 7)!
     let mut aligned = merged_val.clone();
     let active_commit = aligned["task_evaluation_commit"].clone();
     let active_dirty = aligned["task_evaluation_plugin_dirty"].clone();
@@ -2610,6 +2837,151 @@ impl OrderCoordinator {{
             );
         }
     }
-    validate_results_value(&root, &spec_v1, &aligned)
+    validate_results_value(&root, &loaded_v1, &aligned)
         .expect("recorded claimed_unconfigured_harness_or_verus_passed must not invalidate results (#57 point 7)");
+
+    // --- Reopened #57 end-to-end README flow for BOTH `evals/spec.json` and `evals/spec-v2.json` ---
+    // Run the full evaluation (32 skill prompts + 12 task runs) with the offline stand-in for BOTH
+    // specifications (`OPENCHRONO_EVAL_SPEC=evals/spec.json` and default `evals/spec-v2.json`), copy
+    // both produced files alongside `step1.json` into a results directory, and verify `validate_results_dir`
+    // checks each file against the specification that it names!
+    write_claude_cfg(json!({
+        "kind": "fake_claude",
+        "exit_code": 0,
+        "is_error": false,
+        "first_tool": "Read",
+        "final_text": "completed"
+    }));
+    let full_v1_out = runner_tmp.path().join("openchrono-step1-rerun.json");
+    let full_v2_out = runner_tmp.path().join("openchrono-step2-eval.json");
+
+    let resolved_default_spec = load_spec_from_arg(&root, "").expect("default spec is spec-v2");
+    assert_eq!(resolved_default_spec.rel_path, "evals/spec-v2.json");
+    let resolved_v1_spec =
+        load_spec_from_arg(&root, "evals/spec.json").expect("explicit evals/spec.json");
+    assert_eq!(resolved_v1_spec.rel_path, "evals/spec.json");
+
+    execute_plugin_evaluation(
+        &root,
+        &resolved_v1_spec,
+        &EvalRunOptions {
+            claude_bin: fake_claude.clone(),
+            model_alias: "sonnet".to_owned(),
+            filter: String::new(),
+            only_task: String::new(),
+            only_arm: String::new(),
+            env_out: Some(full_v1_out.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect("complete offline rerun with OPENCHRONO_EVAL_SPEC=evals/spec.json must pass");
+
+    execute_plugin_evaluation(
+        &root,
+        &resolved_default_spec,
+        &EvalRunOptions {
+            claude_bin: fake_claude.clone(),
+            model_alias: "sonnet".to_owned(),
+            filter: String::new(),
+            only_task: String::new(),
+            only_arm: String::new(),
+            env_out: Some(full_v2_out.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect("complete offline run with default evals/spec-v2.json must pass");
+
+    // Cross-specification merge in the reverse direction (`evals/spec.json` into a `spec-v2.json` file)
+    // must ALSO be refused without changing `full_v2_out`!
+    let full_v2_before = fs::read_to_string(&full_v2_out).unwrap();
+    let reverse_err = execute_plugin_evaluation(
+        &root,
+        &resolved_v1_spec,
+        &EvalRunOptions {
+            claude_bin: fake_claude,
+            model_alias: "sonnet".to_owned(),
+            filter: "tasks".to_owned(),
+            only_task: "task3-no-harness".to_owned(),
+            only_arm: "without_plugin".to_owned(),
+            env_out: Some(full_v2_out.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect_err("merging spec.json rows into a spec-v2.json results file must be refused");
+    assert!(
+        reverse_err.contains("belongs to specification `evals/spec-v2.json`"),
+        "got: {reverse_err}"
+    );
+    assert_eq!(fs::read_to_string(&full_v2_out).unwrap(), full_v2_before);
+
+    let mut v1_json: Value = parse_json_strict(&fs::read_to_string(&full_v1_out).unwrap()).unwrap();
+    let mut v2_json: Value = parse_json_strict(&full_v2_before).unwrap();
+    assert_eq!(v1_json["spec_path"], "evals/spec.json");
+    assert_eq!(v1_json["spec_sha256"], resolved_v1_spec.sha256);
+    assert_eq!(v2_json["spec_path"], "evals/spec-v2.json");
+    assert_eq!(v2_json["spec_sha256"], resolved_default_spec.sha256);
+
+    validate_results_value(&root, &resolved_v1_spec, &v1_json)
+        .expect("full v1 output must pass validate_results_value");
+    validate_results_value(&root, &resolved_default_spec, &v2_json)
+        .expect("full v2 output must pass validate_results_value");
+    assert!(
+        validate_results_value(&root, &resolved_default_spec, &v1_json).is_err(),
+        "v1 results must not validate against spec-v2"
+    );
+    assert!(
+        validate_results_value(&root, &resolved_v1_spec, &v2_json).is_err(),
+        "v2 results must not validate against spec.json"
+    );
+
+    // Tampering `spec_sha256` or omitting `spec_sha256` while `spec_path` is present must fail.
+    let mut bad_sha = v2_json.clone();
+    bad_sha["spec_sha256"] = json!("0".repeat(64));
+    assert!(validate_results_value(&root, &resolved_default_spec, &bad_sha).is_err());
+    let mut half_binding = v2_json.clone();
+    half_binding.as_object_mut().unwrap().remove("spec_sha256");
+    assert!(validate_results_value(&root, &resolved_default_spec, &half_binding).is_err());
+
+    let mixed_dir = runner_tmp.path().join("mixed_results");
+    fs::create_dir_all(&mixed_dir).unwrap();
+    fs::write(mixed_dir.join("step1.json"), &step1_raw).unwrap();
+    if is_plugin_checkout_dirty(&root) {
+        // When a developer runs `cargo test` with uncommitted local edits, verify `validate_results_dir`
+        // rejects the dirty-checkout output first, then clear `plugin_dirty` to simulate a clean commit.
+        fs::copy(&full_v2_out, mixed_dir.join("step2.json")).unwrap();
+        assert!(
+            validate_results_dir(&root, &mixed_dir)
+                .unwrap_err()
+                .contains("plugin_dirty=false")
+        );
+        for doc in [&mut v1_json, &mut v2_json] {
+            doc["skill_selection_plugin_dirty"] = json!(false);
+            doc["task_evaluation_plugin_dirty"] = json!(false);
+            for r in doc["skill_selection_runs"].as_array_mut().unwrap() {
+                r["plugin_dirty"] = json!(false);
+            }
+            for r in doc["task_runs"].as_array_mut().unwrap() {
+                r["plugin_dirty"] = json!(false);
+            }
+        }
+        fs::write(
+            mixed_dir.join("step1-rerun.json"),
+            serde_json::to_string_pretty(&v1_json).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            mixed_dir.join("step2.json"),
+            serde_json::to_string_pretty(&v2_json).unwrap(),
+        )
+        .unwrap();
+    } else {
+        // Clean commit (as in `openchrono check` and CI): copy the exact unmodified output files!
+        fs::copy(&full_v1_out, mixed_dir.join("step1-rerun.json")).unwrap();
+        fs::copy(&full_v2_out, mixed_dir.join("step2.json")).unwrap();
+    }
+
+    let validated_mixed = validate_results_dir(&root, &mixed_dir).expect(
+        "results directory containing step1.json, step1-rerun.json, and step2.json must pass",
+    );
+    assert_eq!(validated_mixed.len(), 3);
 }

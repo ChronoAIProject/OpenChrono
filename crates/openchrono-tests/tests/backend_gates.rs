@@ -1139,27 +1139,7 @@ fn background_pipe_holder_preserves_stdout_and_sigint_sigterm_stop_child_group_i
 
     // 2. Sending SIGINT or SIGTERM to `openchrono gates` stops the active child process group
     //    and removes its temporary workspace (#23 item 1).
-    let workspace_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let build_st = Command::new("cargo")
-        .args([
-            "build",
-            "--quiet",
-            "--locked",
-            "--manifest-path",
-            "crates/openchrono/Cargo.toml",
-            "--target-dir",
-            ".chrono-harness/state/openchrono-cargo",
-        ])
-        .current_dir(&workspace_root)
-        .status()
-        .unwrap();
-    assert!(build_st.success());
-    let bin = workspace_root.join(".chrono-harness/state/openchrono-cargo/debug/openchrono");
+    let bin = openchrono_tests::openchrono_test_binary().to_path_buf();
 
     for sig_flag in ["-INT", "-TERM"] {
         let sample = setup_sample();
@@ -1270,21 +1250,7 @@ fn nested_bounded_gate_cleans_up_inner_cargo_test_and_tempdir_on_outer_timeout_i
         .parent()
         .unwrap()
         .to_path_buf();
-    let build_st = Command::new("cargo")
-        .args([
-            "build",
-            "--quiet",
-            "--locked",
-            "--manifest-path",
-            "crates/openchrono/Cargo.toml",
-            "--target-dir",
-            ".chrono-harness/state/openchrono-cargo",
-        ])
-        .current_dir(&workspace_root)
-        .status()
-        .unwrap();
-    assert!(build_st.success());
-    let bin = workspace_root.join(".chrono-harness/state/openchrono-cargo/debug/openchrono");
+    let bin = openchrono_tests::openchrono_test_binary().to_path_buf();
 
     let sample = setup_sample();
     let isolated_tmp = tempfile::tempdir().unwrap();

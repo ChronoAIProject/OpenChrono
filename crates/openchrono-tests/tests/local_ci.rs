@@ -51,39 +51,8 @@ fn default_mock_git(args: &[&str]) -> Result<Option<String>, Stopped> {
     }
 }
 
-fn openchrono_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(".chrono-harness/state/openchrono-cargo/debug/openchrono")
-}
-
 fn ensure_openchrono_built() -> PathBuf {
-    let bin = openchrono_bin();
-    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let st = Command::new("cargo")
-        .args([
-            "build",
-            "--quiet",
-            "--locked",
-            "--manifest-path",
-            "crates/openchrono/Cargo.toml",
-            "--target-dir",
-            ".chrono-harness/state/openchrono-cargo",
-        ])
-        .current_dir(&workspace_root)
-        .status()
-        .expect("build openchrono binary");
-    assert!(st.success(), "cargo build openchrono failed");
-    assert!(bin.is_file(), "expected binary at {}", bin.display());
-    bin
+    openchrono_tests::openchrono_test_binary().to_path_buf()
 }
 
 fn directory_rel() -> String {
@@ -3480,4 +3449,55 @@ fn hidden_index_flags_uncommitted_registrations_unknown_base_and_unborn_head_iss
             );
         }
     }
+}
+
+#[test]
+fn openchrono_test_binary_builds_once_into_private_temp_copy_issue_65() {
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            std::thread::spawn(|| {
+                let bin = ensure_openchrono_built();
+                let out = Command::new(&bin)
+                    .arg("--version")
+                    .output()
+                    .expect("start private openchrono test binary copy");
+                assert!(
+                    out.status.success(),
+                    "openchrono --version failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                bin
+            })
+        })
+        .collect();
+
+    let mut paths = Vec::with_capacity(handles.len());
+    for h in handles {
+        paths.push(h.join().expect("join worker thread"));
+    }
+    let first = &paths[0];
+    for p in &paths[1..] {
+        assert_eq!(
+            p, first,
+            "all threads in process must share one private binary copy"
+        );
+    }
+    assert_eq!(
+        openchrono_tests::openchrono_test_build_count(),
+        1,
+        "openchrono must be built once per test process"
+    );
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+    let canon_bin = first.canonicalize().unwrap();
+    assert!(
+        !canon_bin.starts_with(workspace_root.join(".chrono-harness")),
+        "test must not start binary directly from shared .chrono-harness folder: {}",
+        canon_bin.display()
+    );
 }

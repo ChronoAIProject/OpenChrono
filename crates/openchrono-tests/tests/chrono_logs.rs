@@ -983,21 +983,8 @@ fn subprocess_caps_and_end_to_end_cli_execution() {
         tmp.path().display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let mut child = Command::new("cargo")
-        .args([
-            "run",
-            "--quiet",
-            "--locked",
-            "--manifest-path",
-            "../openchrono/Cargo.toml",
-            "--target-dir",
-            "../../.chrono-harness/state/openchrono-cargo",
-            "--",
-            "logs",
-            "check",
-            "--environment",
-            "preview",
-        ])
+    let mut child = Command::new(openchrono_tests::openchrono_test_binary())
+        .args(["logs", "check", "--environment", "preview"])
         .env("PATH", path_env)
         .env_remove("NYXID_ACCESS_TOKEN")
         .env_remove("NYXID_API_KEY")
@@ -1047,27 +1034,7 @@ fn issue_25_non_utf8_env_and_args_multibyte_dates_and_tolerant_openapi_routes() 
     let fake_nyxid = tmp.path().join("nyxid");
     install_nyxid_standin(&fake_nyxid);
 
-    let workspace_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let build_st = Command::new("cargo")
-        .args([
-            "build",
-            "--quiet",
-            "--locked",
-            "--manifest-path",
-            "crates/openchrono/Cargo.toml",
-            "--target-dir",
-            ".chrono-harness/state/openchrono-cargo",
-        ])
-        .current_dir(&workspace_root)
-        .status()
-        .unwrap();
-    assert!(build_st.success());
-    let bin = workspace_root.join(".chrono-harness/state/openchrono-cargo/debug/openchrono");
+    let bin = openchrono_tests::openchrono_test_binary().to_path_buf();
     let path_env = format!(
         "{}:{}",
         tmp.path().display(),

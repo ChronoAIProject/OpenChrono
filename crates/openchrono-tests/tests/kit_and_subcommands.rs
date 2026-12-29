@@ -1259,7 +1259,7 @@ fn third_party_licenses_match_lockfiles_for_both_platforms_and_refuse_drift_issu
         "got: {err_lic}"
     );
 
-    // 5. Malformed or duplicate rows must fail
+    // 5. Malformed, duplicate, unsorted, empty-lockfile or headerless license tables must fail (#31, #34)
     let merged_row = canonical_md.replace(
         "| `syn` | `2.0.119` | `Apache-2.0 OR MIT` |",
         "| `syn` | `2.0.119`, `3.0.12` | `Apache-2.0 OR MIT` |",
@@ -1268,6 +1268,51 @@ fn third_party_licenses_match_lockfiles_for_both_platforms_and_refuse_drift_issu
         verify_third_party_licenses_markdown(&expected, &merged_row)
             .unwrap_err()
             .contains("malformed table row")
+    );
+
+    // Adjacent duplicate row (`duplicate_table_rows == 1` while `unsorted_table_rows == 0`,
+    // `missing == 0`, `extra == 0`, `mismatched == 0`).
+    let dup_row_md = canonical_md.replace(
+        "| `sha2` | `0.11.3` | `Apache-2.0 OR MIT` |\n",
+        "| `sha2` | `0.11.3` | `Apache-2.0 OR MIT` |\n| `sha2` | `0.11.3` | `Apache-2.0 OR MIT` |\n",
+    );
+    let err_dup_row = verify_third_party_licenses_markdown(&expected, &dup_row_md).unwrap_err();
+    assert!(
+        err_dup_row.contains("duplicate crate row `sha2 0.11.3`"),
+        "got: {err_dup_row}"
+    );
+
+    // Swapped adjacent rows (`unsorted_table_rows == 1` while `duplicate_table_rows == 0`,
+    // `missing == 0`, `extra == 0`, `mismatched == 0`).
+    let unsorted_md = canonical_md.replace(
+        "| `syn` | `2.0.119` | `Apache-2.0 OR MIT` |\n| `syn` | `3.0.12` | `Apache-2.0 OR MIT` |\n",
+        "| `syn` | `3.0.12` | `Apache-2.0 OR MIT` |\n| `syn` | `2.0.119` | `Apache-2.0 OR MIT` |\n",
+    );
+    let err_unsorted = verify_third_party_licenses_markdown(&expected, &unsorted_md).unwrap_err();
+    assert!(
+        err_unsorted.contains("unsorted row `syn 2.0.119` after `syn 3.0.12`"),
+        "got: {err_unsorted}"
+    );
+
+    // Empty resolved lockfile package set (`resolved_packages_nonempty == false` sole failing fact).
+    let empty_expected = std::collections::BTreeMap::new();
+    let err_empty_pkgs = verify_third_party_licenses_markdown(
+        &empty_expected,
+        "| Crate | Version | License(s) |\n| --- | --- | --- |\n",
+    )
+    .unwrap_err();
+    assert!(
+        err_empty_pkgs.contains("No third-party packages resolved"),
+        "got: {err_empty_pkgs}"
+    );
+
+    // Missing table header (`table_header_present == false`; implied by `missing_packages > 0`
+    // whenever `expected` is non-empty, and returns the missing-table diagnostic).
+    let err_no_hdr =
+        verify_third_party_licenses_markdown(&expected, "# Third-Party Licenses\n").unwrap_err();
+    assert!(
+        err_no_hdr.contains("missing or malformed license table"),
+        "got: {err_no_hdr}"
     );
 
     // 6. CLI `openchrono kit licenses --root <ws>` exits 0
@@ -1832,24 +1877,32 @@ exit 1
     assert!(state_dir.join("graphql.args").is_file());
     assert!(state_dir.join("workflow_run.args").is_file());
 
-    // `auto-merge`: invalid inputs refused before GraphQL call
+    // `auto-merge`: invalid inputs refused before GraphQL call (`repo_nonempty`, `pr_id_nonempty`,
+    // `pr_number_digits`, `head_sha_valid`).
     for (bad_repo, bad_id, bad_num, bad_sha) in [
         ("", "PR_1", "30", head_sha),
         ("ChronoAIProject/OpenChrono", "", "30", head_sha),
         ("ChronoAIProject/OpenChrono", "PR_1", "30a", head_sha),
         ("ChronoAIProject/OpenChrono", "PR_1", "30", "not-sha"),
     ] {
+        reset_landed();
+        let err_in = execute_auto_merge(
+            bad_repo,
+            bad_id,
+            bad_num,
+            bad_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .expect_err("invalid auto-merge input must be refused");
         assert!(
-            execute_auto_merge(
-                bad_repo,
-                bad_id,
-                bad_num,
-                bad_sha,
-                fake_gh.to_str().unwrap(),
-                Duration::ZERO,
-                Duration::ZERO,
-            )
-            .is_err()
+            err_in.contains("Invalid arguments for openchrono ci auto-merge"),
+            "got: {err_in}"
+        );
+        assert!(
+            !state_dir.join("graphql.args").exists(),
+            "GraphQL mutation must not be invoked when admit_auto_merge_inputs refuses"
         );
     }
 }
@@ -2964,6 +3017,28 @@ esac
 }
 
 /// Per-fact end-to-end tests for `openchrono ci` (`ci_cmd.rs`, `#34` comment 10-row table).
+///
+/// Documented logical implications where one extracted fact in `ci_cmd.rs` or `kit.rs` cannot flip
+/// an invalid input alone:
+/// - `ReleaseTagFacts::{tag_format_valid, head_oid_valid}`: when `tag_format_valid` is `false`,
+///   `plugin_manifest_matches_tag`, `claude_manifest_matches_tag`, `crate_version_matches_tag` and
+///   `git_object_is_annotated_tag` all stay `false`; when `head_oid_valid` is `false`,
+///   `tagged_commit_matches_head`, `head_is_main_ancestor` and `has_completed_passing_check_run`
+///   all stay `false`.
+/// - `ReleasePublishFacts::{prerelease_arg_valid, linux_binary_present, macos_binary_present}`:
+///   `prerelease_arg_matches_tag` checks `prerelease_arg_valid && ...`, and `inspect_asset` returns
+///   `(false, false)` when a binary file is missing so `*_sha256_matches` is simultaneously `false`.
+/// - `LandedCheckFacts::head_sha_valid`: callers `execute_auto_merge` and `execute_landed_check`
+///   validate `is_git_commit_oid(head_sha)` up front, and inside `dispatch_check_for_merged_commit`
+///   `!head_sha_valid` skips commit lookup so `target_matches_rechecked_tip` and
+///   `first_parent_sha_valid` remain `false`.
+/// - `decide_landed_poll_step::stop_when_check_running`: `execute_landed_check` is the only callsite
+///   passing `stop_when_check_running = false`, and it simultaneously passes
+///   `check_still_running_for_head = false`, so `(stop_when_check_running && check_still_running_for_head)`
+///   evaluates to `false` either way.
+/// - `LicenseInventoryFacts::table_header_present`: rows are only parsed after both the header and
+///   separator lines are seen, so when `resolved_packages_nonempty` is `true` a missing header leaves
+///   `listed` empty and `missing_packages == expected.len() > 0`.
 #[test]
 fn every_extracted_fact_in_ci_cmd_is_enforced_end_to_end_issue_34() {
     use std::os::unix::fs::PermissionsExt;

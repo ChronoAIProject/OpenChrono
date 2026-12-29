@@ -897,7 +897,7 @@ fn inspect_mutant_test_output(
     }
 }
 
-// verus-boundary 82838a640e5345ed2b42d5386bb1b7461501be686a125f87ca9a41ed1c211598 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, runs unchanged baseline tests first, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary 41c5455e755323a93c25fe3dc1a6c0da148e9370d77f92b1fa2ccb2a57c69193 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, runs unchanged baseline tests first, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -959,7 +959,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
 
     let baseline_work = tmp.path().join("_baseline");
     copy_workspace(root, &baseline_work)?;
-    let mut verified_cmds: BTreeSet<Vec<String>> = BTreeSet::new();
+    let mut baseline_outcomes: BTreeMap<Vec<String>, (bool, String)> = BTreeMap::new();
     for item in mutants {
         let timeout_secs = item.timeout_seconds.unwrap_or(600);
         if timeout_secs == 0 {
@@ -968,62 +968,77 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
                 item.id
             ));
         }
-        if verified_cmds.insert(item.test_argv.clone()) {
+        if !baseline_outcomes.contains_key(&item.test_argv) {
             let res =
                 run_bounded_command(&item.test_argv, &baseline_work, &env_pairs, timeout_secs)?;
-            if res.timed_out || res.exit_code != Some(0) {
-                return Err(format!(
-                    "Baseline unit tests failed before mutation ({}):\n{}",
-                    item.test_argv.join(" "),
-                    res.stderr.trim()
-                ));
-            }
+            let passed = !res.timed_out && res.exit_code == Some(0);
+            baseline_outcomes.insert(item.test_argv.clone(), (passed, res.stderr));
         }
     }
 
     for (idx, item) in mutants.iter().enumerate() {
-        let work = tmp.path().join(format!("mutant-{idx}"));
-        copy_workspace(root, &work)?;
-        apply_single_edit(
-            &work.join(&item.source),
-            &item.find,
-            &item.replace,
-            &format!("unit mutant {:?}", item.id),
-        )?;
+        let (baseline_passed, baseline_stderr) = baseline_outcomes
+            .get(&item.test_argv)
+            .map(|(ok, err)| (*ok, err.as_str()))
+            .unwrap_or((false, ""));
 
-        let prog_base = Path::new(&item.test_argv[0])
-            .file_name()
-            .map_or("", |n| n.to_str().unwrap_or(""));
-        let has_cargo_test = item
-            .test_argv
-            .iter()
-            .skip(1)
-            .any(|a| a == "test" || a == "nextest");
-        let custom_pat = item
-            .expect_failure_output
-            .as_deref()
-            .filter(|s| !s.trim().is_empty());
-        let admitted = is_mutant_runner_admitted(prog_base, has_cargo_test, custom_pat.is_some());
-        let is_cargo = prog_base == "cargo" && has_cargo_test;
+        let (outcome, mutant_stderr) = if baseline_passed {
+            let work = tmp.path().join(format!("mutant-{idx}"));
+            copy_workspace(root, &work)?;
+            apply_single_edit(
+                &work.join(&item.source),
+                &item.find,
+                &item.replace,
+                &format!("unit mutant {:?}", item.id),
+            )?;
 
-        let timeout_secs = item.timeout_seconds.unwrap_or(600);
-        let res = run_bounded_command(&item.test_argv, &work, &env_pairs, timeout_secs)?;
-        let (runner_confirmed, named_failed) = inspect_mutant_test_output(
-            is_cargo,
-            custom_pat,
-            &item.expect_test,
-            &res.stdout,
-            &res.stderr,
-        );
-        let outcome = classify_mutant_process(
-            res.timed_out,
-            admitted,
-            res.exit_code == Some(0),
-            runner_confirmed,
-            named_failed,
-        );
+            let prog_base = Path::new(&item.test_argv[0])
+                .file_name()
+                .map_or("", |n| n.to_str().unwrap_or(""));
+            let has_cargo_test = item
+                .test_argv
+                .iter()
+                .skip(1)
+                .any(|a| a == "test" || a == "nextest");
+            let custom_pat = item
+                .expect_failure_output
+                .as_deref()
+                .filter(|s| !s.trim().is_empty());
+            let admitted =
+                is_mutant_runner_admitted(prog_base, has_cargo_test, custom_pat.is_some());
+            let is_cargo = prog_base == "cargo" && has_cargo_test;
 
-        if !is_mutant_killed(true, outcome) {
+            let timeout_secs = item.timeout_seconds.unwrap_or(600);
+            let res = run_bounded_command(&item.test_argv, &work, &env_pairs, timeout_secs)?;
+            let (runner_confirmed, named_failed) = inspect_mutant_test_output(
+                is_cargo,
+                custom_pat,
+                &item.expect_test,
+                &res.stdout,
+                &res.stderr,
+            );
+            (
+                classify_mutant_process(
+                    res.timed_out,
+                    admitted,
+                    res.exit_code == Some(0),
+                    runner_confirmed,
+                    named_failed,
+                ),
+                res.stderr,
+            )
+        } else {
+            (MutantRunOutcome::NamedTestFailed, String::new())
+        };
+
+        if !is_mutant_killed(baseline_passed, outcome) {
+            if !baseline_passed {
+                return Err(format!(
+                    "Baseline unit tests failed before mutation ({}):\n{}",
+                    item.test_argv.join(" "),
+                    baseline_stderr.trim()
+                ));
+            }
             return Err(match outcome {
                 MutantRunOutcome::Passed => format!(
                     "Surviving unit mutant {:?} ({}): unit tests still passed after mutation.",
@@ -1032,7 +1047,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
                 MutantRunOutcome::CompileError => format!(
                     "Unit mutant {:?} broke compilation instead of failing a test assertion:\n{}",
                     item.id,
-                    res.stderr.trim()
+                    mutant_stderr.trim()
                 ),
                 MutantRunOutcome::OtherTestFailed => format!(
                     "Unit mutant {:?} failed tests, but expected test {:?} did not fail.",

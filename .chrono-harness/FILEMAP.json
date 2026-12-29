@@ -3,10 +3,18 @@
   "status": "active",
   "contract_freeze": [
     {
-      "path": ".claude-plugin/marketplace.json"
+      "path": ".claude-plugin/marketplace.json",
+      "thaw": {
+        "reason": "Remove static version field from Claude Code marketplace manifest for #50",
+        "impact": "Lets Claude Code use commit SHAs as the plugin version so skill updates install cleanly"
+      }
     },
     {
-      "path": ".claude-plugin/plugin.json"
+      "path": ".claude-plugin/plugin.json",
+      "thaw": {
+        "reason": "Remove static version field from Claude Code plugin manifest for #50",
+        "impact": "Lets Claude Code use commit SHAs as the plugin version so skill updates install cleanly"
+      }
     },
     {
       "path": "LICENSE"

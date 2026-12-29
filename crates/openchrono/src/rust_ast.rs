@@ -94,20 +94,19 @@ fn unwrap_function_item(node: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-// verus-boundary 59db3bc33373345bd0dd1676e31f6f87b7a9e9fe7e82873c987cd5e6c6ab4db5 mechanical: replaces a path-qualified `...::verus!` macro prefix with equal-width spaces so `tree-sitter-verus` parses `verus_macro_use` without recursion while preserving line and column positions.
+// verus-boundary 187f0c2cb7dee6b5eabe86f63434c645ce90787190c08f6bce6207d49ef919b0 mechanical: rewrites a path-qualified `...::verus!` or attributed `verus!` macro invocation so `tree-sitter-verus` parses `verus_macro_use` without recursion while preserving line and column positions.
 fn rewrite_qualified_verus_macro(source: &str, node: Node<'_>) -> Option<String> {
     let mac_node = node.child_by_field_name("macro")?;
     let mac_txt = mac_node.utf8_text(source.as_bytes()).ok()?;
     let short = mac_txt.rsplit("::").next().unwrap_or(mac_txt).trim();
-    if short != "verus" || mac_txt.trim() == "verus" {
+    // A bare `verus!` is a `macro_invocation` only behind an attribute such as `#[rustfmt::skip]`;
+    // parsed on its own (at byte 0) it becomes a `verus_macro_use`.
+    if short != "verus" || (mac_txt.trim() == "verus" && node.start_byte() == 0) {
         return None;
     }
     let snippet = node.utf8_text(source.as_bytes()).ok()?;
     let rel_end = mac_node.end_byte().checked_sub(node.start_byte())?;
     let verus_pos = snippet[..rel_end].rfind("verus")?;
-    if verus_pos == 0 {
-        return None;
-    }
     let mut rewritten = String::with_capacity(snippet.len());
     for &b in &snippet.as_bytes()[..verus_pos] {
         if b == b'\n' || b == b'\r' {

@@ -1332,13 +1332,13 @@ fn part_has_ident_word_and_matches(part: &str, expect_test: &str) -> (bool, bool
     (has_ident_word, matched)
 }
 
-// verus-boundary 1a968ffffdf8f57c1d4318607bc52c66d90d674985c3fae2e8a12a5ff2b2592e mechanical: scans a custom test-runner failure line for `pattern`, checks TAP `not ok` titles first, computes the left and right single-`:` colon bounds around `pattern`, and checks the complete contiguous line slice between those bounds (including `pattern`) for a Rust path token matching `expect_test`.
+// verus-boundary 2a2a2b70e54f5cbe95923964272e69a90d9b4abd345caaa176047140fabd687f mechanical: scans a custom test-runner failure line for `pattern`, returns the TAP `not ok` title comparison directly when the line is TAP, or computes the left and right single-`:` colon bounds around `pattern` and checks for a Rust path token matching `expect_test`.
 fn custom_line_mentions_test_name(line: &str, pattern: &str, expect_test: &str) -> bool {
     let Some(pat_idx) = line.find(pattern) else {
         return false;
     };
-    if tap_failure_title(line) == Some(expect_test.trim()) {
-        return true;
+    if let Some(title) = tap_failure_title(line) {
+        return title == expect_test.trim() || test_name_matches_expected(title, expect_test);
     }
     let pat_end = pat_idx + pattern.len();
     let before_trimmed = line[..pat_idx].trim_end();
@@ -1769,9 +1769,22 @@ fn parse_cargo_test_run(stdout: &str, stderr: &str) -> ParsedCargoTestRun {
     out
 }
 
-// verus-boundary bd7b10a9aedd57806a45a063aa86b5050e3fa28e5340b4460f09bc9ef2fdfb6e mechanical: normalizes Cargo test arguments so baseline `cargo test` runs strip `--quiet`/`-q` and `cargo nextest` runs normalize `--color` and `--success-output` to `never`, mutant `--failure-output` to `never`, and `--status-level` below `pass` to `pass`.
+// verus-boundary a68db9ee8a226670124ded6e145156c294a045202ca73a1d3685a2f46fcb3a8e mechanical: reads whether a word is a known value of `--color`, `--success-output` or `--failure-output`.
+fn is_output_option_value(option: &str, value: &str) -> bool {
+    if option == "--color" {
+        matches!(value, "auto" | "always" | "never")
+    } else {
+        matches!(value, "immediate" | "immediate-final" | "final" | "never")
+    }
+}
+
+// verus-boundary 9882c3663c9e030e970f1fa021dfba31f38ec1d07d927a07d014600dc7ccfed8 mechanical: normalizes Cargo test arguments so baseline `cargo test` runs strip `--quiet`/`-q` and `cargo nextest` runs normalize known `--color` and `--success-output` values to `never`, mutant `--failure-output` values to `never`, and known `--status-level` values below `pass` to `pass`.
 fn normalize_cargo_mutant_argv(argv: &[String], for_baseline: bool) -> Vec<String> {
-    let is_nextest = argv.iter().skip(1).any(|a| a == "nextest");
+    let is_nextest = argv
+        .iter()
+        .skip(1)
+        .take_while(|a| *a != "--")
+        .any(|a| a == "nextest");
     if !is_nextest {
         if !for_baseline {
             return argv.to_vec();
@@ -1808,49 +1821,60 @@ fn normalize_cargo_mutant_argv(argv: &[String], for_baseline: bool) -> Vec<Strin
                 || (!for_baseline && a == "--failure-output")
             {
                 out.push(a.clone());
-                if argv.get(i + 1).is_some() {
+                i += 1;
+                // Leave a missing or unknown value to the runner, which explains the mistake.
+                if argv.get(i).is_some_and(|v| is_output_option_value(a, v)) {
                     out.push("never".to_owned());
+                    i += 1;
                 }
-                i += 2;
                 continue;
             }
-            if a.starts_with("--color=") {
+            if a.strip_prefix("--color=")
+                .is_some_and(|v| is_output_option_value("--color", v))
+            {
                 out.push("--color=never".to_owned());
                 i += 1;
                 continue;
             }
-            if a.starts_with("--success-output=") {
+            if a.strip_prefix("--success-output=")
+                .is_some_and(|v| is_output_option_value("--success-output", v))
+            {
                 out.push("--success-output=never".to_owned());
                 i += 1;
                 continue;
             }
-            if !for_baseline && a.starts_with("--failure-output=") {
+            if !for_baseline
+                && a.strip_prefix("--failure-output=")
+                    .is_some_and(|v| is_output_option_value("--failure-output", v))
+            {
                 out.push("--failure-output=never".to_owned());
                 i += 1;
                 continue;
             }
             if a == "--status-level" {
                 out.push(a.clone());
-                if let Some(val) = argv.get(i + 1) {
+                i += 1;
+                if let Some(val) = argv.get(i) {
                     if matches!(val.as_str(), "pass" | "skip" | "all") {
                         out.push(val.clone());
-                    } else {
+                        i += 1;
+                    } else if matches!(val.as_str(), "none" | "fail" | "retry" | "slow" | "leak") {
                         out.push("pass".to_owned());
+                        i += 1;
                     }
-                    i += 2;
-                    continue;
                 }
-                i += 1;
                 continue;
             }
             if let Some(val) = a.strip_prefix("--status-level=") {
                 if matches!(val, "pass" | "skip" | "all") {
                     out.push(a.clone());
-                } else {
+                    i += 1;
+                    continue;
+                } else if matches!(val, "none" | "fail" | "retry" | "slow" | "leak") {
                     out.push("--status-level=pass".to_owned());
+                    i += 1;
+                    continue;
                 }
-                i += 1;
-                continue;
             }
         }
         out.push(a.clone());
@@ -1939,7 +1963,7 @@ fn inspect_mutant_test_output(
     }
 }
 
-// verus-boundary 3a0e0afffa5d52f310a39eda76f1ffee13bddbb59e1fc801a8b9f63dd8ccc711 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary be06c5a1c33504646ac12dc7c431f79dd19b6846620f5fc155c5d196976cd32d Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -1968,6 +1992,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             .test_argv
             .iter()
             .skip(1)
+            .take_while(|a| *a != "--")
             .any(|a| a == "test" || a == "nextest");
         let custom_pat = item
             .expect_failure_output
@@ -2027,6 +2052,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             .test_argv
             .iter()
             .skip(1)
+            .take_while(|a| *a != "--")
             .any(|a| a == "test" || a == "nextest");
         let is_cargo = prog_base == "cargo" && has_cargo_test;
         let baseline_argv = if is_cargo {
@@ -2051,6 +2077,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             .test_argv
             .iter()
             .skip(1)
+            .take_while(|a| *a != "--")
             .any(|a| a == "test" || a == "nextest");
         let is_cargo = prog_base == "cargo" && has_cargo_test;
         let baseline_key = if is_cargo {

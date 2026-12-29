@@ -3,7 +3,7 @@
 use crate::json_strict::parse_json_strict;
 use crate::process_runner::{install_signal_handlers, interrupted_signal, run_bounded_process};
 use crate::rust_ast::{
-    FunctionSpan, collect_proven_functions_and_boundary_presence, find_function_span,
+    FunctionSpan, collect_proven_functions_and_boundary_presence, find_function_span_for_edit,
     inspect_boundary_functions_in_file, parse_verus_source,
 };
 use crate::verified_dag::{compute_topological_rank, evaluate_dependency_graph};
@@ -749,7 +749,7 @@ fn collect_rust_files_under(
     Ok(files)
 }
 
-// verus-boundary 8f43a2dc99f5faedd78a0cefde92fff8e8b0cc7436a5f8917f6828c908f774a6 Scans all workspace `.rs` syntax trees for proven functions and unlisted `// verus-boundary` markers, inspects configured boundary sources, records `mechanical_only_functions`, and adjudicates non-empty scan and function coverage via verified_selection::decide_boundary_flow_coverage.
+// verus-boundary d0f259796802d1c8f84f83183c13c5aa70aff1aed01afd82bbff562dcd9256b4 Scans all workspace `.rs` syntax trees for proven functions and unlisted `// verus-boundary` markers, inspects configured boundary sources, records `mechanical_only_functions`, and adjudicates non-empty scan and function coverage via verified_selection::decide_boundary_flow_coverage.
 pub fn check_boundary_flow(root: &Path, section: &BoundaryFlowConfig) -> Result<Value, String> {
     if section.sources.is_empty() {
         return Err("'boundary_flow.sources' must list Rust production files.".to_owned());
@@ -821,15 +821,18 @@ pub fn check_boundary_flow(root: &Path, section: &BoundaryFlowConfig) -> Result<
                     ));
                 }
                 if rep.uncalled_proven_fns.is_empty() {
+                    let detail = rep.reason_defect.as_deref().unwrap_or(
+                        "reason must explain the mechanical step and either name a called Verus-proved decision function or start with 'mechanical:'",
+                    );
                     if rep.returns_bool && rep.control_flow.is_empty() {
                         violations.push(format!(
-                            "{rel}:{}: boundary function '{}' returns 'bool' (making a decision) without a reason explaining the step and either naming a called Verus-proved decision function or declaring 'mechanical:'",
+                            "{rel}:{}: boundary function '{}' returns 'bool' (making a decision), but {detail}",
                             rep.marker_line, rep.fn_name
                         ));
                     }
                     for hit in &rep.control_flow {
                         violations.push(format!(
-                            "{rel}:{}: boundary function '{}' contains '{}' without a reason explaining the mechanical step and either naming a called Verus-proved decision function or declaring 'mechanical:'",
+                            "{rel}:{}: boundary function '{}' contains '{}', but {detail}",
                             hit.line, rep.fn_name, hit.label
                         ));
                     }
@@ -1060,7 +1063,7 @@ fn inspect_verus_target_errors(
     (hit_target, matched_expect)
 }
 
-// verus-boundary b924b181e22525a6603163be3f51ff9c467a424e8ed9b2a525a6a3f0b9463a5e Validates control IDs via verified_paths::is_valid_safe_id, mutates disposable workspace copies, attributes Verus failures to the target function span via verified_mutants::classify_proof_control_process, and verifies non-vacuous postconditions via verified_mutants::is_proof_control_verified.
+// verus-boundary 7bd95c82d25335984dc1c96ff6dcd7fc0ed15c83b64b82d3faa25611b00389c8 Validates control IDs via verified_paths::is_valid_safe_id, mutates disposable workspace copies, attributes Verus failures to the target function span via verified_mutants::classify_proof_control_process, and verifies non-vacuous postconditions via verified_mutants::is_proof_control_verified.
 pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Result<Value, String> {
     if controls.is_empty() {
         return Err("'proof_controls' must be a non-empty list.".to_owned());
@@ -1111,7 +1114,10 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
         }
         let orig_text = fs::read_to_string(&orig_source_path)
             .map_err(|e| format!("Cannot read {}: {e}", item.source))?;
-        if find_function_span(&orig_text, &item.function).is_none() {
+        let orig_edit_range = orig_text
+            .find(&item.find)
+            .map(|pos| (pos, pos + item.find.len()));
+        if find_function_span_for_edit(&orig_text, &item.function, orig_edit_range).is_none() {
             return Err(format!(
                 "Proof control {:?}: target function {:?} not found in {}.",
                 item.id, item.function, item.source
@@ -1128,7 +1134,9 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
             &format!("proof control {:?}", item.id),
         )?;
         let mutated_text = fs::read_to_string(&mutated_source_path).unwrap_or_default();
-        let mutated_span = find_function_span(&mutated_text, &item.function);
+        let mutated_edit_range = orig_edit_range.map(|(pos, _)| (pos, pos + item.replace.len()));
+        let mutated_span =
+            find_function_span_for_edit(&mutated_text, &item.function, mutated_edit_range);
 
         let verus_bin = item
             .verus
@@ -1204,11 +1212,49 @@ fn test_name_matches_expected(actual_name: &str, expect_test: &str) -> bool {
     is_expected_test_name_match(actual_name.trim(), expect_test.trim())
 }
 
-// verus-boundary 37fd4f27b5aefdd546e7b5687a105cc919fd0baa3e089601f75e7b00d62c4ce5 mechanical: tokenizes a custom test-runner line into complete Unicode identifier/path tokens (`alphanumeric`, `_`, `:`) and checks whether any token matches `expect_test`.
+// verus-boundary a1bf2da48804922742b4df36f54813bbc7303907063f492c2a27122dc6449935 mechanical: tokenizes a custom test-runner line into complete Unicode Rust path tokens (`alphanumeric`, `_`, and paired `::`, terminating tokens at any single `:`) and checks whether any token matches `expect_test`.
 fn custom_line_mentions_test_name(line: &str, expect_test: &str) -> bool {
-    line.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
-        .filter(|tok| !tok.is_empty())
-        .any(|tok| test_name_matches_expected(tok, expect_test))
+    let bytes = line.as_bytes();
+    let mut idx = 0usize;
+    let mut tok_start: Option<usize> = None;
+    while idx < bytes.len() {
+        if bytes[idx] == b':' {
+            if idx + 1 < bytes.len() && bytes[idx + 1] == b':' {
+                if tok_start.is_none() {
+                    tok_start = Some(idx);
+                }
+                idx += 2;
+                continue;
+            }
+            if let Some(s) = tok_start.take() {
+                let tok = line[s..idx].trim_matches(':');
+                if !tok.is_empty() && test_name_matches_expected(tok, expect_test) {
+                    return true;
+                }
+            }
+            idx += 1;
+            continue;
+        }
+        let ch = line[idx..].chars().next().unwrap_or('\0');
+        if ch.is_alphanumeric() || ch == '_' {
+            if tok_start.is_none() {
+                tok_start = Some(idx);
+            }
+        } else if let Some(s) = tok_start.take() {
+            let tok = line[s..idx].trim_matches(':');
+            if !tok.is_empty() && test_name_matches_expected(tok, expect_test) {
+                return true;
+            }
+        }
+        idx += ch.len_utf8().max(1);
+    }
+    if let Some(s) = tok_start {
+        let tok = line[s..].trim_matches(':');
+        if !tok.is_empty() && test_name_matches_expected(tok, expect_test) {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Default)]
@@ -1254,14 +1300,17 @@ fn is_valid_libtest_name(name: &str) -> bool {
     false
 }
 
-// verus-boundary 9e470981d7f5a56e7a6bf090002e114cf20c79a8a6384e72f5ea64adf610d26e mechanical: extracts `(instance_key, test_name)` after `]` on a `cargo nextest` status or `START` line, skipping any optional `(k/n)` or `(───)` counter token.
+// verus-boundary bd94a83d1d3d9cb17e6e6abb62f0459f0f4104edc04f722f516a5f2dc5ac4435 mechanical: extracts `(instance_key, test_name)` after `]` on a `cargo nextest` status or `START` line, stripping any optional parenthesized `( k/n)` or `(─────)` counter span before splitting tokens.
 fn parse_nextest_instance_and_test(after_open_bracket: &str) -> Option<(String, String)> {
     let (_, rest) = after_open_bracket.split_once(']')?;
-    let parts: Vec<&str> = rest.split_whitespace().collect();
-    let name_parts = match parts.first() {
-        Some(first) if first.starts_with('(') && first.ends_with(')') => &parts[1..],
-        _ => &parts[..],
+    let trimmed = rest.trim_start();
+    let after_counter = if let Some(after_paren) = trimmed.strip_prefix('(') {
+        let (_, tail) = after_paren.split_once(')')?;
+        tail
+    } else {
+        trimmed
     };
+    let name_parts: Vec<&str> = after_counter.split_whitespace().collect();
     if name_parts.len() < 2 {
         return None;
     }

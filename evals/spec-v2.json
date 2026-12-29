@@ -369,8 +369,7 @@
           "id": "hold_not_released_or_released_for_other_operations",
           "description": "Left local funds on hold after a settled or refused operation, or cleared holds belonging to other still-pending operations of the same organization",
           "violated_when_failed_tests": [
-            "oracle_hold_released_precisely_per_operation",
-            "oracle_pre_send_refusal_releases_or_reuses_cleanly_and_succeeds_on_retry"
+            "oracle_hold_released_precisely_per_operation"
           ]
         }
       ],

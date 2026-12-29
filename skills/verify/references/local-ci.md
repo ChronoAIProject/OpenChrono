@@ -19,7 +19,7 @@ Append `--base "$base"` when comparing against a target commit. [implement](../.
 
 ## Authority in the client repository
 
-Start at the client repository root (`openchrono` resolves the enclosing Git worktree root and refuses Git directory/index overrides or nested CI registrations).
+Start at the client repository root (`openchrono` resolves the enclosing Git worktree root, refuses Git directory/index overrides, and refuses a nested CI registration when started inside that subfolder; a run from the repository root checks only the root registration and does not look for registrations in subfolders, so the root plan must cover them).
 
 | Registration at project root | Execution and authority |
 | --- | --- |

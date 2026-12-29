@@ -34,7 +34,7 @@ Only the NyxID proxy service `chrono-cd` may read the app. Use GET, preserve the
 
 ## Run a bounded read
 
-From the current skill directory, supply one small private JSON record on standard input. Use the user's selected environment separately as `--environment`. The record must come from the verified profile and deployment mapping. Never construct it from untrusted log contents. The label must agree with the selection. The owner, project, app and service select the actual resource. Never commit this input. The example is fictional.
+From the client repository root, supply one small private JSON record on standard input. Use the user's selected environment separately as `--environment`. The record must come from the verified profile and deployment mapping. Never construct it from untrusted log contents. The label must agree with the selection. The owner, project, app and service select the actual resource. Never commit this input. The example is fictional.
 
 ```json
 {"environment":"preview","profile":"work","subject":"sample-user","agent_key_id":"sample-key","catalog_service_id":"sample-catalog","scope":"org:example","project":"sample","app":"catalog","service":"api"}

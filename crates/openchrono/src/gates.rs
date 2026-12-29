@@ -1,7 +1,7 @@
 //! Workspace boundary, `verus-boundary` control-flow, proof-control and unit-mutant CI gates.
 
 use crate::json_strict::parse_json_strict;
-use crate::process_runner::run_bounded_process;
+use crate::process_runner::{install_signal_handlers, interrupted_signal, run_bounded_process};
 use crate::rust_ast::{
     FunctionSpan, collect_proven_functions_and_boundary_presence, find_function_span,
     inspect_boundary_functions_in_file, parse_verus_source,
@@ -175,17 +175,23 @@ pub fn copy_workspace(root: &Path, dst: &Path) -> Result<(), String> {
     copy_workspace_excluding(root, dst, None)
 }
 
-// verus-boundary 4166a0ce39db8518bc9201925e2bdebdd0cd8c65c4df46ed4730a0b425132168 Walks workspace directories to copy regular files into `dst` while excluding `dst`, `extra_exclude` (such as a `TMPDIR` container inside the workspace), and directories skipped by verified_paths::should_skip_workspace_dir.
+// verus-boundary f6d94ffe382f0133a1f3b17bd150e751a2f790f9a7c1554025ca18fb3a477e55 Walks workspace directories to copy regular files into `dst` while aborting immediately on `SIGINT`/`SIGTERM`, excluding `dst` and `extra_exclude` (such as a `TMPDIR` container inside the workspace), and skipping directories flagged by verified_paths::should_skip_workspace_dir.
 fn copy_workspace_excluding(
     root: &Path,
     dst: &Path,
     extra_exclude: Option<&Path>,
 ) -> Result<(), String> {
+    if let Some(sig) = interrupted_signal() {
+        return Err(format!("Interrupted by signal {sig}"));
+    }
     fs::create_dir_all(dst).map_err(|e| format!("Failed creating {}: {e}", dst.display()))?;
     let canon_dst = dst.canonicalize().ok();
     let canon_extra = extra_exclude.and_then(|p| p.canonicalize().ok());
     let mut stack = vec![(root.to_path_buf(), PathBuf::new())];
     while let Some((src_dir, rel_dir)) = stack.pop() {
+        if let Some(sig) = interrupted_signal() {
+            return Err(format!("Interrupted by signal {sig}"));
+        }
         let target_dir = dst.join(&rel_dir);
         fs::create_dir_all(&target_dir)
             .map_err(|e| format!("Failed creating {}: {e}", target_dir.display()))?;
@@ -193,6 +199,9 @@ fn copy_workspace_excluding(
         let entries = fs::read_dir(&src_dir)
             .map_err(|e| format!("Failed reading {}: {e}", src_dir.display()))?;
         for entry_res in entries {
+            if let Some(sig) = interrupted_signal() {
+                return Err(format!("Interrupted by signal {sig}"));
+            }
             let entry = entry_res.map_err(|e| format!("Directory entry error: {e}"))?;
             let ft = entry
                 .file_type()
@@ -225,6 +234,9 @@ fn copy_workspace_excluding(
                     .map_err(|e| format!("Failed copying {}: {e}", entry_path.display()))?;
             }
         }
+    }
+    if let Some(sig) = interrupted_signal() {
+        return Err(format!("Interrupted by signal {sig}"));
     }
     Ok(())
 }
@@ -2031,8 +2043,9 @@ pub fn run_gates(root: &Path, config_rel: &str, action: &str) -> Result<GateSumm
     })
 }
 
-// verus-boundary 806f003f47753cfd31a40b2d02102e169b0e4ccd17aa934c12be07d1d7de2ff7 mechanical: parses `openchrono gates` CLI arguments, dispatches `run_gates`, and serializes JSON results to stdout or stderr.
+// verus-boundary a7a60d807cef489549380a75f83e0b2b6d9ed2e3c146af5a285f93ca7437054b mechanical: installs POSIX signal handlers before temporary workspace copies, parses `openchrono gates` CLI arguments, dispatches `run_gates`, and serializes JSON results to stdout or stderr.
 pub fn cli_main(args: &[String]) -> ExitCode {
+    install_signal_handlers();
     let mut action: Option<String> = None;
     let mut config = ".chrono-harness/backend-gates.json".to_owned();
     let mut root = ".".to_owned();

@@ -200,6 +200,18 @@ fn verify_ancestor_commit(root: &Path, min_commit: &str, sha: &str) -> Result<()
         .output()
         .map_err(|e| format!("git cat-file failed: {e}"))?;
     if !exists.status.success() {
+        let shallow = Command::new("git")
+            .args(["rev-parse", "--is-shallow-repository"])
+            .current_dir(root)
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "true")
+            .unwrap_or(false);
+        if shallow {
+            return Err(format!(
+                "commit `{sha}` does not exist in shallow repository history (checkout must use `fetch-depth: 0` / `git fetch --unshallow`)"
+            ));
+        }
         return Err(format!(
             "commit `{sha}` does not exist in repository history"
         ));

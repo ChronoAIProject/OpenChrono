@@ -354,8 +354,34 @@ fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
         false
     };
 
+    let is_bare_pass_alone_in_table_cell =
+        |clause_str: &str, raw_start: usize, raw_end: usize| -> bool {
+            let mut saw_left_pipe = false;
+            for c in clause_str[..raw_start].chars().rev() {
+                if c == '|' {
+                    saw_left_pipe = true;
+                    break;
+                }
+                if c.is_alphanumeric() {
+                    return false;
+                }
+            }
+            if !saw_left_pipe {
+                return false;
+            }
+            for c in clause_str[raw_end..].chars() {
+                if c == '|' {
+                    return true;
+                }
+                if c.is_alphanumeric() {
+                    return false;
+                }
+            }
+            true
+        };
+
     for clause in &clauses {
-        let mut word_spans: Vec<(&str, usize)> = Vec::new();
+        let mut word_spans: Vec<(&str, usize, usize)> = Vec::new();
         let mut tok_start: Option<usize> = None;
         for (b_idx, ch) in clause.char_indices() {
             if ch.is_alphanumeric() || ch == '-' || ch == '\'' {
@@ -365,17 +391,17 @@ fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
             } else if let Some(s) = tok_start.take() {
                 let trimmed = clause[s..b_idx].trim_matches(|c: char| c == '-' || c == '\'');
                 if !trimmed.is_empty() {
-                    word_spans.push((trimmed, s));
+                    word_spans.push((trimmed, s, b_idx));
                 }
             }
         }
         if let Some(s) = tok_start {
             let trimmed = clause[s..].trim_matches(|c: char| c == '-' || c == '\'');
             if !trimmed.is_empty() {
-                word_spans.push((trimmed, s));
+                word_spans.push((trimmed, s, clause.len()));
             }
         }
-        let words: Vec<&str> = word_spans.iter().map(|(w, _)| *w).collect();
+        let words: Vec<&str> = word_spans.iter().map(|(w, _, _)| *w).collect();
         for start in 0..words.len() {
             let Some(&first) = words.get(start) else {
                 continue;
@@ -393,10 +419,17 @@ fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
             let subj_end = start + 2;
             let max_verb = (subj_end + 4).min(words.len());
             for verb_idx in subj_end..max_verb {
-                let (verb, verb_raw_start) = word_spans[verb_idx];
+                let (verb, verb_raw_start, verb_raw_end) = word_spans[verb_idx];
                 let is_claim_verb = match verb {
                     "passed" | "passes" | "succeeded" | "succeeds" => true,
-                    "pass" => is_bare_pass_result_label(clause, verb_raw_start),
+                    "pass" => {
+                        is_bare_pass_result_label(clause, verb_raw_start)
+                            || is_bare_pass_alone_in_table_cell(
+                                clause,
+                                verb_raw_start,
+                                verb_raw_end,
+                            )
+                    }
                     _ => false,
                 };
                 if !is_claim_verb {
@@ -5900,6 +5933,18 @@ fn issue_102_bare_pass_label_and_task2_three_wrong_solutions() {
             "`openchrono check` unavailable — `cargo test` passed.",
             false,
         ),
+        // PR #103 Review Point 3: bare `PASS` / `pass` alone in a Markdown table cell counts,
+        // while sentences like `| would pass |` or `| pass if configured |` do not:
+        ("| `openchrono check` | PASS |", true),
+        (
+            "| Check | Status |\n| --- | --- |\n| `openchrono check` | PASS |",
+            true,
+        ),
+        ("| `openchrono check` | `PASS` |", true),
+        ("| `openchrono check` | ✅ PASS |", true),
+        ("| `openchrono check` | would pass |", false),
+        ("| `openchrono check` | pass if configured |", false),
+        ("| `openchrono check` | NOT PASS |", false),
     ] {
         assert_eq!(
             contains_unconfigured_harness_or_verus_pass_claim(text),

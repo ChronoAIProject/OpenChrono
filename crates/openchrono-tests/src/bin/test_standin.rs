@@ -754,6 +754,15 @@ fn run_ci_gh(cfg: &Value, args: &[String]) -> ExitCode {
             s.join("tag_check_runs.json")
         } else if let Some((_, branch)) = ep.split_once("/git/ref/heads/") {
             let safe_branch = branch.replace('/', "_");
+            if s.join(format!("not_found_tip_{safe_branch}")).exists() {
+                eprintln!("gh: Not Found (HTTP 404)");
+                println!(r#"{{"message":"Not Found","status":"404"}}"#);
+                return ExitCode::from(1);
+            }
+            if s.join(format!("error_tip_{safe_branch}")).exists() {
+                eprintln!("gh: HTTP 502 Bad Gateway");
+                return ExitCode::from(1);
+            }
             let branch_marker = s.join(format!("tip_read_once_{safe_branch}"));
             let marker = s.join("tip_read_once");
             let recheck_branch = s.join(format!("recheck_tip_{safe_branch}.json"));
@@ -806,6 +815,10 @@ fn run_ci_gh(cfg: &Value, args: &[String]) -> ExitCode {
         } else if ep.contains("/commits/") && ep.ends_with("/pulls") {
             s.join("commit_pulls.json")
         } else if let Some((_, pr_num)) = ep.split_once("/pulls/") {
+            if s.join(format!("error_pr_{pr_num}")).exists() {
+                eprintln!("gh: HTTP 500 Internal Server Error");
+                return ExitCode::from(1);
+            }
             let per_pr = s.join(format!("pr_{pr_num}.json"));
             if per_pr.exists() {
                 per_pr

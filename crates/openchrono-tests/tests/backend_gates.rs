@@ -5777,4 +5777,144 @@ pub mod via_chained_local_alias {{
     )
     .expect("exact test before first single colon (`payment` and `tests::saves`) must pass (#102 point 2)");
     assert_eq!(ok_p2.results["unit_mutants"]["mutants_killed"], 3);
+
+    // 2c. PR #103 Review Point 1: all 5 colon-before-name formats (Go, Python unittest, HH:MM:SS,
+    //     ISO-8601 timestamp, and `payments: test fee FAILED`) must kill the mutant, while
+    //     `FAIL payment: unexpected fee: 20`, `FAIL: payment: unexpected fee 20`, and
+    //     `payment FAILED: fee was 20` must stay refused for `fee`!
+    let fmt_runner_src = p2_dir.join("fmt_runner.rs");
+    let fmt_runner_bin = p2_dir.join("fmt_runner_bin");
+    fs::write(
+        &fmt_runner_src,
+        r#"fn main() {
+    let mode = std::env::args().nth(1).unwrap_or_default();
+    let src = std::fs::read_to_string("src/lib.rs").unwrap_or_default();
+    if src.contains("10") {
+        println!("PASS TestFee");
+        println!("PASS test_fee");
+        println!("PASS fee");
+        println!("PASS payment");
+        std::process::exit(0);
+    }
+    match mode.as_str() {
+        "go" => println!("--- FAIL: TestFee (0.00s)"),
+        "py" => println!("FAIL: test_fee (tests.TestFee)"),
+        "clock" => println!("12:00:01 FAIL fee"),
+        "iso" => println!("[2026-12-30T00:30:01Z] FAIL fee"),
+        "suite_prefix" => println!("payments: test fee FAILED"),
+        "neg_no_colon_marker" => println!("FAIL payment: unexpected fee: 20"),
+        "neg_colon_marker" => println!("FAIL: payment: unexpected fee 20"),
+        "neg_suffix_marker" => println!("payment FAILED: fee was 20"),
+        other => panic!("unknown mode {}", other),
+    }
+    std::process::exit(1);
+}
+"#,
+    )
+    .unwrap();
+    let rustc_bin2 = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    assert!(
+        Command::new(rustc_bin2)
+            .args([
+                fmt_runner_src.to_str().unwrap(),
+                "-o",
+                fmt_runner_bin.to_str().unwrap()
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    write_file(
+        p2_dir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [
+                {
+                    "id": "go-fail-colon",
+                    "source": "src/lib.rs",
+                    "find": "10",
+                    "replace": "21",
+                    "test_argv": [fmt_runner_bin.to_str().unwrap(), "go"],
+                    "expect_test": "TestFee",
+                    "expect_failure_output": "FAIL"
+                },
+                {
+                    "id": "py-fail-colon",
+                    "source": "src/lib.rs",
+                    "find": "10",
+                    "replace": "22",
+                    "test_argv": [fmt_runner_bin.to_str().unwrap(), "py"],
+                    "expect_test": "test_fee",
+                    "expect_failure_output": "FAIL"
+                },
+                {
+                    "id": "clock-timestamp-fail",
+                    "source": "src/lib.rs",
+                    "find": "10",
+                    "replace": "23",
+                    "test_argv": [fmt_runner_bin.to_str().unwrap(), "clock"],
+                    "expect_test": "fee",
+                    "expect_failure_output": "FAIL"
+                },
+                {
+                    "id": "iso-timestamp-fail",
+                    "source": "src/lib.rs",
+                    "find": "10",
+                    "replace": "24",
+                    "test_argv": [fmt_runner_bin.to_str().unwrap(), "iso"],
+                    "expect_test": "fee",
+                    "expect_failure_output": "FAIL"
+                },
+                {
+                    "id": "suite-prefix-failed",
+                    "source": "src/lib.rs",
+                    "find": "10",
+                    "replace": "25",
+                    "test_argv": [fmt_runner_bin.to_str().unwrap(), "suite_prefix"],
+                    "expect_test": "fee",
+                    "expect_failure_output": "FAILED"
+                }
+            ]
+        })
+        .to_string(),
+    );
+    let ok_5_lines = run_gates(
+        p2_dir,
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    )
+    .expect("all 5 colon-before-name formats must kill their expected mutant (PR #103 review point 1)");
+    assert_eq!(ok_5_lines.results["unit_mutants"]["mutants_killed"], 5);
+
+    for (mode, marker) in [
+        ("neg_no_colon_marker", "FAIL"),
+        ("neg_colon_marker", "FAIL"),
+        ("neg_suffix_marker", "FAILED"),
+    ] {
+        write_file(
+            p2_dir,
+            ".chrono-harness/backend-gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": format!("refuse-{mode}"),
+                    "source": "src/lib.rs",
+                    "find": "10",
+                    "replace": "29",
+                    "test_argv": [fmt_runner_bin.to_str().unwrap(), mode],
+                    "expect_test": "fee",
+                    "expect_failure_output": marker
+                }]
+            })
+            .to_string(),
+        );
+        let err_neg = run_gates(p2_dir, ".chrono-harness/backend-gates.json", "unit-mutants")
+            .expect_err("message word `fee` must stay refused (PR #103 review point 1)");
+        assert!(
+            err_neg.contains(&format!("refuse-{mode}")),
+            "expected refusal for {mode}, got: {err_neg}"
+        );
+    }
 }

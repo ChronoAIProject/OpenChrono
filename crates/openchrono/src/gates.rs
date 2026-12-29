@@ -1212,11 +1212,58 @@ fn test_name_matches_expected(actual_name: &str, expect_test: &str) -> bool {
     is_expected_test_name_match(actual_name.trim(), expect_test.trim())
 }
 
-// verus-boundary d1784c5344b0c63f718909e7d977535c39b3eda2ce1c90ce3242eec9d9bba03a mechanical: tokenizes a custom test-runner line segment up to its first single `:` (preserving paired `::` Rust path separators) and checks whether any token before that colon matches `expect_test`.
-fn segment_mentions_test_name_before_colon(segment: &str, expect_test: &str) -> (bool, bool) {
+// verus-boundary a6ba908fbacaf42db489b8da2039f9408dea4ac28615341dd441a86a0a04e30d mechanical: scans a string for the byte offset of the first single `:` while skipping paired `::` Rust path separators.
+fn first_single_colon_index(segment: &str) -> Option<usize> {
     let bytes = segment.as_bytes();
     let mut idx = 0usize;
+    while idx < bytes.len() {
+        if bytes[idx] == b':' {
+            let mut run = 1usize;
+            while idx + run < bytes.len() && bytes[idx + run] == b':' {
+                run += 1;
+            }
+            if run == 2 {
+                idx += 2;
+                continue;
+            }
+            return Some(idx);
+        }
+        idx += 1;
+    }
+    None
+}
+
+// verus-boundary f51460483ca143e280d2a0699343a493d523326c4f912b3cca412a1dee2c9078 mechanical: scans a string for the byte offset immediately after its last single `:` while skipping paired `::` Rust path separators.
+fn last_single_colon_end(segment: &str) -> Option<usize> {
+    let bytes = segment.as_bytes();
+    let mut idx = 0usize;
+    let mut last_end: Option<usize> = None;
+    while idx < bytes.len() {
+        if bytes[idx] == b':' {
+            let mut run = 1usize;
+            while idx + run < bytes.len() && bytes[idx + run] == b':' {
+                run += 1;
+            }
+            if run == 2 {
+                idx += 2;
+                continue;
+            }
+            last_end = Some(idx + run);
+            idx += run;
+            continue;
+        }
+        idx += 1;
+    }
+    last_end
+}
+
+// verus-boundary 7d34a0c334d0cde126616554086bd04c3cd8b912792ba683ba2f6b6eb9fa2083 mechanical: tokenizes a custom test-runner line slice into complete Unicode Rust path tokens (`alphanumeric`, `_`, and paired `::`), checking whether any token starts with a letter or `_` and whether any token matches `expect_test`.
+fn part_has_ident_word_and_matches(part: &str, expect_test: &str) -> (bool, bool) {
+    let bytes = part.as_bytes();
+    let mut idx = 0usize;
     let mut tok_start: Option<usize> = None;
+    let mut has_ident_word = false;
+    let mut matched = false;
     while idx < bytes.len() {
         if bytes[idx] == b':' {
             if idx + 1 < bytes.len() && bytes[idx + 1] == b':' {
@@ -1227,51 +1274,96 @@ fn segment_mentions_test_name_before_colon(segment: &str, expect_test: &str) -> 
                 continue;
             }
             if let Some(s) = tok_start.take() {
-                let tok = segment[s..idx].trim_matches(':');
-                if !tok.is_empty() && test_name_matches_expected(tok, expect_test) {
-                    return (true, true);
+                let tok = part[s..idx].trim_matches(':');
+                if !tok.is_empty() {
+                    if tok
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphabetic() || c == '_')
+                    {
+                        has_ident_word = true;
+                    }
+                    if test_name_matches_expected(tok, expect_test) {
+                        matched = true;
+                    }
                 }
             }
-            return (false, true);
+            idx += 1;
+            continue;
         }
-        let ch = segment[idx..].chars().next().unwrap_or('\0');
+        let ch = part[idx..].chars().next().unwrap_or('\0');
         if ch.is_alphanumeric() || ch == '_' {
             if tok_start.is_none() {
                 tok_start = Some(idx);
             }
         } else if let Some(s) = tok_start.take() {
-            let tok = segment[s..idx].trim_matches(':');
-            if !tok.is_empty() && test_name_matches_expected(tok, expect_test) {
-                return (true, false);
+            let tok = part[s..idx].trim_matches(':');
+            if !tok.is_empty() {
+                if tok
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() || c == '_')
+                {
+                    has_ident_word = true;
+                }
+                if test_name_matches_expected(tok, expect_test) {
+                    matched = true;
+                }
             }
         }
         idx += ch.len_utf8().max(1);
     }
     if let Some(s) = tok_start {
-        let tok = segment[s..].trim_matches(':');
-        if !tok.is_empty() && test_name_matches_expected(tok, expect_test) {
-            return (true, false);
+        let tok = part[s..].trim_matches(':');
+        if !tok.is_empty() {
+            if tok
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphabetic() || c == '_')
+            {
+                has_ident_word = true;
+            }
+            if test_name_matches_expected(tok, expect_test) {
+                matched = true;
+            }
         }
     }
-    (false, false)
+    (has_ident_word, matched)
 }
 
-// verus-boundary e81c84f97a2f016eb41d698d06c9a593059fff0817dc2374e17c27e80b935979 mechanical: splits a custom test-runner failure line around `pattern` and checks only the portion before the first single `:` outside `pattern` for a complete Rust path token matching `expect_test`.
+// verus-boundary 93542f5fad55ca7dfe00c375c595fdf372bad2be309feb1702eaf90aa7ba56da mechanical: splits a custom test-runner failure line around `pattern`, extracts the candidate name slices before and after `pattern` bounded by single `:` delimiters, and checks whether either slice mentions `expect_test`.
 fn custom_line_mentions_test_name(line: &str, pattern: &str, expect_test: &str) -> bool {
     let Some(pat_idx) = line.find(pattern) else {
         return false;
     };
-    let (before_matched, before_saw_colon) =
-        segment_mentions_test_name_before_colon(&line[..pat_idx], expect_test);
-    if before_matched {
+    let before_trimmed = line[..pat_idx].trim_end();
+    let before_no_colon = if before_trimmed.ends_with(':') && !before_trimmed.ends_with("::") {
+        &before_trimmed[..before_trimmed.len() - 1]
+    } else {
+        before_trimmed
+    };
+    let part1 = match last_single_colon_end(before_no_colon) {
+        Some(start) => &before_no_colon[start..],
+        None => before_no_colon,
+    };
+    let (part1_has_ident, part1_matched) = part_has_ident_word_and_matches(part1, expect_test);
+    if part1_matched {
         return true;
     }
-    if before_saw_colon {
-        return false;
-    }
-    let after = &line[pat_idx + pattern.len()..];
-    let (after_matched, _) = segment_mentions_test_name_before_colon(after, expect_test);
-    after_matched
+
+    let after_raw = &line[pat_idx + pattern.len()..];
+    let after_start =
+        if !part1_has_ident && after_raw.starts_with(':') && !after_raw.starts_with("::") {
+            &after_raw[1..]
+        } else {
+            after_raw
+        };
+    let part2 = match first_single_colon_index(after_start) {
+        Some(end) => &after_start[..end],
+        None => after_start,
+    };
+    let (_, part2_matched) = part_has_ident_word_and_matches(part2, expect_test);
+    part2_matched
 }
 
 #[derive(Default)]

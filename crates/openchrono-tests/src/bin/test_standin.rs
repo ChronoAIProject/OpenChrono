@@ -458,11 +458,19 @@ fn run_rehearse_curl(cfg: &Value, args: &[String]) -> ExitCode {
 
     let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
 
+    const ACCOUNT_ID: &str = "11111111-1111-4111-8111-111111111111";
+    const OTHER_ACCOUNT_ID: &str = "22222222-2222-4222-8222-222222222222";
+
     if method == "GET" && url.ends_with("/api/v1/account") {
         let can_dep = cmode != "account_cannot_deploy";
         let is_adm = cmode == "account_is_admin";
-        let body = json!({"can_deploy": can_dep, "is_admin": is_adm}).to_string();
-        fs::write(&out_path, body).unwrap();
+        let mut body = json!({"can_deploy": can_dep, "is_admin": is_adm});
+        if cmode == "account_subject_blank" {
+            body["subject"] = json!("   ");
+        } else if cmode != "account_subject_missing" {
+            body["subject"] = json!(ACCOUNT_ID);
+        }
+        fs::write(&out_path, body.to_string()).unwrap();
         print!("200");
         return ExitCode::SUCCESS;
     }
@@ -491,11 +499,11 @@ fn run_rehearse_curl(cfg: &Value, args: &[String]) -> ExitCode {
         } else {
             let fgen = if cmode == "final_gen_bad" { 1 } else { 2 };
             let fowner = if cmode == "final_owner_bad" {
-                "person:other-user"
+                OTHER_ACCOUNT_ID
             } else if cmode == "owner_wrong_org_in_both" {
                 "org:unrelated"
             } else {
-                "person:dev-user"
+                ACCOUNT_ID
             };
             let fproj = if cmode == "final_project_bad" {
                 "other"
@@ -582,8 +590,10 @@ fn run_rehearse_curl(cfg: &Value, args: &[String]) -> ExitCode {
             body["owner"] = json!("   ");
         } else if cmode == "owner_wrong_org_in_both" {
             body["owner"] = json!("org:unrelated");
+        } else if cmode == "created_owner_bad" {
+            body["owner"] = json!(OTHER_ACCOUNT_ID);
         } else if cmode != "owner_missing_in_both" && cmode != "created_owner_missing" {
-            body["owner"] = json!("person:dev-user");
+            body["owner"] = json!(ACCOUNT_ID);
         }
         fs::write(&out_path, body.to_string()).unwrap();
         print!("201");

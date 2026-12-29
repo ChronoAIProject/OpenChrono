@@ -21,7 +21,6 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 const USAGE: &str = "Usage: openchrono rehearse <--plan CD_CHECKOUT | --run CD_CHECKOUT PUBLIC_GHCR_IMAGE@sha256:DIGEST>";
-pub const REHEARSAL_EXPECTED_OWNER: &str = "person:dev-user";
 
 const LOCAL_OVERRIDE_YAML: &str = "services:\n  fake-idp:\n    ports: !override [\"127.0.0.1::9000\"]\n  mongo:\n    ports: !reset []\n  chrono-cd:\n    ports: !override [\"127.0.0.1::8080\"]\n";
 
@@ -928,7 +927,7 @@ fn send_rehearsal_request(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-// verus-boundary 98439afd253c1d70679e5d8728cdd7708d416b90fc4ef0b30e598ff5a365f9b0 Validates local Unix-socket Docker context via verified_receipts::admit_local_docker_context, Buildx builder, Compose isolation model, readiness via verified_receipts::admit_rehearsal_readiness, pre-write account/not-found checks via verified_receipts::admit_rehearsal_pre_write, optimistic-concurrency exchange via verified_receipts::admit_rehearsal_exchange, and explicit `docker compose down` cleanup.
+// verus-boundary 4fdbed0c6160f1c5ac12eeb0e676e51c28c7d69521589126173abf80f4fba4b0 Validates local Unix-socket Docker context via verified_receipts::admit_local_docker_context, Buildx builder, Compose isolation model, readiness via verified_receipts::admit_rehearsal_readiness, pre-write account/not-found checks via verified_receipts::admit_rehearsal_pre_write, optimistic-concurrency exchange via verified_receipts::admit_rehearsal_exchange, and explicit `docker compose down` cleanup.
 pub fn execute_rehearsal_with_tools(
     checkout_arg: &Path,
     run_image: Option<&str>,
@@ -1280,6 +1279,11 @@ pub fn execute_rehearsal_with_tools(
         let target = "projects/rehearsal/apps/preview";
         let account = expect_http("200", "GET", "account", "account", &[])?;
         let missing = expect_http("404", "GET", target, "missing", &[])?;
+        let account_subject_opt = account
+            .get("subject")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty());
+        let account_subject_nonempty = account_subject_opt.is_some();
         let account_can_deploy = account.get("can_deploy") == Some(&Value::Bool(true));
         let account_not_admin = account.get("is_admin") == Some(&Value::Bool(false));
         let missing_is_app_not_found =
@@ -1287,6 +1291,7 @@ pub fn execute_rehearsal_with_tools(
         if !admit_rehearsal_pre_write(
             account_can_deploy,
             account_not_admin,
+            account_subject_nonempty,
             missing_is_app_not_found,
         ) {
             return Err(
@@ -1345,16 +1350,17 @@ pub fn execute_rehearsal_with_tools(
             .map(str::to_owned);
         let pods_opt = status_val["services"]["web"]["pods"].as_array();
 
-        let created_owner_matches =
-            created.get("owner").and_then(Value::as_str) == Some(REHEARSAL_EXPECTED_OWNER);
-        let final_owner_matches =
-            final_val.get("owner").and_then(Value::as_str) == Some(REHEARSAL_EXPECTED_OWNER);
+        let created_owner_matches = account_subject_opt.is_some()
+            && created.get("owner").and_then(Value::as_str) == account_subject_opt;
+        let final_owner_matches = account_subject_opt.is_some()
+            && final_val.get("owner").and_then(Value::as_str) == account_subject_opt;
         let ex_facts = RehearsalExchangeFacts {
             account_can_deploy,
             account_not_admin,
+            account_subject_nonempty,
             missing_is_app_not_found,
             created_gen_is_1: created.get("generation").and_then(Value::as_i64) == Some(1),
-            created_owner_matches_personal_account: created_owner_matches,
+            created_owner_matches_account_subject: created_owner_matches,
             created_project_matches: created.get("project").and_then(Value::as_str)
                 == Some("rehearsal"),
             created_name_matches: created.get("name").and_then(Value::as_str) == Some("preview"),
@@ -1362,7 +1368,7 @@ pub fn execute_rehearsal_with_tools(
             stale_is_stale_generation: stale.get("error").and_then(Value::as_str)
                 == Some("stale_generation"),
             final_gen_is_2: final_val.get("generation").and_then(Value::as_i64) == Some(2),
-            final_owner_matches_personal_account: final_owner_matches,
+            final_owner_matches_account_subject: final_owner_matches,
             final_project_matches: final_val.get("project").and_then(Value::as_str)
                 == Some("rehearsal"),
             final_name_matches: final_val.get("name").and_then(Value::as_str) == Some("preview"),

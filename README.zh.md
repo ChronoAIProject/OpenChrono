@@ -32,9 +32,9 @@
 | **Antigravity (`agy`)** | 执行 `agy plugin install https://github.com/ChronoAIProject/OpenChrono`（或本地目录 `agy plugin install /path/to/OpenChrono`） |
 | **其他支持插件的 Agent Harness** | 直接读取仓库根目录遵循 Agent Plugins 1.0.0 标准的 `plugin.json` |
 
-### 安装指定已发布版本（`v0.5.1`）
+### 安装指定已发布版本（`plugin-v0.5.1` / CLI `v0.5.1`）
 
-1. **锁定已发布的插件标签版本**：检出附注发布标签（`git clone --branch v0.5.1 --depth 1 https://github.com/ChronoAIProject/OpenChrono.git`），将客户端指向该本地检出目录（`claude --plugin-dir ./OpenChrono`、`agy plugin install ./OpenChrono`），或导出确定性独立压缩包（`mise exec -- openchrono kit export ./openchrono-v0.5.1.zip --root ./OpenChrono`）。
+1. **锁定已发布的插件标签版本**：检出附注插件标签（`git clone --branch plugin-v0.5.1 --depth 1 https://github.com/ChronoAIProject/OpenChrono.git`，打在已写入 `v0.5.1` CLI SHA-256 校验和的提交上），将客户端指向该本地检出目录（`claude --plugin-dir ./OpenChrono`、`agy plugin install ./OpenChrono`），或导出确定性独立压缩包（`mise exec -- openchrono kit export ./openchrono-plugin-v0.5.1.zip --root ./OpenChrono`）。
 2. **通过 `mise` 锁定已发布的 `openchrono` 二进制**（参见 [`skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml`](skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml) 与 [GitHub Releases](https://github.com/ChronoAIProject/OpenChrono/releases/tag/v0.5.1)）：
 
    ```toml

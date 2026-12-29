@@ -19,9 +19,10 @@ use openchrono::verified_platform::{
 };
 use openchrono::verified_receipts::{
     HarnessReportFacts, HarnessReportVerdict, LandedCheckFacts, LandedCheckVerdict, LandedPollStep,
-    LicenseInventoryFacts, OperationReceiptFacts, ReleasePublishFacts, ReleasePublishVerdict,
-    ReleaseTagFacts, ReleaseTagVerdict, TerminalExecutionFacts, admit_auto_merge_inputs,
-    admit_harness_report, admit_license_inventory, decide_landed_check_dispatch,
+    LicenseInventoryFacts, OperationReceiptFacts, PluginManifestFacts, PluginReleasePinFacts,
+    ReleasePublishFacts, ReleasePublishVerdict, ReleaseTagFacts, ReleaseTagVerdict,
+    TerminalExecutionFacts, admit_auto_merge_inputs, admit_harness_report, admit_license_inventory,
+    admit_plugin_manifests, admit_plugin_release_pins, decide_landed_check_dispatch,
     decide_landed_poll_step, decide_release_publish, decide_release_tag,
     is_admitted_profile_rel_path, is_git_commit_oid, is_loopback_host_port,
     is_operation_result_path, is_process_receipt_passing, is_untracked_artifact_allowed,
@@ -449,16 +450,70 @@ fn local_check_receipt_adjudication_distinguishes_passed_unverified_and_failed()
 
     assert_eq!(parse_release_tag("v0.5.0"), (true, false));
     assert_eq!(parse_release_tag("v0.5.1-rc.1"), (true, true));
+    assert_eq!(parse_release_tag("plugin-v0.5.1"), (false, false));
     assert_eq!(parse_release_tag("0.5.0"), (false, false));
     assert_eq!(parse_release_tag("v0.5"), (false, false));
     assert_eq!(parse_release_tag("v0.5.0-"), (false, false));
     assert_eq!(parse_release_tag("v0.5.0-rc/1"), (false, false));
 
+    let valid_manifests = PluginManifestFacts {
+        root_has_agent_plugins_schema: true,
+        root_has_nonempty_version: true,
+        root_name_is_openchrono: true,
+        claude_name_is_openchrono: true,
+        claude_omits_version: true,
+        claude_mp_single_plugin: true,
+        claude_mp_name_is_openchrono: true,
+        claude_mp_source_is_dot_slash: true,
+        claude_mp_omits_version: true,
+        codex_mp_single_plugin: true,
+        codex_mp_name_is_openchrono: true,
+        codex_mp_source_is_local_dot_slash: true,
+        codex_mp_omits_version: true,
+    };
+    assert!(admit_plugin_manifests(&valid_manifests));
+    let mut claude_has_ver = valid_manifests;
+    claude_has_ver.claude_omits_version = false;
+    assert!(!admit_plugin_manifests(&claude_has_ver));
+    let mut claude_mp_has_ver = valid_manifests;
+    claude_mp_has_ver.claude_mp_omits_version = false;
+    assert!(!admit_plugin_manifests(&claude_mp_has_ver));
+
+    let valid_pins = PluginReleasePinFacts {
+        sample_pin_valid: true,
+        readme_en_names_plugin_tag: true,
+        readme_zh_names_plugin_tag: true,
+        readme_en_avoids_binary_branch_clone: true,
+        readme_zh_avoids_binary_branch_clone: true,
+        readme_en_pins_match_sample: true,
+        readme_zh_pins_match_sample: true,
+        guideline_names_pinned_version: true,
+        sample_readme_names_pinned_version: true,
+        host_mise_matches_sample: true,
+        plugin_tag_required: true,
+        plugin_tag_present: true,
+        plugin_tag_is_annotated: true,
+        plugin_tag_pins_match_sample: true,
+    };
+    assert!(admit_plugin_release_pins(&valid_pins));
+    let mut untagged_during_pin_pr = valid_pins;
+    untagged_during_pin_pr.plugin_tag_required = false;
+    untagged_during_pin_pr.plugin_tag_present = false;
+    untagged_during_pin_pr.plugin_tag_is_annotated = false;
+    untagged_during_pin_pr.plugin_tag_pins_match_sample = false;
+    assert!(admit_plugin_release_pins(&untagged_during_pin_pr));
+    let mut missing_req_tag = valid_pins;
+    missing_req_tag.plugin_tag_present = false;
+    assert!(!admit_plugin_release_pins(&missing_req_tag));
+    let mut stale_tag = valid_pins;
+    stale_tag.plugin_tag_pins_match_sample = false;
+    assert!(!admit_plugin_release_pins(&stale_tag));
+
     let valid_tag_facts = ReleaseTagFacts {
         tag_format_valid: true,
         tag_is_prerelease: false,
         plugin_manifest_matches_tag: true,
-        claude_manifest_matches_tag: true,
+        claude_manifests_omit_version: true,
         crate_version_matches_tag: true,
         git_object_is_annotated_tag: true,
         head_oid_valid: true,

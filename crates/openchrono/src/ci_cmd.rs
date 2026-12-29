@@ -84,7 +84,7 @@ fn read_cargo_package_version(cargo_toml: &str) -> Option<String> {
     None
 }
 
-// verus-boundary d2e190c4395a46414ded4e81873053a1e0c28f8bf4ccba49f2ae3b09e88dc388 Validates release tag syntax via verified_receipts::parse_release_tag, checks manifest/crate versions, annotated tag object, `main` ancestry and GitHub `check` run status via verified_receipts::is_git_commit_oid, and delegates admission to verified_receipts::decide_release_tag.
+// verus-boundary 4cd07e3a2926b100ef3e6f7764a56301a25fc6d7a56a26a35f466a8782ccfc3d Validates release tag syntax via verified_receipts::parse_release_tag, checks manifest/crate versions, annotated tag object, `main` ancestry and GitHub `check` run status via verified_receipts::is_git_commit_oid, and delegates admission to verified_receipts::decide_release_tag.
 pub fn execute_release_tag(
     root: &Path,
     tag: &str,
@@ -96,23 +96,41 @@ pub fn execute_release_tag(
     let (tag_format_valid, tag_is_prerelease) = parse_release_tag(tag);
     let expected_ver = tag.strip_prefix('v').unwrap_or("");
 
-    let read_json_version = |rel: &str| -> Option<String> {
+    let read_json_obj = |rel: &str| -> Option<Value> {
         let txt = fs::read_to_string(root.join(rel)).ok()?;
         let val: Value = parse_json_strict(&txt).ok()?;
-        val.get("version")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
+        if val.is_object() { Some(val) } else { None }
     };
-    let manifest_ver = read_json_version("plugin.json");
-    let claude_ver = read_json_version(".claude-plugin/plugin.json");
+    let manifest_obj = read_json_obj("plugin.json");
+    let claude_obj = read_json_obj(".claude-plugin/plugin.json");
+    let claude_mp_obj = read_json_obj(".claude-plugin/marketplace.json");
+    let manifest_ver = manifest_obj
+        .as_ref()
+        .and_then(|v| v.get("version"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let claude_plugin_omits_ver = claude_obj
+        .as_ref()
+        .is_some_and(|v| v.get("version").is_none());
+    let claude_mp_omits_ver = claude_mp_obj.as_ref().is_some_and(|v| {
+        v.get("version").is_none()
+            && v.get("plugins")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.len() == 1
+                        && arr
+                            .first()
+                            .is_some_and(|p| p.is_object() && p.get("version").is_none())
+                })
+    });
     let crate_ver = fs::read_to_string(root.join("crates/openchrono/Cargo.toml"))
         .ok()
         .and_then(|t| read_cargo_package_version(&t));
 
     let plugin_manifest_matches_tag =
         tag_format_valid && manifest_ver.as_deref() == Some(expected_ver);
-    let claude_manifest_matches_tag =
-        tag_format_valid && claude_ver.as_deref() == Some(expected_ver);
+    let claude_manifests_omit_version =
+        tag_format_valid && claude_plugin_omits_ver && claude_mp_omits_ver;
     let crate_version_matches_tag = tag_format_valid && crate_ver.as_deref() == Some(expected_ver);
 
     let mut git_object_is_annotated_tag = false;
@@ -196,7 +214,7 @@ pub fn execute_release_tag(
         tag_format_valid,
         tag_is_prerelease,
         plugin_manifest_matches_tag,
-        claude_manifest_matches_tag,
+        claude_manifests_omit_version,
         crate_version_matches_tag,
         git_object_is_annotated_tag,
         head_oid_valid,
@@ -213,12 +231,12 @@ pub fn execute_release_tag(
                 return Err(format!("Invalid release tag format: {tag}"));
             }
             if !facts.plugin_manifest_matches_tag
-                || !facts.claude_manifest_matches_tag
+                || !facts.claude_manifests_omit_version
                 || !facts.crate_version_matches_tag
             {
                 return Err(format!(
-                    "Tag {tag} disagrees with manifest/crate versions ({:?} / {:?} / {:?})",
-                    manifest_ver, claude_ver, crate_ver
+                    "Tag {tag} disagrees with manifest/crate versions or Claude manifests still declare version ({:?} / claude_omits={} / {:?})",
+                    manifest_ver, claude_manifests_omit_version, crate_ver
                 ));
             }
             if !facts.git_object_is_annotated_tag {

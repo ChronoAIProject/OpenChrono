@@ -131,6 +131,15 @@
       "find": "        // Read-only seed mount invariant:\n        && f.seed_volume_is_read_only",
       "replace": "        // Read-only seed mount invariant:\n        && true",
       "expect_output": "postcondition not satisfied"
+    },
+    {
+      "id": "plugin-release-pin-tag-checksum-control",
+      "source": "crates/openchrono/src/verified_receipts.rs",
+      "root": "crates/openchrono/src/lib.rs",
+      "function": "admit_plugin_release_pins",
+      "find": "        && (!f.plugin_tag_present\n            || (f.plugin_tag_is_annotated && f.plugin_tag_pins_match_sample))",
+      "replace": "        && true",
+      "expect_output": "postcondition not satisfied"
     }
   ],
   "unit_mutants": [

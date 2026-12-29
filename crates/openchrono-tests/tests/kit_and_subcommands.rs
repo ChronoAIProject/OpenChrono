@@ -1415,6 +1415,7 @@ fn workflows_have_no_shell_branches_or_loops_and_ci_subcommands_enforce_all_fact
     let ops_md = fs::read_to_string(ws.join("guidelines/delivery-and-ops.md")).unwrap();
     assert!(ops_md.contains("dependabot_compatible_only: true"));
     assert!(ops_md.contains("GITHUB_TOKEN"));
+    assert!(ops_md.contains("plugin-vMAJOR.MINOR.PATCH"));
 
     // 3. `openchrono ci release-tag`: valid stable + prerelease tags and every single-fact refusal
     let tmp = tempfile::tempdir().unwrap();
@@ -1422,24 +1423,34 @@ fn workflows_have_no_shell_branches_or_loops_and_ci_subcommands_enforce_all_fact
     fs::create_dir_all(repo_root.join(".claude-plugin")).unwrap();
     fs::create_dir_all(repo_root.join("crates/openchrono")).unwrap();
 
-    let write_versions = |p_ver: &str, c_ver: &str, k_ver: &str| {
+    let write_versions = |p_ver: &str,
+                          claude_ver_opt: Option<&str>,
+                          mp_ver_opt: Option<&str>,
+                          k_ver: &str| {
         fs::write(
             repo_root.join("plugin.json"),
             format!("{{\"name\":\"openchrono\",\"version\":\"{p_ver}\"}}"),
         )
         .unwrap();
-        fs::write(
-            repo_root.join(".claude-plugin/plugin.json"),
-            format!("{{\"name\":\"openchrono\",\"version\":\"{c_ver}\"}}"),
-        )
-        .unwrap();
+        let claude_json = match claude_ver_opt {
+            Some(cv) => format!("{{\"name\":\"openchrono\",\"version\":\"{cv}\"}}"),
+            None => "{\"name\":\"openchrono\"}".to_owned(),
+        };
+        fs::write(repo_root.join(".claude-plugin/plugin.json"), claude_json).unwrap();
+        let mp_json = match mp_ver_opt {
+            Some(mv) => format!(
+                "{{\"name\":\"openchrono\",\"plugins\":[{{\"name\":\"openchrono\",\"version\":\"{mv}\",\"source\":\"./\"}}]}}"
+            ),
+            None => "{\"name\":\"openchrono\",\"plugins\":[{\"name\":\"openchrono\",\"source\":\"./\"}]}".to_owned(),
+        };
+        fs::write(repo_root.join(".claude-plugin/marketplace.json"), mp_json).unwrap();
         fs::write(
             repo_root.join("crates/openchrono/Cargo.toml"),
             format!("[package]\nname = \"openchrono\"\nversion = \"{k_ver}\"\n"),
         )
         .unwrap();
     };
-    write_versions("0.5.0", "0.5.0", "0.5.0");
+    write_versions("0.5.0", None, None, "0.5.0");
 
     let bin_dir = tmp.path().join("bins");
     fs::create_dir_all(&bin_dir).unwrap();
@@ -1562,7 +1573,7 @@ exit 1
             r#"{"check_runs":[{"name":"check","status":"completed","conclusion":"success"}]}"#,
         )
         .unwrap();
-        write_versions("0.5.0", "0.5.0", "0.5.0");
+        write_versions("0.5.0", None, None, "0.5.0");
     };
     reset_tag_state();
 
@@ -1579,7 +1590,7 @@ exit 1
     assert!(!pre);
     assert_eq!(fs::read_to_string(&gh_out).unwrap(), "prerelease=false\n");
 
-    write_versions("0.5.1-rc.1", "0.5.1-rc.1", "0.5.1-rc.1");
+    write_versions("0.5.1-rc.1", None, None, "0.5.1-rc.1");
     let pre_rc = execute_release_tag(
         &repo_root,
         "v0.5.1-rc.1",
@@ -1594,14 +1605,18 @@ exit 1
     // Every single-fact negative mutation on `execute_release_tag` must refuse
     for (label, mutate_fn) in [
         ("bad_tag", (&|| {}) as &dyn Fn()),
+        ("plugin_tag_rejected", &|| {}),
         ("plugin_json_mismatch", &|| {
-            write_versions("0.5.9", "0.5.0", "0.5.0")
+            write_versions("0.5.9", None, None, "0.5.0")
         }),
-        ("claude_plugin_mismatch", &|| {
-            write_versions("0.5.0", "0.5.9", "0.5.0")
+        ("claude_plugin_has_version", &|| {
+            write_versions("0.5.0", Some("0.5.0"), None, "0.5.0")
+        }),
+        ("claude_marketplace_has_version", &|| {
+            write_versions("0.5.0", None, Some("0.5.0"), "0.5.0")
         }),
         ("cargo_toml_mismatch", &|| {
-            write_versions("0.5.0", "0.5.0", "0.5.9")
+            write_versions("0.5.0", None, None, "0.5.9")
         }),
         ("lightweight_tag", &|| {
             fs::write(state_dir.join("tag_type"), "commit\n").unwrap();
@@ -1641,6 +1656,8 @@ exit 1
         mutate_fn();
         let tag_arg = if label == "bad_tag" {
             "0.5.0"
+        } else if label == "plugin_tag_rejected" {
+            "plugin-v0.5.0"
         } else {
             "v0.5.0"
         };
@@ -2377,9 +2394,9 @@ fn write_permission_workflow_jobs_build_base_commit_without_tokens_issue_37() {
 /// - `admit_local_docker_context::context_nonempty`: when `docker context show` outputs an empty
 ///   string, `execute_rehearsal_with_tools` skips `docker context inspect`, leaving
 ///   `inspect_ok == false`, `single_context_entry == false` and `host_is_unix_socket == false`.
-/// - `PluginManifestFacts::root_has_nonempty_version`: `claude_version_matches_root` requires
-///   `version_opt.is_some() && ...`, so an empty or missing `plugin.json` version also sets
-///   `claude_version_matches_root == false`.
+/// - `PluginManifestFacts`: `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and
+///   `plugins/marketplace.json` omit `version` so Claude Code tracks Git commit SHAs (#50), making
+///   `root_has_nonempty_version` independent of `claude_omits_version`.
 #[test]
 fn every_extracted_fact_in_rehearse_kit_and_verus_is_enforced_issue_34() {
     use std::os::unix::fs::PermissionsExt;
@@ -2801,16 +2818,34 @@ esac
                     v["name"] = json!("other")
                 });
             }),
-            ".claude-plugin/plugin.json must match",
+            ".claude-plugin/plugin.json must declare name",
         ),
         (
-            "claude_version_mismatch_root",
+            "claude_plugin_has_version",
             Box::new(|r| {
                 edit_manifest(r, ".claude-plugin/plugin.json", &|v| {
-                    v["version"] = json!("9.9.9")
+                    v["version"] = json!("0.5.1")
                 });
             }),
-            ".claude-plugin/plugin.json must match",
+            ".claude-plugin/plugin.json must declare name 'openchrono' and omit version",
+        ),
+        (
+            "claude_mp_has_version",
+            Box::new(|r| {
+                edit_manifest(r, ".claude-plugin/marketplace.json", &|v| {
+                    v["plugins"][0]["version"] = json!("0.5.1");
+                });
+            }),
+            ".claude-plugin/marketplace.json must omit version",
+        ),
+        (
+            "codex_mp_has_version",
+            Box::new(|r| {
+                edit_manifest(r, "plugins/marketplace.json", &|v| {
+                    v["plugins"][0]["version"] = json!("0.5.1");
+                });
+            }),
+            "plugins/marketplace.json must omit version",
         ),
         (
             "claude_mp_two_plugins",
@@ -3478,4 +3513,289 @@ exit 1
         err_wf2.contains("gh workflow run check.yml failed"),
         "got: {err_wf2}"
     );
+}
+
+#[test]
+fn plugin_release_pins_and_annotated_plugin_tag_enforce_all_14_facts_issue_50() {
+    let ws = workspace_root();
+    let sample_rel =
+        "skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml";
+    let sample_readme_rel = "skills/verify/examples/chrono-harness-backend/README.md";
+    let host_mise_src = fs::read_to_string(ws.join(".config/mise/conf.d/openchrono.toml")).unwrap();
+
+    // 1. Static & host-mise single-fact mutations (facts 1..=10 of `PluginReleasePinFacts`).
+    type PinMutator = (&'static str, Box<dyn Fn(&Path)>, &'static str);
+    let pin_mutations: Vec<PinMutator> = vec![
+        (
+            "sample_pin_identical_platform_shas",
+            Box::new(move |r| {
+                // Make linux and macos share the exact same sha256 across all files so ONLY
+                // `sample_pin_valid` (`linux_sha256 != macos_sha256`) fails.
+                let mac_sha =
+                    "sha256:2fd85d9bca52aac70896d6a403cf0b6e53173ed1700870f0d8a201bda982f7ff";
+                let lin_sha =
+                    "sha256:2e790af4161e2cebe9da8681881bf27a884aba5b1bde1ec5b69eccb2d0c61afb";
+                for rel in [sample_rel, "README.md", "README.zh.md"] {
+                    let p = r.join(rel);
+                    let t = fs::read_to_string(&p).unwrap().replace(mac_sha, lin_sha);
+                    fs::write(&p, t).unwrap();
+                }
+            }),
+            "invalid version, release URLs or distinct SHA-256 checksums",
+        ),
+        (
+            "readme_en_missing_plugin_tag",
+            Box::new(|r| {
+                let p = r.join("README.md");
+                let t = fs::read_to_string(&p)
+                    .unwrap()
+                    .replace("--branch plugin-v0.5.1 ", "--branch main ");
+                fs::write(&p, t).unwrap();
+            }),
+            "README.md must clone `--branch plugin-v0.5.1`",
+        ),
+        (
+            "readme_zh_missing_plugin_tag",
+            Box::new(|r| {
+                let p = r.join("README.zh.md");
+                let t = fs::read_to_string(&p)
+                    .unwrap()
+                    .replace("--branch plugin-v0.5.1 ", "--branch main ");
+                fs::write(&p, t).unwrap();
+            }),
+            "README.zh.md must clone `--branch plugin-v0.5.1`",
+        ),
+        (
+            "readme_en_binary_branch_clone",
+            Box::new(|r| {
+                let p = r.join("README.md");
+                let mut t = fs::read_to_string(&p).unwrap();
+                t.push_str("\n<!-- bad legacy example: git clone --branch v0.5.1 -->\n");
+                fs::write(&p, t).unwrap();
+            }),
+            "README.md must clone `--branch plugin-v0.5.1` rather than `--branch v*`",
+        ),
+        (
+            "readme_zh_binary_branch_clone",
+            Box::new(|r| {
+                let p = r.join("README.zh.md");
+                let mut t = fs::read_to_string(&p).unwrap();
+                t.push_str("\n<!-- bad legacy example: git clone --branch v0.5.1 -->\n");
+                fs::write(&p, t).unwrap();
+            }),
+            "README.zh.md must clone `--branch plugin-v0.5.1` rather than `--branch v*`",
+        ),
+        (
+            "readme_en_checksum_mismatch",
+            Box::new(|r| {
+                let p = r.join("README.md");
+                let t = fs::read_to_string(&p).unwrap().replace(
+                    "sha256:2e790af4161e2cebe9da8681881bf27a884aba5b1bde1ec5b69eccb2d0c61afb",
+                    "sha256:00000000161e2cebe9da8681881bf27a884aba5b1bde1ec5b69eccb2d0c61afb",
+                );
+                fs::write(&p, t).unwrap();
+            }),
+            "README.md release version/URLs/checksums do not match",
+        ),
+        (
+            "readme_zh_checksum_mismatch",
+            Box::new(|r| {
+                let p = r.join("README.zh.md");
+                let t = fs::read_to_string(&p).unwrap().replace(
+                    "sha256:2fd85d9bca52aac70896d6a403cf0b6e53173ed1700870f0d8a201bda982f7ff",
+                    "sha256:00000000ca52aac70896d6a403cf0b6e53173ed1700870f0d8a201bda982f7ff",
+                );
+                fs::write(&p, t).unwrap();
+            }),
+            "README.zh.md release version/URLs/checksums do not match",
+        ),
+        (
+            "guideline_version_mismatch",
+            Box::new(|r| {
+                let p = r.join("guidelines/chrono-harness-ci.md");
+                let t = fs::read_to_string(&p)
+                    .unwrap()
+                    .replace("`http:openchrono` `v0.5.1`", "`http:openchrono` `v0.5.0`");
+                fs::write(&p, t).unwrap();
+            }),
+            "guidelines/chrono-harness-ci.md must name `http:openchrono` `v0.5.1`",
+        ),
+        (
+            "sample_readme_version_mismatch",
+            Box::new(move |r| {
+                let p = r.join(sample_readme_rel);
+                let t = fs::read_to_string(&p)
+                    .unwrap()
+                    .replace("`http:openchrono` `v0.5.1`", "`http:openchrono` `v0.5.0`");
+                fs::write(&p, t).unwrap();
+            }),
+            "README.md must name `http:openchrono` `v0.5.1`",
+        ),
+        (
+            "host_mise_comment_mismatch",
+            Box::new(move |r| {
+                let host_path = r.join(".config/mise/conf.d/openchrono.toml");
+                fs::create_dir_all(host_path.parent().unwrap()).unwrap();
+                let bad_host = host_mise_src.replace(
+                    "sha256:2e790af4161e2cebe9da8681881bf27a884aba5b1bde1ec5b69eccb2d0c61afb",
+                    "sha256:ffffffff161e2cebe9da8681881bf27a884aba5b1bde1ec5b69eccb2d0c61afb",
+                );
+                fs::write(host_path, bad_host).unwrap();
+            }),
+            "commented reference pins do not match",
+        ),
+    ];
+
+    for (label, mutate_fn, expected_msg) in &pin_mutations {
+        let (_tmp_p, p_root) = clone_plugin_to_temp();
+        mutate_fn(&p_root);
+        let err =
+            check_checkout(&p_root).expect_err(&format!("release pin mutation {label} must fail"));
+        assert!(
+            err.contains(expected_msg),
+            "mutation {label} expected '{expected_msg}', got: {err}"
+        );
+    }
+
+    // 2. Git tag invariants (facts 11..=14 of `PluginReleasePinFacts`):
+    //    Build a synthetic Git history with commit C0 (old 0.5.0 pins + binary tag `v0.5.1`),
+    //    commit C1 (new 0.5.1 pins + `plugin-v0.5.1` reference), and commit C2 (subsequent commit).
+    let (_tmp_g, g_root) = clone_plugin_to_temp();
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&g_root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    // Save C1 valid 0.5.1 files, then write stale 0.5.0 pins for C0 (reproducing `v0.5.1` tagged
+    // before checksum PR #45 landed!).
+    let valid_sample = fs::read_to_string(g_root.join(sample_rel)).unwrap();
+    let valid_en = fs::read_to_string(g_root.join("README.md")).unwrap();
+    let valid_zh = fs::read_to_string(g_root.join("README.zh.md")).unwrap();
+    let stale_sample = valid_sample.replace("0.5.1", "0.5.0");
+    let stale_en = valid_en
+        .replace("plugin-v0.5.1", "plugin-v0.5.0")
+        .replace("0.5.1", "0.5.0");
+    let stale_zh = valid_zh
+        .replace("plugin-v0.5.1", "plugin-v0.5.0")
+        .replace("0.5.1", "0.5.0");
+    fs::write(g_root.join(sample_rel), &stale_sample).unwrap();
+    fs::write(g_root.join("README.md"), &stale_en).unwrap();
+    fs::write(g_root.join("README.zh.md"), &stale_zh).unwrap();
+    let c0_sha = commit_temp_repo(&g_root);
+    run_git(&[
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=example@example.invalid",
+        "tag",
+        "-a",
+        "v0.5.1",
+        &c0_sha,
+        "-m",
+        "Binary release v0.5.1 before checksum PR",
+    ]);
+
+    // C1: checksum PR commit updating pins to 0.5.1 (`HEAD^1` is C0 with 0.5.0, so `plugin_tag_required`
+    // is `false` on C1 before `plugin-v0.5.1` is tagged!).
+    fs::write(g_root.join(sample_rel), &valid_sample).unwrap();
+    fs::write(g_root.join("README.md"), &valid_en).unwrap();
+    fs::write(g_root.join("README.zh.md"), &valid_zh).unwrap();
+    run_git(&["add", "-A"]);
+    run_git(&[
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=example@example.invalid",
+        "commit",
+        "--no-gpg-sign",
+        "-q",
+        "-m",
+        "Pin v0.5.1 checksums",
+    ]);
+    check_checkout(&g_root)
+        .expect("checksum-pinning commit C1 must pass before plugin-v0.5.1 exists");
+
+    // C2: a follow-up commit after C1 (`HEAD^1` is C1 which already pinned 0.5.1 while `v0.5.1` exists,
+    // so `plugin_tag_required` is now `true`!).
+    let mut en_c2 = valid_en.clone();
+    en_c2.push('\n');
+    fs::write(g_root.join("README.md"), &en_c2).unwrap();
+    run_git(&["add", "README.md"]);
+    run_git(&[
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=example@example.invalid",
+        "commit",
+        "--no-gpg-sign",
+        "-q",
+        "-m",
+        "Follow-up commit C2",
+    ]);
+
+    // Fact 11/12: `plugin_tag_required == true && plugin_tag_present == false` -> refused!
+    let err_missing_tag = check_checkout(&g_root)
+        .expect_err("follow-up commit after checksum PR must fail if plugin-v0.5.1 was forgotten");
+    assert!(
+        err_missing_tag.contains("Missing annotated Git tag `plugin-v0.5.1`"),
+        "got: {err_missing_tag}"
+    );
+
+    // Fact 13: lightweight `plugin-v0.5.1` on valid C1 (`plugin_tag_is_annotated == false`) -> refused!
+    run_git(&["tag", "plugin-v0.5.1", "HEAD^1"]);
+    let err_lightweight =
+        check_checkout(&g_root).expect_err("lightweight plugin-v0.5.1 must be refused");
+    assert!(
+        err_lightweight.contains("must be an annotated tag object"),
+        "got: {err_lightweight}"
+    );
+    run_git(&["tag", "-d", "plugin-v0.5.1"]);
+
+    // Fact 14: annotated `plugin-v0.5.1` pointing at C0 (`0.5.0` checksums! Exact #50 bug!) -> refused!
+    run_git(&[
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=example@example.invalid",
+        "tag",
+        "-a",
+        "plugin-v0.5.1",
+        &c0_sha,
+        "-m",
+        "Mis-pointed plugin tag with stale 0.5.0 checksums",
+    ]);
+    let err_stale_tag = check_checkout(&g_root)
+        .expect_err("annotated plugin-v0.5.1 with stale 0.5.0 checksums must be refused");
+    assert!(
+        err_stale_tag
+            .contains("does not contain valid manifests and matching `v0.5.1` CLI checksums"),
+        "got: {err_stale_tag}"
+    );
+    run_git(&["tag", "-d", "plugin-v0.5.1"]);
+
+    // Positive: annotated `plugin-v0.5.1` pointing at C1 (matching `v0.5.1` checksums!) -> passes!
+    run_git(&[
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=example@example.invalid",
+        "tag",
+        "-a",
+        "plugin-v0.5.1",
+        "HEAD^1",
+        "-m",
+        "OpenChrono plugin v0.5.1",
+    ]);
+    check_checkout(&g_root)
+        .expect("valid annotated plugin-v0.5.1 with matching checksums must pass");
 }

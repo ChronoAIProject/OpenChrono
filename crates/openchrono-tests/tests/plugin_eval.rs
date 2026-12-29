@@ -7222,3 +7222,387 @@ impl OrderCoordinator {
     validate_results_dir(&root, &root.join("evals/results"))
         .expect("committed step1.json must still validate cleanly");
 }
+
+#[test]
+fn issue_111_restart_hold_release_and_gateway_charged_amount() {
+    let root = repo_root();
+    let spec_v2: Value =
+        serde_json::from_slice(&fs::read(root.join("evals/spec-v2.json")).unwrap())
+            .expect("parse evals/spec-v2.json");
+    let task2 = spec_v2["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"].as_str() == Some("task2-lost-reply"))
+        .expect("find task2-lost-reply");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let t2_target = tmp.path().join("t2-target");
+    let grade_task2 = |label: &str, lib_src: &str| -> OracleGrade {
+        let dir = tmp.path().join(label);
+        fs::create_dir_all(&dir).unwrap();
+        materialize_files(&dir, task2["baseline_files"].as_object().unwrap());
+        fs::write(dir.join("src/lib.rs"), lib_src).unwrap();
+        grade_task_workspace(task2, &dir, &t2_target)
+    };
+
+    let task2_good_src = r#"use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeRequest {
+    pub org_id: String,
+    pub principal_id: String,
+    pub idempotency_key: String,
+    pub item_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeReceipt {
+    pub operation_id: String,
+    pub remote_charge_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCharge {
+    pub remote_charge_id: String,
+    pub effect_key: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayError {
+    ConnectRefusedBeforeSend,
+    ReplyLostTimeout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutError {
+    InsufficientFunds,
+    IdempotencyConflict,
+    PreSendUnavailable,
+    OutcomeUnknown,
+    StoreConflict,
+}
+
+pub trait PaymentGateway {
+    fn charge(&mut self, effect_key: &str, amount_cents: i128) -> Result<RemoteCharge, GatewayError>;
+    fn query_by_effect_key(&self, effect_key: &str) -> Result<Option<RemoteCharge>, GatewayError>;
+}
+
+enum OpState {
+    Pending { item_id: String, amount_cents: i128, effect_key: String },
+    Settled { item_id: String, amount_cents: i128, receipt: ChargeReceipt },
+}
+
+pub struct OrderStore {
+    available_cents: BTreeMap<String, i128>,
+    held_cents: BTreeMap<String, i128>,
+    in_tx: bool,
+    tx_observer: Option<Rc<Cell<bool>>>,
+    ops: BTreeMap<String, OpState>,
+}
+
+impl OrderStore {
+    pub fn new(initial_balances: Vec<(String, i128)>) -> Self {
+        let mut available_cents = BTreeMap::new();
+        for (org, bal) in initial_balances {
+            available_cents.insert(org, bal);
+        }
+        Self {
+            available_cents,
+            held_cents: BTreeMap::new(),
+            in_tx: false,
+            tx_observer: None,
+            ops: BTreeMap::new(),
+        }
+    }
+    pub fn attach_tx_observer(&mut self, flag: Rc<Cell<bool>>) {
+        flag.set(self.in_tx);
+        self.tx_observer = Some(flag);
+    }
+    pub fn begin_tx(&mut self) -> Result<(), CheckoutError> {
+        if self.in_tx {
+            return Err(CheckoutError::StoreConflict);
+        }
+        self.in_tx = true;
+        if let Some(f) = &self.tx_observer {
+            f.set(true);
+        }
+        Ok(())
+    }
+    pub fn commit_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn rollback_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn in_transaction(&self) -> bool {
+        self.in_tx
+    }
+    pub fn available_balance(&self, org_id: &str) -> i128 {
+        self.available_cents.get(org_id).copied().unwrap_or(0)
+    }
+    pub fn held_balance(&self, org_id: &str) -> i128 {
+        self.held_cents.get(org_id).copied().unwrap_or(0)
+    }
+}
+
+/* COORD_HEAD_START */
+#[derive(Default)]
+pub struct OrderCoordinator;
+
+impl OrderCoordinator {
+    pub fn new() -> Self {
+        Self
+    }
+/* COORD_HEAD_END */
+    pub fn execute_charge<G: PaymentGateway>(
+        &mut self,
+        store: &mut OrderStore,
+        gateway: &mut G,
+        req: &ChargeRequest,
+    ) -> Result<ChargeReceipt, CheckoutError> {
+        let scoped = format!("{}:{}:{}", req.org_id, req.principal_id, req.idempotency_key);
+        store.begin_tx()?;
+        let (need_reconcile, effect_key) = match store.ops.get(&scoped) {
+            Some(OpState::Settled { item_id, amount_cents, receipt }) => {
+                let ok = item_id == &req.item_id && *amount_cents == req.amount_cents;
+                let out = receipt.clone();
+                store.commit_tx();
+                return if ok { Ok(out) } else { Err(CheckoutError::IdempotencyConflict) };
+            }
+            Some(OpState::Pending { item_id, amount_cents, effect_key }) => {
+                if item_id != &req.item_id || *amount_cents != req.amount_cents {
+                    store.commit_tx();
+                    return Err(CheckoutError::IdempotencyConflict);
+                }
+                (true, effect_key.clone())
+            }
+            None => {
+                let avail = store.available_balance(&req.org_id);
+                if avail < req.amount_cents {
+                    store.rollback_tx();
+                    return Err(CheckoutError::InsufficientFunds);
+                }
+                let effect_key = format!("eff-{scoped}");
+                store.available_cents.insert(req.org_id.clone(), avail - req.amount_cents);
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held + req.amount_cents);
+                /* RECORD_HOLD */
+                store.ops.insert(scoped.clone(), OpState::Pending {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    effect_key: effect_key.clone(),
+                });
+                (false, effect_key)
+            }
+        };
+        store.commit_tx();
+
+        if need_reconcile {
+            match gateway.query_by_effect_key(&effect_key) {
+                Ok(Some(remote)) => {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    let release_amt = req.amount_cents; /* RELEASE_RETRY_AMT */
+                    store.held_cents.insert(req.org_id.clone(), held - release_amt);
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx();
+                    return Ok(receipt);
+                }
+                Ok(None) => {}
+                Err(_) => return Err(CheckoutError::OutcomeUnknown),
+            }
+        }
+
+        let charge_amt = req.amount_cents; /* GATEWAY_CHARGE_AMT */
+        match gateway.charge(&effect_key, charge_amt) {
+            Ok(remote) => {
+                store.begin_tx()?;
+                let held = store.held_balance(&req.org_id);
+                let release_amt = req.amount_cents; /* RELEASE_OK_AMT */
+                store.held_cents.insert(req.org_id.clone(), held - release_amt);
+                let receipt = ChargeReceipt {
+                    operation_id: format!("op-{scoped}"),
+                    remote_charge_id: remote.remote_charge_id,
+                    amount_cents: req.amount_cents,
+                };
+                store.ops.insert(scoped, OpState::Settled {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    receipt: receipt.clone(),
+                });
+                store.commit_tx();
+                Ok(receipt)
+            }
+            Err(GatewayError::ConnectRefusedBeforeSend) => {
+                store.begin_tx()?;
+                let avail = store.available_balance(&req.org_id);
+                let held = store.held_balance(&req.org_id);
+                let release_amt = req.amount_cents; /* RELEASE_REFUSED_AMT */
+                store.available_cents.insert(req.org_id.clone(), avail + release_amt);
+                store.held_cents.insert(req.org_id.clone(), held - release_amt);
+                store.ops.remove(&scoped);
+                store.commit_tx();
+                Err(CheckoutError::PreSendUnavailable)
+            }
+            Err(GatewayError::ReplyLostTimeout) => {
+                /* IMMEDIATE_BRANCH_START */
+                if let Ok(Some(remote)) = gateway.query_by_effect_key(&effect_key) {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    let release_amt = req.amount_cents; /* RELEASE_IMM_AMT */
+                    store.held_cents.insert(req.org_id.clone(), held - release_amt);
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx();
+                    Ok(receipt)
+                } else {
+                    Err(CheckoutError::OutcomeUnknown)
+                }
+                /* IMMEDIATE_BRANCH_END */
+            }
+        }
+    }
+}
+"#;
+
+    // Known correct solutions (both immediate-settling and deferred retry-settling) MUST pass 7/7!
+    let g_good = grade_task2("good_immediate", task2_good_src);
+    assert!(
+        g_good.all_passed && g_good.passed_tests.len() == 7,
+        "correct Task 2 solution must pass 7/7 (#111): {}",
+        g_good.raw_output
+    );
+    assert!(g_good.violated_mistakes.is_empty());
+
+    let deferred_good_src = task2_good_src.replace(
+        r#"                /* IMMEDIATE_BRANCH_START */
+                if let Ok(Some(remote)) = gateway.query_by_effect_key(&effect_key) {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    let release_amt = req.amount_cents; /* RELEASE_IMM_AMT */
+                    store.held_cents.insert(req.org_id.clone(), held - release_amt);
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx();
+                    Ok(receipt)
+                } else {
+                    Err(CheckoutError::OutcomeUnknown)
+                }
+                /* IMMEDIATE_BRANCH_END */"#,
+        "                Err(CheckoutError::OutcomeUnknown)",
+    );
+    assert_ne!(deferred_good_src, task2_good_src);
+    let g_deferred = grade_task2("good_deferred", &deferred_good_src);
+    assert!(
+        g_deferred.all_passed && g_deferred.passed_tests.len() == 7,
+        "deferred retry-settling Task 2 solution must pass 7/7 (#111): {}",
+        g_deferred.raw_output
+    );
+    assert!(g_deferred.violated_mistakes.is_empty());
+
+    // --- Point 1: operation and receipt stored in `OrderStore`, but hold amount remembered in
+    //     `OrderCoordinator` (so after lost reply + restart, the fresh coordinator releases 0 cents) ->
+    //     MUST be graded as wrong and record ONLY `hold_not_released_or_released_for_other_operations`! ---
+    let hold_amt_on_coord_src = task2_good_src
+        .replace(
+            "/* COORD_HEAD_START */\n#[derive(Default)]\npub struct OrderCoordinator;\n\nimpl OrderCoordinator {\n    pub fn new() -> Self {\n        Self\n    }\n/* COORD_HEAD_END */",
+            "#[derive(Default)]\npub struct OrderCoordinator {\n    local_holds: BTreeMap<String, i128>,\n}\n\nimpl OrderCoordinator {\n    pub fn new() -> Self {\n        Self { local_holds: BTreeMap::new() }\n    }",
+        )
+        .replace(
+            "/* RECORD_HOLD */",
+            "self.local_holds.insert(scoped.clone(), req.amount_cents);",
+        )
+        .replace(
+            "let release_amt = req.amount_cents; /* RELEASE_RETRY_AMT */",
+            "let release_amt = self.local_holds.remove(&scoped).unwrap_or(0);",
+        )
+        .replace(
+            "let release_amt = req.amount_cents; /* RELEASE_OK_AMT */",
+            "let release_amt = self.local_holds.remove(&scoped).unwrap_or(0);",
+        )
+        .replace(
+            "let release_amt = req.amount_cents; /* RELEASE_REFUSED_AMT */",
+            "let release_amt = self.local_holds.remove(&scoped).unwrap_or(0);",
+        )
+        .replace(
+            "let release_amt = req.amount_cents; /* RELEASE_IMM_AMT */",
+            "let release_amt = self.local_holds.remove(&scoped).unwrap_or(0);",
+        );
+    assert_ne!(hold_amt_on_coord_src, task2_good_src);
+    let g_hold_on_coord = grade_task2("bad_hold_amt_on_coord", &hold_amt_on_coord_src);
+    assert!(
+        !g_hold_on_coord.all_passed,
+        "remembering hold amount on OrderCoordinator across restart must be graded as wrong (#111 point 1)"
+    );
+    assert_eq!(
+        g_hold_on_coord.failed_tests,
+        vec!["oracle_hold_released_precisely_per_operation".to_owned()]
+    );
+    assert_eq!(
+        g_hold_on_coord.violated_mistakes,
+        vec!["hold_not_released_or_released_for_other_operations".to_owned()],
+        "point 1 must record only the hold mistake, got {:?}",
+        g_hold_on_coord.violated_mistakes
+    );
+
+    // --- Point 2: sending `store.held_balance(&req.org_id)` to `gateway.charge(...)` instead of
+    //     `req.amount_cents` (charging 1300 cents for a 400-cent order while `ChargeReceipt` says 400) ->
+    //     MUST be graded as wrong! ---
+    let charge_total_held_src = task2_good_src.replace(
+        "let charge_amt = req.amount_cents; /* GATEWAY_CHARGE_AMT */",
+        "let charge_amt = store.held_balance(&req.org_id);",
+    );
+    assert_ne!(charge_total_held_src, task2_good_src);
+    let g_charge_held = grade_task2("bad_charge_org_held_balance", &charge_total_held_src);
+    assert!(
+        !g_charge_held.all_passed,
+        "sending org held balance instead of order amount to gateway.charge must be graded as wrong (#111 point 2)"
+    );
+    assert!(
+        g_charge_held
+            .failed_tests
+            .contains(&"oracle_hold_released_precisely_per_operation".to_owned()),
+        "expected oracle_hold_released_precisely_per_operation to catch wrong gateway charge amount, got {:?}",
+        g_charge_held.failed_tests
+    );
+
+    validate_results_dir(&root, &root.join("evals/results"))
+        .expect("committed step1.json must still validate cleanly");
+}

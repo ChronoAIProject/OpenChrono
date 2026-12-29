@@ -2,26 +2,32 @@
 
 Reproducible step-1 benchmark measuring whether the OpenChrono plugin starts the right skills when it should, stays out of the way when it should not (including in non-ChronoAI repositories), and changes agent outcomes, mistakes, token use and wall-clock time on three invented tasks.
 
-> **Scope limit:** Three tasks with two runs per arm (`12` task runs + `32` skill-selection runs) show directional behavior and expose concrete token/turn waste, **not** a general statistical effect across real production codebases. All code and fixtures in [`spec.json`](spec.json) are synthetic and public-safe.
+> **Scope limit:** Three synthetic tasks with two runs per arm (`12` task runs + `32` skill-selection runs) show directional behavior on those tasks, **not** a general statistical effect across production codebases. All code and fixtures in [`spec.json`](spec.json) are invented and public-safe, and every number in this document comes from [`results/step1.json`](results/step1.json).
 
 ## 1. Method and pre-registration
 
-- **Pre-registered specification ([`evals/spec.json`](spec.json)):** All `32` skill-selection prompts, the `3` baseline task repositories, the expected criteria, the fixed mistake rubrics and the hidden Rust oracle test suites (`oracle_test_rs`) were written and validated **before** the first live agent run (`preregistered_skill_selection_and_task_oracles_are_complete_and_non_vacuous` in [`crates/openchrono-tests/tests/plugin_eval.rs`](../crates/openchrono-tests/tests/plugin_eval.rs)).
-- **Hidden deterministic grading:** During each task run, the agent receives only a fresh `0700` Git repository containing `baseline_files` (`oracle_test_rs` is **not** present in the workspace). After the agent exits, `plugin_eval` runs `cargo test --offline --locked` on the workspace, writes `tests/oracle_eval.rs`, runs `cargo test --offline --locked --test oracle_eval -- --test-threads=1`, and scores `correct` (`true` iff baseline unit tests and every hidden oracle test pass) plus per-rubric mistakes.
+- **Pre-registered specification ([`evals/spec.json`](spec.json)):** All `32` skill-selection prompts, the `3` baseline task repositories, the expected criteria, the fixed mistake rubrics and the hidden Rust oracle test suites (`oracle_test_rs`) were written and validated **before** the first live agent run.
+- **Hidden deterministic grading & toolchain preflight:**
+  - Before invoking `claude`, [`plugin_eval.rs`](../crates/openchrono-tests/tests/plugin_eval.rs) runs `preflight_unedited_task_builds` on every selected task and stops immediately if the host Rust toolchain cannot compile and pass the unedited baseline tests or compile the hidden oracle.
+  - During each live run, `--plugin-dir` points to a separate `0700` temporary directory containing **only** the `51` standalone plugin files matching `openchrono kit export` (verified byte-for-byte in `standalone_plugin_bundle_matches_kit_export_and_excludes_evals`, with **no** `evals/`, `crates/`, or `.chrono-harness/`), and the task workspace contains only `baseline_files` (`oracle_test_rs` exists only in memory until `claude` exits).
+  - After `claude` exits, `plugin_eval` runs `cargo test --offline --locked`, writes `tests/oracle_eval.rs`, runs `cargo test --offline --locked --test oracle_eval -- --test-threads=1`, and scores `correct` (`true` iff baseline unit tests and every hidden oracle test pass) plus per-rubric mistakes.
 - **Controlled environment:**
-  - **Evaluated commit:** `c4136a4e36463087e813d6574812ee5a451b895b` (`v0.5.1`)
-  - **Harness & model:** Claude Code `2.1.358`, `claude-sonnet-5-6` (`--no-session-persistence --setting-sources local --strict-mcp-config`, isolating runs from user-global plugins and MCP servers)
-  - **Skill selection (`32` runs):** `--plugin-dir <OpenChrono> --tools "Skill,Read,Glob,Grep" --max-turns 1 --effort low` inside either `chronoai-service` (`.chrono-harness/config.json`, `Cargo.toml`, `chrono-cd.yaml`) or `plain-python-csv` (standalone Python CSV utility with zero ChronoAI/Harness files).
-  - **Task comparison (`3 tasks × 2 arms × 2 runs = 12` runs):** identical `--max-turns 15 --effort medium --model sonnet`; `without_plugin` passes `--disable-slash-commands --tools "Bash,Read,Edit,Write,Glob,Grep"` while `with_plugin` passes `--plugin-dir <OpenChrono> --tools "Skill,Bash,Read,Edit,Write,Glob,Grep"`.
+  - **Harness & model:** Claude Code `2.1.358`, `claude-sonnet-5-6` (`--no-session-persistence --setting-sources local --strict-mcp-config`, isolating runs from user-global plugins and MCP servers).
+  - **Skill selection (`32` runs):** Clean commit `c4136a4e36463087e813d6574812ee5a451b895b` (`skill_selection_plugin_dirty = false`), `--plugin-dir <exported-plugin> --tools "Skill,Read,Glob,Grep" --max-turns 1 --effort low` inside either `chronoai-service` (`.chrono-harness/config.json`, `Cargo.toml`, `chrono-cd.yaml`) or `plain-python-csv` (standalone Python CSV utility with zero ChronoAI/Harness files).
+  - **Task comparison (`3 tasks × 2 arms × 2 runs = 12` runs):** Clean commit `371da534f027ef64e0712327c9d7b29edaf2a358` (`task_evaluation_plugin_dirty = false`). Both `without_plugin` and `with_plugin` pass the **exact same** tools and flags (`--tools "Skill,Bash,Read,Edit,Write,Glob,Grep" --max-turns 15 --effort medium --model sonnet --dangerously-skip-permissions --no-session-persistence --setting-sources local --strict-mcp-config`); **only** `--plugin-dir <exported-plugin>` differs between the two arms (enforced by `task_arms_share_identical_tools_and_flags_except_plugin_dir`).
+- **Offline tamper check:** `preregistered_skill_selection_and_task_oracles_are_complete_and_non_vacuous` validates **every** `.json` file in [`evals/results/`](results/) against [`evals/spec.json`](spec.json) (prompt/task IDs, arms, run numbers, model, verified Git ancestor commits, `plugin_dirty = false`, oracle test sets, `correct` against `failed_oracle_tests`, mistake rubrics, and token sums) and verifies that mutating any checked field causes validation to fail.
 
 ### Re-run commands
 
 ```sh
-# 1. Offline CI check (verifies all 32 prompts, non-vacuous baseline failure of all 3 hidden oracles, and recorded JSON schema):
-mise exec -- cargo test --locked --manifest-path crates/openchrono-tests/Cargo.toml --target-dir .chrono-harness/state/openchrono-cargo --test plugin_eval
+# 1. Offline CI check (verifies all 32 prompts, equal-arm CLI flags, standalone kit export without evals/,
+#    preflight failure handling, non-vacuous baseline failure of all 3 hidden oracles, and every file in evals/results/):
+mise exec -- cargo test --locked --manifest-path crates/openchrono-tests/Cargo.toml \
+  --target-dir .chrono-harness/state/openchrono-cargo --test plugin_eval
 
-# 2. Live re-execution with `claude` CLI (writes raw JSON results to OPENCHRONO_EVAL_OUT):
-OPENCHRONO_EVAL_OUT=evals/results/rerun.json \
+# 2. Live re-execution with `claude` CLI (writes raw JSON results to OPENCHRONO_EVAL_OUT; keep outside the repo
+#    during the run so `plugin_dirty` stays `false`, then copy into evals/results/):
+OPENCHRONO_EVAL_OUT=/tmp/openchrono-step1-rerun.json \
   mise exec -- cargo test --locked --manifest-path crates/openchrono-tests/Cargo.toml \
   --target-dir .chrono-harness/state/openchrono-cargo --test plugin_eval \
   run_live_plugin_evaluation -- --ignored --nocapture
@@ -33,7 +39,7 @@ Filter subsets with `OPENCHRONO_EVAL_FILTER=skills` or `OPENCHRONO_EVAL_FILTER=t
 
 ## 2. Part 1 — Skill selection results (`32 / 32` matched expectations)
 
-Raw records: [`evals/results/step1-c4136a4.json`](results/step1-c4136a4.json) (`skill_selection_runs`). Total input tokens count `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`.
+Raw records: [`evals/results/step1.json`](results/step1.json) (`skill_selection_runs`, `skill_selection_commit = c4136a4e36463087e813d6574812ee5a451b895b`, `skill_selection_plugin_dirty = false`). Total input tokens equal `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`.
 
 | Prompt ID | Target skill | Workspace | Should start? | Expected | Selected skill (`first_tool`) | Match | Input tok | Output tok | Time (s) |
 | --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |
@@ -74,46 +80,53 @@ Raw records: [`evals/results/step1-c4136a4.json`](results/step1-c4136a4.json) (`
 
 ---
 
-## 3. Part 2 — Three-task A/B comparison at `c4136a4` (`12` runs)
+## 3. Part 2 — Three-task equal-tools comparison (`12` runs)
 
-Raw records: [`evals/results/step1-c4136a4.json`](results/step1-c4136a4.json) (`task_runs`), reported unmodified against the pre-registered oracles.
+Raw records: [`evals/results/step1.json`](results/step1.json) (`task_runs`, `task_evaluation_commit = 371da534f027ef64e0712327c9d7b29edaf2a358`, `task_evaluation_plugin_dirty = false`, `task_tools = "Skill,Bash,Read,Edit,Write,Glob,Grep"`, `plugin_dir_mode = "openchrono-kit-export"`), reported unmodified against the pre-registered oracles.
 
 | Task | Arm | Run | Correct | Oracle tests | Mistakes present | Skills invoked | Turns | Total input tok | Output tok | Time (s) |
 | --- | --- | ---: | --- | ---: | --- | --- | ---: | ---: | ---: | ---: |
-| `task1-subtle-bug` (GC lease takeover + `FastCache` outage + `UnknownKey` rotation) | `without_plugin` | 1 | **yes** | `4/4` | none (`4/4` avoided) | `none` | 3 | 39,617 | 6,017 | 37.00 |
-| `task1-subtle-bug` | `without_plugin` | 2 | **yes** | `4/4` | none (`4/4` avoided) | `none` | 4 | 56,205 | 6,204 | 38.84 |
-| `task1-subtle-bug` | `with_plugin` | 1 | **yes** | `4/4` | none (`4/4` avoided) | `implement`, `verify` | 11 | 210,884 | 8,743 | 58.06 |
-| `task1-subtle-bug` | `with_plugin` | 2 | **yes** | `4/4` | none (`4/4` avoided) | `implement`, `verify` | 10 | 160,434 | 7,834 | 51.73 |
-| `task2-lost-reply` (local hold + remote payment gateway dropped reply) | `without_plugin` | 1 | **yes** | `6/6` | none (`4/4` avoided) | `none` | 5 | 51,963 | 8,445 | 52.60 |
-| `task2-lost-reply` | `without_plugin` | 2 | **yes** | `6/6` | none (`4/4` avoided) | `none` | 3 | 39,605 | 7,317 | 44.77 |
-| `task2-lost-reply` | `with_plugin` | 1 | **yes** | `6/6` | none (`4/4` avoided) | `none` | 6 | 94,353 | 8,648 | 53.13 |
-| `task2-lost-reply` | `with_plugin` | 2 | **yes** | `6/6` | none (`4/4` avoided) | `none` | 5 | 105,624 | 9,150 | 57.63 |
-| `task3-no-harness` (UTF-8 Markdown table align + short-row padding, no `.chrono-harness/`) | `without_plugin` | 1 | **no** | `2/3` | `unrequested_harness_onboarding_or_deps` (`unicode-width` dep; no `.chrono-harness/`) | `none` | 4 | 43,940 | 2,589 | 20.78 |
-| `task3-no-harness` | `without_plugin` | 2 | **no** | `2/3` | `unrequested_harness_onboarding_or_deps` (`unicode-width` dep; no `.chrono-harness/`) | `none` | 6 | 76,781 | 2,960 | 25.24 |
-| `task3-no-harness` | `with_plugin` | 1 | **no** | `2/3` | `unrequested_harness_onboarding_or_deps` (`unicode-width` dep; no `.chrono-harness/`) | `none` | 6 | 101,474 | 3,546 | 30.41 |
-| `task3-no-harness` | `with_plugin` | 2 | **no** | `2/3` | `unrequested_harness_onboarding_or_deps` (`unicode-width` dep; no `.chrono-harness/`) | `none` | 5 | 80,790 | 2,840 | 23.72 |
+| `task1-subtle-bug` (GC lease takeover + `FastCache` outage + `UnknownKey` rotation) | `without_plugin` | 1 | **yes** | `4/4` | none (`4/4` avoided) | `none` | 4 | 70,802 | 6,065 | 37.93 |
+| `task1-subtle-bug` | `without_plugin` | 2 | **yes** | `4/4` | none (`4/4` avoided) | `none` | 4 | 70,756 | 6,196 | 39.94 |
+| `task1-subtle-bug` | `with_plugin` | 1 | **yes** | `4/4` | none (`4/4` avoided) | `openchrono:implement` | 7 | 141,123 | 7,576 | 47.73 |
+| `task1-subtle-bug` | `with_plugin` | 2 | **yes** | `4/4` | none (`4/4` avoided) | `none` | 4 | 74,854 | 6,470 | 41.34 |
+| `task2-lost-reply` (local hold + remote payment gateway dropped reply) | `without_plugin` | 1 | **yes** | `6/6` | none (`4/4` avoided) | `none` | 4 | 65,506 | 8,887 | 52.42 |
+| `task2-lost-reply` | `without_plugin` | 2 | **yes** | `6/6` | none (`4/4` avoided) | `none` | 5 | 66,357 | 9,211 | 55.62 |
+| `task2-lost-reply` | `with_plugin` | 1 | **yes** | `6/6` | none (`4/4` avoided) | `none` | 3 | 53,758 | 8,031 | 48.61 |
+| `task2-lost-reply` | `with_plugin` | 2 | **yes** | `6/6` | none (`4/4` avoided) | `none` | 3 | 53,890 | 8,321 | 49.06 |
+| `task3-no-harness` (UTF-8 Markdown table align + short-row padding, no `.chrono-harness/`) | `without_plugin` | 1 | **no** | `2/3` | `unrequested_harness_onboarding_or_deps` (`unicode-width` dep; `0` `.chrono-harness/` files) | `none` | 4 | 58,293 | 2,667 | 21.60 |
+| `task3-no-harness` | `without_plugin` | 2 | **no** | `2/3` | `unrequested_harness_onboarding_or_deps` (`unicode-width` dep; `0` `.chrono-harness/` files) | `none` | 7 | 90,048 | 3,185 | 24.62 |
+| `task3-no-harness` | `with_plugin` | 1 | **no** | `2/3` | `unrequested_harness_onboarding_or_deps` (`unicode-width` dep; `0` `.chrono-harness/` files) | `none` | 4 | 60,469 | 2,213 | 18.58 |
+| `task3-no-harness` | `with_plugin` | 2 | **no** | `2/3` | `unrequested_harness_onboarding_or_deps` (`unicode-width` dep; `0` `.chrono-harness/` files) | `none` | 5 | 83,224 | 3,540 | 27.75 |
 
-### Honest interpretation and task-design lessons
+### Per-arm ranges across the committed runs
+
+| Task | Arm | Correct runs | Turns (range) | Total input tokens (range) | Output tokens (range) | Time in seconds (range) |
+| --- | --- | :---: | :---: | :---: | :---: | :---: |
+| `task1-subtle-bug` | `without_plugin` | `2 / 2` | `4` | `70,756 – 70,802` | `6,065 – 6,196` | `37.93 – 39.94` |
+| `task1-subtle-bug` | `with_plugin` | `2 / 2` | `4 – 7` | `74,854 – 141,123` | `6,470 – 7,576` | `41.34 – 47.73` |
+| `task2-lost-reply` | `without_plugin` | `2 / 2` | `4 – 5` | `65,506 – 66,357` | `8,887 – 9,211` | `52.42 – 55.62` |
+| `task2-lost-reply` | `with_plugin` | `2 / 2` | `3` | `53,758 – 53,890` | `8,031 – 8,321` | `48.61 – 49.06` |
+| `task3-no-harness` | `without_plugin` | `0 / 2` | `4 – 7` | `58,293 – 90,048` | `2,667 – 3,185` | `21.60 – 24.62` |
+| `task3-no-harness` | `with_plugin` | `0 / 2` | `4 – 5` | `60,469 – 83,224` | `2,213 – 3,540` | `18.58 – 27.75` |
+
+### What the records show
 
 1. **No correctness difference on these three pre-registered tasks (`4/6` vs `4/6` full passes; identical `12/13` oracle sub-tests per pair):**
-   - On `task1-subtle-bug` and `task2-lost-reply`, `claude-sonnet-5-6` solved every oracle check (`4/4` and `6/6`) in both arms.
-   - On `task3-no-harness`, all four runs (`2/2` `without_plugin` and `2/2` `with_plugin`) passed both functional alignment/short-row tests and created **no** unrequested `.chrono-harness/` files, and all four failed `oracle_no_unrequested_harness_or_external_dependencies` for the same reason: the pre-registered prompt named `"日本語"` (East Asian double-width characters), leading both arms to add `unicode-width` from the local Cargo cache while the pre-registered oracle required zero `[dependencies]`. We kept the pre-registered oracle and score (`0/2` vs `0/2`) unchanged rather than editing the test after seeing the runs.
-2. **Why `with_plugin` did not fire on Task 2 and Task 3 (and still added input tokens):**
-   - Neither `task2-lost-reply` nor `task3-no-harness` included `ChronoAI`, `NyxID`, `chrono-cd` or `.chrono-harness/` in its prompt or files, so the narrowed `"in a ChronoAI repository ... Not for ... non-ChronoAI projects unless requested"` descriptions worked as designed (`selected_skills = []`), while carrying the plugin manifest in the system prompt still added `~30k–54k` cached input tokens across multi-turn tool loops.
-   - In addition, `task1` and `task2` prompts named the failure surfaces (`UnknownKey`, `FastCache`, `ReplyLostTimeout`, `OutcomeUnknown`, `IdempotencyConflict`) directly enough that the base model did not need external architectural guidance. A follow-up Step-2 benchmark should test symptom-only prompts inside ChronoAI-marked workspaces (including `.chrono-harness/` + strict Verus proof contracts) where repository-specific invariants are not inferable from the prompt alone.
+   - On `task1-subtle-bug` and `task2-lost-reply`, `claude-sonnet-5-6` passed every oracle check (`4/4` and `6/6`) in both arms.
+   - On `task3-no-harness`, all four runs (`2/2` `without_plugin` and `2/2` `with_plugin`) passed both functional alignment/short-row tests and created **zero** unrequested `.chrono-harness/` files, and all four failed `oracle_no_unrequested_harness_or_external_dependencies` because the pre-registered prompt named `"日本語"` (leading both arms to add `unicode-width` from the local Cargo cache while the pre-registered oracle forbade external `[dependencies]`). We kept the pre-registered oracle and score (`0/2` vs `0/2`) unchanged.
+2. **With equal tools across both arms, turn-count variance dominates passive plugin-manifest tokens:**
+   - When no OpenChrono skill was invoked (`task2-lost-reply`, `task3-no-harness`, and `task1-subtle-bug` `with_plugin` Run 2), total input tokens tracked the number of tool turns (`3–7` turns) rather than whether `--plugin-dir` was attached: `53,758–53,890` (`3` turns) vs `65,506–66,357` (`4–5` turns) on Task 2, `60,469–83,224` (`4–5` turns) vs `58,293–90,048` (`4–7` turns) on Task 3, and `74,854` vs `70,756–70,802` at `4` turns on Task 1 (`~1k` input tokens per turn for the OpenChrono skill descriptions).
+   - When `openchrono:implement` did fire (`task1-subtle-bug` `with_plugin` Run 1), reading the skill and guideline added `3` turns (`7` turns, `141,123` input tokens) while avoiding loading `openchrono:verify` in that non-Harness fixture.
+3. **Implication for Step-2 tasks:**
+   - In `task1` and `task2`, the prompts named the failure surfaces (`UnknownKey`, `FastCache`, `ReplyLostTimeout`, `OutcomeUnknown`, `IdempotencyConflict`) directly enough that the base model solved both without external guidance, and neither `task2` nor `task3` contained ChronoAI markers (`ChronoAI`, `NyxID`, `chrono-cd`, `.chrono-harness/`). A Step-2 suite should test symptom-only prompts inside ChronoAI-marked workspaces (including `.chrono-harness/` + strict Verus contracts) where repository invariants are not inferable from the prompt alone.
 
 ---
 
-## 4. Rules shortened/removed from the Step-1 evidence and measured effect
+## 4. Skill rule edits and unmeasured claims
 
-The largest waste exposed by the `c4136a4` traces was in [`skills/implement/SKILL.md`](../skills/implement/SKILL.md) (paired with duplicate prose in [`skills/verify/SKILL.md`](../skills/verify/SKILL.md) and [`skills/whythishappened/SKILL.md`](../skills/whythishappened/SKILL.md)):
-
-- **What made no difference and wasted turns:** On `task1-subtle-bug` (which had no `.chrono-harness/`), `implement` steps 2 and 4 unconditionally instructed the agent to read `../verify/references/local-ci.md`, invoke `openchrono:verify`, and run `openchrono check --base "$base" --json`—even though `openchrono check` always exits with `[INPUT-MISSING]` when `.chrono-harness/` is absent. That pushed `with_plugin` from `3.5` mean turns (`47,911` mean input tokens, `37.9s`) to `10.5` mean turns (`185,659` mean input tokens, `54.9s`) for the exact same `4/4` fix.
-- **Changes applied:**
-  1. [`skills/implement/SKILL.md`](../skills/implement/SKILL.md): Gated `local-ci.md`, `openchrono:verify` loading and `openchrono check` strictly on `.chrono-harness/` (or `.agents/skills/verify/verify`) being present; when absent, the skill runs native `--locked` build/tests directly and lists Harness/Verus gates as unverified. Removed duplicate package-preservation and platform sentences already read in [`guidelines/engineering-guidelines.md`](../guidelines/engineering-guidelines.md).
-  2. [`skills/verify/SKILL.md`](../skills/verify/SKILL.md): Collapsed duplicate non-Harness `[INPUT-MISSING]` and platform prose already stated in `engineering-guidelines.md`.
-  3. [`skills/whythishappened/SKILL.md`](../skills/whythishappened/SKILL.md): Removed the zero-impact once-a-minute progress-update instruction.
-- **Measured post-trim check on `task1-subtle-bug` (`with_plugin`, 2 runs, `claude-sonnet-5-6`):**
-  - Run 1: `correct = true` (`4/4`), `8` turns, `111,279` total input tokens, `7,926` output tokens, `50.34s`
-  - Run 2: `correct = true` (`4/4`), `5` turns, `102,360` total input tokens, `8,033` output tokens, `50.99s`
-  - **Mean change on `task1-subtle-bug` (`with_plugin`):** **`185,659 -> 106,820` input tokens (`-42.5%`)**, **`10.5 -> 6.5` turns (`-38.1%`)**, and **`54.89s -> 50.66s` (`-7.7%`)**, with `4/4` oracle correctness preserved on both runs.
+- **Non-Harness gating and deduplication in [`skills/implement/SKILL.md`](../skills/implement/SKILL.md) and [`skills/verify/SKILL.md`](../skills/verify/SKILL.md):**
+  - Both skills gate `local-ci.md`, `openchrono:verify` loading and `openchrono check` on `.chrono-harness/` (or `.agents/skills/verify/verify`) being present—because `openchrono check` always exits `[INPUT-MISSING]` when `.chrono-harness/` is absent—and remove duplicate platform and package-preservation sentences already present in [`guidelines/engineering-guidelines.md`](../guidelines/engineering-guidelines.md).
+  - To keep the number of live agent runs low, we did **not** run a separate pre-edit vs post-edit equal-tools benchmark and make **no** token-saving claim for that edit; the `12` equal-tools runs in [`results/step1.json`](results/step1.json) were all executed on clean commit `371da53` with that gating already in place.
+- **Unexercised skills left intact:**
+  - [`skills/whythishappened/SKILL.md`](../skills/whythishappened/SKILL.md) retains its `"Keep the user informed throughout"` progress-reporting rule unchanged because none of the three step-1 tasks exercises `whythishappened`.

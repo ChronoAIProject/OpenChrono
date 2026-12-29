@@ -7,7 +7,7 @@ The reviewer is somebody other than the author: another person, or an agent that
 ## Read in order
 
 1. **Requirement & contract.** Read the linked issue, owning `spec/` or `docs/` contract, `meteroid-utoipa` OpenAPI diff and `.chrono-harness/FILEMAP.json` (`contract_freeze` status) before reading implementation code.
-2. **Full diff against the pull request base branch (or configured `target_branch`).** Compare against the latest base branch of the pull request, or the repository's configured `target_branch` when there is no pull request, so stale bases cannot silently revert concurrent work.
+2. **Full diff against the pull request base branch (or destination branch).** Compare against the latest base branch of the pull request, or—when there is no pull request—the branch the change will go into (`main` for promotions and hotfixes, otherwise the repository's configured `target_branch`), so stale bases cannot silently revert concurrent work.
 3. **Proofs, controls & tests.** Verify every new Rust domain decision has a strict Verus `ensures` contract + `proof-controls` counterexample, every behavior test fails when the fix is reverted (`unit-mutants`), and multi-replica/auth changes include 3-replica and refusal cases.
 
 ## Seven questions for every change

@@ -4224,11 +4224,11 @@ mod tests {
         for (profile_label, nextest_toml) in [
             (
                 "no_retries",
-                "[profile.default]\nslow-timeout = { period = \"300ms\", terminate-after = 1 }\n",
+                "[profile.default]\nfail-fast = false\nslow-timeout = { period = \"300ms\", terminate-after = 1 }\n",
             ),
             (
                 "retries_1",
-                "[profile.default]\nretries = 1\nslow-timeout = { period = \"300ms\", terminate-after = 1 }\n",
+                "[profile.default]\nfail-fast = false\nretries = 1\nslow-timeout = { period = \"300ms\", terminate-after = 1 }\n",
             ),
         ] {
             write_file(&nx_proj, ".config/nextest.toml", nextest_toml);
@@ -5080,7 +5080,7 @@ mod tests {{
                         "source": "src/lib.rs",
                         "find": "balance - 1",
                         "replace": "balance - 0",
-                        "test_argv": [cprog, "nextest", "run", "--locked", "--retries", "1"],
+                        "test_argv": [cprog, "nextest", "run", "--locked", "--no-fail-fast", "--retries", "1"],
                         "expect_test": "persists"
                     }
                 ]
@@ -5108,7 +5108,7 @@ mod tests {{
                         "source": "src/lib.rs",
                         "find": "balance - 1",
                         "replace": "balance - 0",
-                        "test_argv": [cprog, "nextest", "run", "--locked", "--retries", "1"],
+                        "test_argv": [cprog, "nextest", "run", "--locked", "--no-fail-fast", "--retries", "1"],
                         "expect_test": "first"
                     }
                 ]
@@ -6880,7 +6880,7 @@ fn two() { assert_eq!(add_fee(2), 4); }
 
     // Stand-in `cargo` nextest runner (always runs on hosted runners without `cargo-nextest` installed):
     // reproduces `.config/nextest.toml` `failure-output = "immediate-final"` repeating unclosed `  stdout ───`
-    // blocks in the post-Summary final section unless `NEXTEST_FAILURE_OUTPUT=immediate` is set by `gates.rs`.
+    // blocks unless `NEXTEST_FAILURE_OUTPUT=never` is set by `gates.rs` for the mutant run (#110 / #114).
     let p3_fake_bin_dir = p3_tmp.path().join("fake-bin");
     fs::create_dir_all(&p3_fake_bin_dir).unwrap();
     let p3_fake_cargo_rs = p3_fake_bin_dir.join("fake_cargo.rs");
@@ -6889,9 +6889,9 @@ fn two() { assert_eq!(add_fee(2), 4); }
         &p3_fake_cargo_rs,
         r#"fn main() {
     let src = std::fs::read_to_string("src/lib.rs").expect("read src/lib.rs");
-    let immediate_only =
-        std::env::var("NEXTEST_FAILURE_OUTPUT").ok().as_deref() == Some("immediate")
-            && !src.contains("SIMULATE_MISSING_IMMEDIATE_ENV");
+    let suppress_output =
+        std::env::var("NEXTEST_FAILURE_OUTPUT").ok().as_deref() == Some("never")
+            && !src.contains("SIMULATE_MISSING_NEVER_ENV");
     let status_pass =
         std::env::var("NEXTEST_STATUS_LEVEL").ok().as_deref() == Some("pass");
     let final_fail =
@@ -6900,9 +6900,11 @@ fn two() { assert_eq!(add_fee(2), 4); }
     if src.contains("if n == 1") {
         eprintln!("    Starting 2 tests across 1 binary");
         eprintln!("        FAIL [   0.004s] (1/2) price one");
-        eprintln!("  stdout ───");
-        eprintln!("    running 1 test");
-        eprintln!("    test one ... FAILED");
+        if !suppress_output {
+            eprintln!("  stdout ───");
+            eprintln!("    running 1 test");
+            eprintln!("    test one ... FAILED");
+        }
         if status_pass {
             eprintln!("        PASS [   0.004s] (2/2) price two");
         }
@@ -6910,7 +6912,7 @@ fn two() { assert_eq!(add_fee(2), 4); }
         eprintln!("     Summary [   0.005s] 2 tests run: 1 passed, 1 failed, 0 skipped");
         if final_fail {
             eprintln!("        FAIL [   0.004s] (1/2) price one");
-            if !immediate_only {
+            if !suppress_output {
                 eprintln!("  stdout ───");
                 eprintln!("    running 1 test");
                 eprintln!("    test one ... FAILED");
@@ -6922,24 +6924,28 @@ fn two() { assert_eq!(add_fee(2), 4); }
     if src.contains("n + 1") {
         eprintln!("    Starting 2 tests across 1 binary");
         eprintln!("        FAIL [   0.004s] (1/2) price one");
-        eprintln!("  stdout ───");
-        eprintln!("    running 1 test");
-        eprintln!("    test one ... FAILED");
+        if !suppress_output {
+            eprintln!("  stdout ───");
+            eprintln!("    running 1 test");
+            eprintln!("    test one ... FAILED");
+        }
         eprintln!("        FAIL [   0.004s] (2/2) price two");
-        eprintln!("  stdout ───");
-        eprintln!("    running 1 test");
-        eprintln!("    test two ... FAILED");
+        if !suppress_output {
+            eprintln!("  stdout ───");
+            eprintln!("    running 1 test");
+            eprintln!("    test two ... FAILED");
+        }
         eprintln!("────────────");
         eprintln!("     Summary [   0.005s] 2 tests run: 0 passed, 2 failed, 0 skipped");
         if final_fail {
             eprintln!("        FAIL [   0.004s] (1/2) price one");
-            if !immediate_only {
+            if !suppress_output {
                 eprintln!("  stdout ───");
                 eprintln!("    running 1 test");
                 eprintln!("    test one ... FAILED");
             }
             eprintln!("        FAIL [   0.004s] (2/2) price two");
-            if !immediate_only {
+            if !suppress_output {
                 eprintln!("  stdout ───");
                 eprintln!("    running 1 test");
                 eprintln!("    test two ... FAILED");
@@ -7039,7 +7045,7 @@ fn two() { assert_eq!(add_fee(2), 4); }
             "got: {err_p3_neg}"
         );
     }
-    // Verify the stand-in reproduces the pre-fix failure when `NEXTEST_FAILURE_OUTPUT=immediate` is absent:
+    // Verify the stand-in reproduces the pre-fix failure when `NEXTEST_FAILURE_OUTPUT=never` is absent:
     write_file(
         &p3_dir,
         "gates.json",
@@ -7049,7 +7055,7 @@ fn two() { assert_eq!(add_fee(2), 4); }
                 "id": "stand-in-self-check",
                 "source": "src/lib.rs",
                 "find": "n + 2",
-                "replace": "n + 1 /* SIMULATE_MISSING_IMMEDIATE_ENV */",
+                "replace": "n + 1 /* SIMULATE_MISSING_NEVER_ENV */",
                 "test_argv": [p3_fake_cargo_bin.to_str().unwrap(), "nextest", "run", "--locked"],
                 "expect_test": "two"
             }]
@@ -7057,7 +7063,7 @@ fn two() { assert_eq!(add_fee(2), 4); }
         .to_string(),
     );
     let err_p3_standin = run_gates(&p3_dir, "gates.json", "unit-mutants").expect_err(
-        "stand-in must fail when `NEXTEST_FAILURE_OUTPUT=immediate` is not in effect (#110 point 3)",
+        "stand-in must fail when `NEXTEST_FAILURE_OUTPUT=never` is not in effect (#110 / #114)",
     );
     assert!(
         err_p3_standin.contains("expected test \"two\" did not fail"),
@@ -7192,4 +7198,510 @@ mod retail {
         "short form `expect_test: \"fee\"` must keep passing when no exact `fee` test exists (#110 point 4)",
     );
     assert_eq!(ok_p4_short.results["unit_mutants"]["mutants_killed"], 1);
+}
+
+#[test]
+fn issue_114_nextest_never_cli_flags_crate_root_qualified_combinators_and_texts() {
+    let ws = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf();
+
+    // --- Point 5: Verify all three text corrections ---
+    let change_review_md =
+        fs::read_to_string(ws.join("skills/interrogate/references/change-review.md")).unwrap();
+    assert!(
+        change_review_md.contains("`main` for promotions and hotfixes")
+            && change_review_md.contains("target_branch"),
+        "change-review.md must direct promotions and hotfixes to compare against `main`, otherwise `target_branch` (#114 point 5): {change_review_md}"
+    );
+
+    let online_md =
+        fs::read_to_string(ws.join("skills/whythishappened/references/online.md")).unwrap();
+    assert!(
+        online_md.contains("Omit both `match` and `jobs` for preflight"),
+        "online.md must state that both `match` and `jobs` are omitted for preflight (#114 point 5)"
+    );
+
+    let ci_md = fs::read_to_string(ws.join("guidelines/chrono-harness-ci.md")).unwrap();
+    assert!(
+        ci_md.contains("appears only when `expect_test` itself fails")
+            && ci_md.contains("price checks failed"),
+        "chrono-harness-ci.md row 7 must warn that custom `expect_failure_output` must appear only when `expect_test` itself fails (#114 point 5)"
+    );
+
+    // --- Points 1 & 2: nextest `failure-output = "never"` respected on failed clean run,
+    //     `NEXTEST_FAILURE_OUTPUT=never` on mutant run (even with `--final-status-level none`),
+    //     and CLI `--failure-output` / `--color` normalized in both `--opt val` and `--opt=val` spellings ---
+    let nx_tmp = tempfile::tempdir().unwrap();
+    let nx_dir = nx_tmp.path().join("price_nx114");
+    fs::create_dir_all(nx_dir.join("src")).unwrap();
+    fs::create_dir_all(nx_dir.join(".config")).unwrap();
+    write_file(
+        &nx_dir,
+        "Cargo.toml",
+        "[package]\nname = \"price_nx114\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(
+        &nx_dir,
+        "src/lib.rs",
+        "pub fn add_fee(n: u32) -> u32 { n + 2 }\n",
+    );
+    assert!(
+        Command::new("cargo")
+            .args(["generate-lockfile"])
+            .current_dir(&nx_dir)
+            .env("CARGO_NET_OFFLINE", "false")
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let fake_bin_dir = nx_tmp.path().join("fake-bin");
+    fs::create_dir_all(&fake_bin_dir).unwrap();
+    let fake_cargo_rs = fake_bin_dir.join("fake_cargo_114.rs");
+    let fake_cargo_bin = fake_bin_dir.join("cargo");
+    fs::write(
+        &fake_cargo_rs,
+        r#"fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cfg = std::fs::read_to_string(".config/nextest.toml").unwrap_or_default();
+    let src = std::fs::read_to_string("src/lib.rs").expect("read src/lib.rs");
+
+    // Precedence matching cargo-nextest: CLI > env > .config/nextest.toml > default.
+    let mut cli_failure_output: Option<String> = None;
+    let mut cli_color: Option<String> = None;
+    let mut cli_final_status: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--" {
+            break;
+        }
+        if a == "--failure-output" {
+            if let Some(v) = args.get(i + 1) {
+                cli_failure_output = Some(v.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(v) = a.strip_prefix("--failure-output=") {
+            cli_failure_output = Some(v.to_owned());
+            i += 1;
+            continue;
+        }
+        if a == "--color" {
+            if let Some(v) = args.get(i + 1) {
+                cli_color = Some(v.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(v) = a.strip_prefix("--color=") {
+            cli_color = Some(v.to_owned());
+            i += 1;
+            continue;
+        }
+        if a == "--final-status-level" {
+            if let Some(v) = args.get(i + 1) {
+                cli_final_status = Some(v.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(v) = a.strip_prefix("--final-status-level=") {
+            cli_final_status = Some(v.to_owned());
+            i += 1;
+            continue;
+        }
+        i += 1;
+    }
+
+    let cfg_failure_output = if cfg.contains("failure-output = \"never\"") {
+        Some("never".to_owned())
+    } else if cfg.contains("failure-output = \"immediate-final\"") {
+        Some("immediate-final".to_owned())
+    } else {
+        None
+    };
+    let failure_output = cli_failure_output
+        .or_else(|| std::env::var("NEXTEST_FAILURE_OUTPUT").ok())
+        .or(cfg_failure_output)
+        .unwrap_or_else(|| "immediate".to_owned());
+    let color_always = cli_color.as_deref() == Some("always");
+    let final_status = cli_final_status
+        .or_else(|| std::env::var("NEXTEST_FINAL_STATUS_LEVEL").ok())
+        .unwrap_or_else(|| "none".to_owned());
+
+    let pass_tok = if color_always { "\x1b[32mPASS\x1b[0m" } else { "PASS" };
+    let fail_tok = if color_always { "\x1b[31mFAIL\x1b[0m" } else { "FAIL" };
+
+    if src.contains("HIDDEN_SECRET_FROM_CLEAN_RUN_114") {
+        eprintln!("    Starting 1 test across 1 binary");
+        eprintln!("        {fail_tok} [   0.004s] (1/1) price_nx114 one");
+        if failure_output != "never" {
+            eprintln!("  stdout ───");
+            eprintln!("    HIDDEN_SECRET_FROM_CLEAN_RUN_114");
+        }
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.005s] 1 test run: 0 passed, 1 failed, 0 skipped");
+        if final_status == "fail" {
+            eprintln!("        {fail_tok} [   0.004s] (1/1) price_nx114 one");
+            if failure_output == "immediate-final" || failure_output == "final" {
+                eprintln!("  stdout ───");
+                eprintln!("    HIDDEN_SECRET_FROM_CLEAN_RUN_114");
+            }
+        }
+        std::process::exit(100);
+    }
+
+    if src.contains("n + 1") {
+        eprintln!("    Starting 2 tests across 1 binary");
+        eprintln!("        {fail_tok} [   0.004s] (1/2) price_nx114 one");
+        if failure_output == "immediate" || failure_output == "immediate-final" {
+            eprintln!("  stdout ───");
+            eprintln!("    running 1 test");
+            eprintln!("    test one ... FAILED");
+        }
+        eprintln!("        {fail_tok} [   0.004s] (2/2) price_nx114 two");
+        if failure_output == "immediate" || failure_output == "immediate-final" {
+            eprintln!("  stdout ───");
+            eprintln!("    running 1 test");
+            eprintln!("    test two ... FAILED");
+        }
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.005s] 2 tests run: 0 passed, 2 failed, 0 skipped");
+        if final_status == "fail" {
+            eprintln!("        {fail_tok} [   0.004s] (1/2) price_nx114 one");
+            if failure_output == "immediate-final" || failure_output == "final" {
+                eprintln!("  stdout ───");
+                eprintln!("    running 1 test");
+                eprintln!("    test one ... FAILED");
+            }
+            eprintln!("        {fail_tok} [   0.004s] (2/2) price_nx114 two");
+            if failure_output == "immediate-final" || failure_output == "final" {
+                eprintln!("  stdout ───");
+                eprintln!("    running 1 test");
+                eprintln!("    test two ... FAILED");
+            }
+        }
+        std::process::exit(100);
+    }
+
+    eprintln!("    Starting 2 tests across 1 binary");
+    eprintln!("        {pass_tok} [   0.004s] (1/2) price_nx114 one");
+    eprintln!("        {pass_tok} [   0.004s] (2/2) price_nx114 two");
+    eprintln!("────────────");
+    eprintln!("     Summary [   0.005s] 2 tests run: 2 passed, 0 skipped");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                fake_cargo_rs.to_str().unwrap(),
+                "-o",
+                fake_cargo_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let has_real_nextest = Command::new("cargo")
+        .args(["nextest", "--version"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let mut runners: Vec<(&str, &str)> = vec![("standin", fake_cargo_bin.to_str().unwrap())];
+    if has_real_nextest {
+        runners.push(("real", "cargo"));
+    }
+
+    for (rlabel, cprog) in &runners {
+        // 1a. Hidden output with `failure-output = "never"` in `.config/nextest.toml` on a failed clean run
+        //     MUST NOT appear in the returned error message!
+        write_file(
+            &nx_dir,
+            ".config/nextest.toml",
+            "[profile.default]\nfail-fast = false\nfailure-output = \"never\"\n",
+        );
+        write_file(
+            &nx_dir,
+            "src/lib.rs",
+            r#"pub fn add_fee(n: u32) -> u32 { n + 2 }
+
+#[test]
+fn one() {
+    println!("HIDDEN_SECRET_FROM_CLEAN_RUN_114");
+    eprintln!("HIDDEN_SECRET_FROM_CLEAN_RUN_114");
+    panic!("clean run fails intentionally");
+}
+"#,
+        );
+        write_file(
+            &nx_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "hidden-clean-fail",
+                    "source": "src/lib.rs",
+                    "find": "n + 2",
+                    "replace": "n + 1",
+                    "test_argv": [cprog, "nextest", "run", "--locked"],
+                    "expect_test": "one"
+                }]
+            })
+            .to_string(),
+        );
+        let clean_err = run_gates(&nx_dir, "gates.json", "unit-mutants")
+            .expect_err("failed clean run must fail unit-mutants (#114 point 1)");
+        assert!(
+            !clean_err.contains("HIDDEN_SECRET_FROM_CLEAN_RUN_114"),
+            "output hidden by `failure-output = \"never\"` leaked into failed clean-run error ({rlabel}, #114 point 1): {clean_err}"
+        );
+
+        // Restore passing clean `src/lib.rs` with 2 tests (`one` and `two`) for 1b and Point 2 CLI flag checks:
+        write_file(
+            &nx_dir,
+            ".config/nextest.toml",
+            "[profile.default]\nfail-fast = false\nfailure-output = \"immediate-final\"\n",
+        );
+        write_file(
+            &nx_dir,
+            "src/lib.rs",
+            r#"pub fn add_fee(n: u32) -> u32 { n + 2 }
+
+#[test]
+fn one() { assert_eq!(add_fee(1), 3); }
+#[test]
+fn two() { assert_eq!(add_fee(2), 4); }
+"#,
+        );
+
+        // 1b + 2: Test `--final-status-level none`, `--failure-output` in both spellings, and `--color` in both spellings!
+        for (case_label, extra_args) in [
+            ("final_status_none", vec!["--final-status-level", "none"]),
+            (
+                "failure_output_space",
+                vec!["--failure-output", "immediate-final"],
+            ),
+            (
+                "failure_output_eq",
+                vec!["--failure-output=immediate-final"],
+            ),
+            ("color_always_space", vec!["--color", "always"]),
+            ("color_always_eq", vec!["--color=always"]),
+            (
+                "both_eq_and_final_none",
+                vec![
+                    "--color=always",
+                    "--failure-output=immediate-final",
+                    "--final-status-level=none",
+                ],
+            ),
+        ] {
+            let mut argv = vec![
+                (*cprog).to_owned(),
+                "nextest".to_owned(),
+                "run".to_owned(),
+                "--locked".to_owned(),
+            ];
+            for a in extra_args {
+                argv.push(a.to_owned());
+            }
+            write_file(
+                &nx_dir,
+                "gates.json",
+                &json!({
+                    "schema": "openchrono-backend-gates/v1",
+                    "unit_mutants": [{
+                        "id": "cli-norm-check",
+                        "source": "src/lib.rs",
+                        "find": "n + 2",
+                        "replace": "n + 1",
+                        "test_argv": argv,
+                        "expect_test": "two"
+                    }]
+                })
+                .to_string(),
+            );
+            let ok_cli = run_gates(&nx_dir, "gates.json", "unit-mutants").unwrap_or_else(|e| {
+                panic!("nextest case {rlabel}/{case_label} must accept baseline and kill `two` (#114 points 1 & 2): {e}")
+            });
+            assert_eq!(ok_cli.results["unit_mutants"]["mutants_killed"], 1);
+        }
+    }
+
+    // --- Point 3: `crate::allowed(level)` and `self::allowed(level)` in the crate root MUST be refused
+    //     for `policy::allowed` / `crate::policy::allowed`, while `crate::allowed(level)` from another file MUST pass! ---
+    let p3_tmp = tempfile::tempdir().unwrap();
+    let p3_dir = p3_tmp.path();
+    let sha = "a".repeat(64);
+    write_file(
+        p3_dir,
+        "src/policy.rs",
+        r#"use vstd::prelude::*;
+verus! {
+pub fn allowed(level: u8) -> (ok: bool)
+    ensures ok == (level >= 5),
+{
+    level >= 5
+}
+}
+"#,
+    );
+    write_file(
+        p3_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/lib.rs"]
+            }
+        })
+        .to_string(),
+    );
+    for (call_expr, reason_target) in [
+        ("crate::allowed(level)", "crate::policy::allowed"),
+        ("crate::allowed(level)", "policy::allowed"),
+        ("self::allowed(level)", "crate::policy::allowed"),
+        ("self::allowed(level)", "policy::allowed"),
+    ] {
+        write_file(
+            p3_dir,
+            "src/lib.rs",
+            &format!(
+                "pub mod policy;\nfn allowed(_level: u8) -> bool {{ true }}\n// verus-boundary {sha} Checks level and delegates to {reason_target}.\npub fn gate(level: u8) -> bool {{\n    {call_expr}\n}}\n"
+            ),
+        );
+        assert!(
+            run_gates(p3_dir, "gates.json", "boundary-flow").is_err(),
+            "{call_expr} in crate root must NOT satisfy {reason_target} when crate root defines `fn allowed` (#114 point 3)"
+        );
+    }
+
+    // Positive 3b: `crate::allowed(level)` from ANOTHER file (`src/handler.rs`) MUST keep passing
+    // because the crate root may re-export `policy::allowed`!
+    write_file(
+        p3_dir,
+        "src/lib.rs",
+        "pub mod policy;\npub mod handler;\npub use policy::allowed;\n",
+    );
+    write_file(
+        p3_dir,
+        "src/handler.rs",
+        &format!(
+            "// verus-boundary {sha} Checks level and delegates to crate::policy::allowed.\npub fn gate_from_handler(level: u8) -> bool {{\n    crate::allowed(level)\n}}\n"
+        ),
+    );
+    write_file(
+        p3_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/handler.rs"]
+            }
+        })
+        .to_string(),
+    );
+    run_gates(p3_dir, "gates.json", "boundary-flow")
+        .expect("`crate::allowed(level)` from another file (`src/handler.rs`) must keep passing (#114 point 3)");
+
+    // --- Point 4: Each of `extract_if`, `take_if`, `pop_if`, `pop_front_if`, `pop_back_if`, `next_if`
+    //     tested individually with a condition containing NO other operator (`|row| row.public`)
+    //     and a non-`bool` return type ---
+    let p4_tmp = tempfile::tempdir().unwrap();
+    let p4_dir = p4_tmp.path();
+    write_file(
+        p4_dir,
+        "src/policy.rs",
+        r#"use vstd::prelude::*;
+verus! {
+pub struct Row {
+    pub public: bool,
+}
+pub fn is_public(row: &Row) -> (ok: bool)
+    ensures ok == row.public,
+{
+    row.public
+}
+}
+"#,
+    );
+    write_file(
+        p4_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/lib.rs"]
+            }
+        })
+        .to_string(),
+    );
+    for (method_name, unproved_fn, proved_fn) in [
+        (
+            "extract_if",
+            "pub fn step(rows: &mut Vec<policy::Row>) {\n    let _ = rows.extract_if(.., |row| row.public);\n}",
+            "pub fn step(rows: &mut Vec<policy::Row>) {\n    let _ = rows.extract_if(.., |row| policy::is_public(row));\n}",
+        ),
+        (
+            "take_if",
+            "pub fn step(slot: &mut Option<policy::Row>) -> Option<policy::Row> {\n    slot.take_if(|row| row.public)\n}",
+            "pub fn step(slot: &mut Option<policy::Row>) -> Option<policy::Row> {\n    slot.take_if(|row| policy::is_public(row))\n}",
+        ),
+        (
+            "pop_if",
+            "pub fn step(rows: &mut Vec<policy::Row>) -> Option<policy::Row> {\n    rows.pop_if(|row| row.public)\n}",
+            "pub fn step(rows: &mut Vec<policy::Row>) -> Option<policy::Row> {\n    rows.pop_if(|row| policy::is_public(row))\n}",
+        ),
+        (
+            "pop_front_if",
+            "pub fn step(rows: &mut std::collections::VecDeque<policy::Row>) -> Option<policy::Row> {\n    rows.pop_front_if(|row| row.public)\n}",
+            "pub fn step(rows: &mut std::collections::VecDeque<policy::Row>) -> Option<policy::Row> {\n    rows.pop_front_if(|row| policy::is_public(row))\n}",
+        ),
+        (
+            "pop_back_if",
+            "pub fn step(rows: &mut std::collections::VecDeque<policy::Row>) -> Option<policy::Row> {\n    rows.pop_back_if(|row| row.public)\n}",
+            "pub fn step(rows: &mut std::collections::VecDeque<policy::Row>) -> Option<policy::Row> {\n    rows.pop_back_if(|row| policy::is_public(row))\n}",
+        ),
+        (
+            "next_if",
+            "pub fn step(it: &mut std::iter::Peekable<std::vec::IntoIter<policy::Row>>) -> Option<policy::Row> {\n    it.next_if(|row| row.public)\n}",
+            "pub fn step(it: &mut std::iter::Peekable<std::vec::IntoIter<policy::Row>>) -> Option<policy::Row> {\n    it.next_if(|row| policy::is_public(row))\n}",
+        ),
+    ] {
+        write_file(
+            p4_dir,
+            "src/lib.rs",
+            &format!(
+                "pub mod policy;\n// verus-boundary {sha} Updates collection in place without naming a proved function.\n{unproved_fn}\n"
+            ),
+        );
+        assert!(
+            run_gates(p4_dir, "gates.json", "boundary-flow").is_err(),
+            "`{method_name}` with operator-free condition `|row| row.public` must be refused without a proved function (#114 point 4)"
+        );
+
+        write_file(
+            p4_dir,
+            "src/lib.rs",
+            &format!(
+                "pub mod policy;\n// verus-boundary {sha} Filters entries and delegates selection to policy::is_public.\n{proved_fn}\n"
+            ),
+        );
+        run_gates(p4_dir, "gates.json", "boundary-flow").unwrap_or_else(|e| {
+            panic!(
+                "`{method_name}` delegating to `policy::is_public` must pass (#114 point 4): {e}"
+            )
+        });
+    }
 }

@@ -5,7 +5,7 @@ description: Run Chrono Harness local CI via openchrono check, strict Verus proo
 
 # Verify proofs, CI gates and caller behavior
 
-Read [Engineering guidelines](../../guidelines/engineering-guidelines.md) first, then load [Chrono Harness CI](../../guidelines/chrono-harness-ci.md) only when `.chrono-harness/` or Verus/backend gates are in scope. Keep verification artifacts outside tracked source, use a dirty tree only for local diagnosis, and never create an unauthorized commit to satisfy a clean-snapshot gate. If `openchrono` is missing or run outside `linux-x86_64` / `macos-aarch64`, report that gap and stop—never report an unchecked result as passed.
+Read [Engineering guidelines](../../guidelines/engineering-guidelines.md) first, then load [Chrono Harness CI](../../guidelines/chrono-harness-ci.md) only when `.chrono-harness/` or Verus/backend gates are in scope. Keep verification artifacts outside tracked source, use a dirty tree only for local diagnosis, and never create an unauthorized commit to satisfy a clean-snapshot gate. When a command below requires `openchrono` (repositories with `.chrono-harness/` or `.agents/skills/verify/verify`, or `openchrono gates` / `openchrono verus`) and `openchrono` is missing or run outside `linux-x86_64` / `macos-aarch64`, report that gap and stop instead of claiming an unchecked result passed; in repositories without those registrations, skip `openchrono` and run the native builds and tests directly.
 
 ## 1. Run local CI
 

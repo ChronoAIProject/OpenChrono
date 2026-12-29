@@ -513,16 +513,15 @@ fn collect_control_flow_and_calls_in_body(
     (hits, calls)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct FileImportContext {
     short_to_paths: BTreeMap<String, BTreeSet<String>>,
     glob_modules: BTreeSet<String>,
-    local_mod_fns: BTreeSet<String>,
     top_level_fns: BTreeSet<String>,
     file_module_stem: Option<String>,
 }
 
-// verus-boundary fe4547f542ac6d690c8320126483e445ec5c17fcd393e39f1f29e0971b1725ca mechanical: expands a `use` tree string (`crate::a::{b, c as d}`) into normalized `::`-joined import paths and `(local_name, full_path)` bindings.
+// verus-boundary 7757e33a5d3f23ce38943387f16a7c09249b61abaf91cfb848480558e836a91a mechanical: expands a `use` tree string (`crate::a::{self as b, c, d as e}`) into normalized `::`-joined import paths and `(local_name, full_path)` bindings.
 fn expand_use_tree_str(prefix: &str, tree_txt: &str, ctx: &mut FileImportContext) {
     let trimmed = tree_txt.trim();
     if trimmed.is_empty() {
@@ -556,6 +555,26 @@ fn expand_use_tree_str(prefix: &str, tree_txt: &str, ctx: &mut FileImportContext
         }
     }
 
+    if let Some((orig_part, alias_part)) = trimmed.split_once(" as ") {
+        let orig_trimmed = orig_part.trim();
+        let full_orig = if prefix.is_empty() {
+            orig_trimmed.to_owned()
+        } else if orig_trimmed == "self" {
+            prefix.to_owned()
+        } else {
+            format!("{prefix}::{orig_trimmed}")
+        };
+        let clean_orig = full_orig.replace(' ', "");
+        let clean_alias = alias_part.trim();
+        if !clean_alias.is_empty() && clean_alias != "_" && !clean_orig.is_empty() {
+            ctx.short_to_paths
+                .entry(clean_alias.to_owned())
+                .or_default()
+                .insert(clean_orig);
+        }
+        return;
+    }
+
     let full = if prefix.is_empty() {
         trimmed.to_owned()
     } else if trimmed == "self" {
@@ -568,46 +587,46 @@ fn expand_use_tree_str(prefix: &str, tree_txt: &str, ctx: &mut FileImportContext
             .insert(glob_mod.replace(' ', "").trim_matches(':').to_owned());
         return;
     }
-    if let Some((orig_part, alias_part)) = full.split_once(" as ") {
-        let clean_orig = orig_part.replace(' ', "");
-        let clean_alias = alias_part.trim();
-        if !clean_alias.is_empty() && clean_alias != "_" {
+    let clean_full = full.replace(' ', "");
+    if let Some(short) = clean_full.rsplit("::").next() {
+        if !short.is_empty() {
             ctx.short_to_paths
-                .entry(clean_alias.to_owned())
+                .entry(short.to_owned())
                 .or_default()
-                .insert(clean_orig);
-        }
-    } else {
-        let clean_full = full.replace(' ', "");
-        if let Some(short) = clean_full.rsplit("::").next() {
-            if !short.is_empty() {
-                ctx.short_to_paths
-                    .entry(short.to_owned())
-                    .or_default()
-                    .insert(clean_full);
-            }
+                .insert(clean_full);
         }
     }
 }
 
-// verus-boundary 8aec2387d73400005a1043c000e85e8906212b41cc34e9252fc6ee378d906dc2 mechanical: collects `use` declarations and inline `mod` functions in a Rust file so qualified `module::fn` references in `<reason>` can be matched against actual callees.
-fn collect_file_import_context(rel_path: &str, source: &str, root: Node<'_>) -> FileImportContext {
-    let mut ctx = FileImportContext::default();
+// verus-boundary df6b3c5fd0f20a2b81fdec9791740e4493ceee9f5a68ee6b0ae455eaf042b408 mechanical: extracts the enclosing file's default module stem from its relative path (`None` for `lib.rs` and `main.rs`).
+fn derive_file_module_stem(rel_path: &str) -> Option<String> {
     let norm_rel = rel_path.replace('\\', "/");
     let file_name = norm_rel.rsplit('/').next().unwrap_or(&norm_rel);
     if file_name == "mod.rs" {
         let parts: Vec<&str> = norm_rel.split('/').collect();
         if parts.len() >= 2 {
-            ctx.file_module_stem = Some(parts[parts.len() - 2].replace('-', "_"));
+            return Some(parts[parts.len() - 2].replace('-', "_"));
         }
     } else if let Some(stem) = file_name.strip_suffix(".rs") {
         if stem != "lib" && stem != "main" {
-            ctx.file_module_stem = Some(stem.replace('-', "_"));
+            return Some(stem.replace('-', "_"));
         }
     }
+    None
+}
 
-    let mut stack = vec![(root, Vec::<String>::new())];
-    while let Some((node, mod_stack)) = stack.pop() {
+// verus-boundary b13087adb44dcd02adfccbf6af2eb3d65ac6589c79981922da205e20903c61ad mechanical: collects `use` declarations and direct `fn` items belonging strictly to one lexical module scope without leaking imports across nested `mod` items or function bodies.
+fn collect_module_import_context(
+    module_stem: Option<String>,
+    container: Node<'_>,
+    source: &str,
+) -> FileImportContext {
+    let mut ctx = FileImportContext {
+        file_module_stem: module_stem,
+        ..FileImportContext::default()
+    };
+    let mut stack = vec![container];
+    while let Some(node) = stack.pop() {
         let kind = node.kind();
         if kind == "use_declaration" {
             if let Ok(raw) = node.utf8_text(source.as_bytes()) {
@@ -618,67 +637,63 @@ fn collect_file_import_context(rel_path: &str, source: &str, root: Node<'_>) -> 
                 body = body.trim_end_matches(';').trim();
                 expand_use_tree_str("", body, &mut ctx);
             }
-        } else if kind == "macro_invocation" {
+            continue;
+        }
+        if node != container && (kind == "mod_item" || kind == "function_item") {
+            if kind == "function_item" {
+                if let Some(name_node) = node.child_by_field_name("name") {
+                    if let Ok(fn_name) = name_node.utf8_text(source.as_bytes()) {
+                        ctx.top_level_fns.insert(fn_name.to_owned());
+                    }
+                }
+            }
+            continue;
+        }
+        if kind == "macro_invocation" {
             if let Some(rewritten) = rewrite_qualified_verus_macro(source, node) {
                 let mut sub_parser = Parser::new();
                 let vlang = tree_sitter_verus::LANGUAGE;
                 if sub_parser.set_language(&vlang.into()).is_ok() {
                     if let Some(sub_tree) = sub_parser.parse(&rewritten, None) {
                         let sub_ctx =
-                            collect_file_import_context(rel_path, &rewritten, sub_tree.root_node());
+                            collect_module_import_context(None, sub_tree.root_node(), &rewritten);
                         for (k, v) in sub_ctx.short_to_paths {
                             ctx.short_to_paths.entry(k).or_default().extend(v);
                         }
                         ctx.glob_modules.extend(sub_ctx.glob_modules);
-                        if mod_stack.is_empty() {
-                            ctx.top_level_fns.extend(sub_ctx.top_level_fns);
-                        } else {
-                            for tf in sub_ctx.top_level_fns {
-                                ctx.local_mod_fns
-                                    .insert(format!("{}::{tf}", mod_stack.join("::")));
-                            }
-                        }
-                        for lf in sub_ctx.local_mod_fns {
-                            if mod_stack.is_empty() {
-                                ctx.local_mod_fns.insert(lf);
-                            } else {
-                                ctx.local_mod_fns
-                                    .insert(format!("{}::{lf}", mod_stack.join("::")));
-                            }
-                        }
+                        ctx.top_level_fns.extend(sub_ctx.top_level_fns);
                     }
                 }
             }
-        } else if kind == "function_item" {
-            if let Some(name_node) = node.child_by_field_name("name") {
-                if let Ok(fn_name) = name_node.utf8_text(source.as_bytes()) {
-                    if mod_stack.is_empty() {
-                        ctx.top_level_fns.insert(fn_name.to_owned());
-                    } else {
-                        ctx.local_mod_fns
-                            .insert(format!("{}::{fn_name}", mod_stack.join("::")));
-                    }
-                }
-            }
-        }
-
-        let mut next_mods = mod_stack;
-        if kind == "mod_item" {
-            if let Some(name_node) = node.child_by_field_name("name") {
-                if let Ok(mname) = name_node.utf8_text(source.as_bytes()) {
-                    next_mods.push(mname.to_owned());
-                }
-            }
+            continue;
         }
         if kind != "macro_definition" {
             let mut cursor = node.walk();
             let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
             for child in children.into_iter().rev() {
-                stack.push((child, next_mods.clone()));
+                stack.push(child);
             }
         }
     }
     ctx
+}
+
+// verus-boundary 51d4e01147a672b228bc77d5b4e2eaf2618d68d112041e3278141dbcb2246c3c mechanical: collects and maps function-body `use` declarations onto the enclosing module import context without leaking them to sibling items.
+fn with_function_body_imports(
+    module_ctx: &FileImportContext,
+    body_node: Node<'_>,
+    source: &str,
+) -> FileImportContext {
+    let local_ctx = collect_module_import_context(None, body_node, source);
+    if local_ctx.short_to_paths.is_empty() && local_ctx.glob_modules.is_empty() {
+        return module_ctx.clone();
+    }
+    let mut merged = module_ctx.clone();
+    for (k, v) in local_ctx.short_to_paths {
+        merged.short_to_paths.insert(k, v);
+    }
+    merged.glob_modules.extend(local_ctx.glob_modules);
+    merged
 }
 
 // verus-boundary 81cdcdddc40f38ca111c0b27582675ccbad8ce14aa732ef5a9587e26575c1889 mechanical: strips leading `crate::`, `self::`, and `super::` relative module prefixes from a normalized Rust path.
@@ -851,17 +866,18 @@ fn evaluate_boundary_reason(
     }
 }
 
-// verus-boundary 633f3da7c89193ac27cd438e504e44f5b8a7c0e3d0a61faa2be428d75fc7f8f4 Scans syntax-tree sibling lists (including nested function bodies) for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies and module-qualified call sets, and adjudicates each function via verified_selection::decide_boundary_function.
+// verus-boundary 97760c59af6467abc8c306f85968ced287dd863cb8d4d8375a3a73e3184a4ce1 Scans syntax-tree sibling lists (including nested module and function bodies with lexical module-scoped `use` bindings) for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies and module-qualified call sets, and adjudicates each function via verified_selection::decide_boundary_function.
 pub fn inspect_boundary_functions_in_file(
     rel_path: &str,
     source: &str,
     root: Node<'_>,
     known_proven_fns: &BTreeSet<String>,
 ) -> Result<Vec<BoundaryFunctionReport>, String> {
-    let import_ctx = collect_file_import_context(rel_path, source, root);
+    let root_import_ctx =
+        collect_module_import_context(derive_file_module_stem(rel_path), root, source);
     let mut reports = Vec::new();
-    let mut containers = vec![root];
-    while let Some(container) = containers.pop() {
+    let mut containers = vec![(root, root_import_ctx)];
+    while let Some((container, import_ctx)) = containers.pop() {
         let mut cursor = container.walk();
         let children: Vec<Node<'_>> = container.children(&mut cursor).collect();
         let mut idx = 0usize;
@@ -945,13 +961,14 @@ pub fn inspect_boundary_functions_in_file(
                         .and_then(|rt| rt.utf8_text(source.as_bytes()).ok())
                         .is_some_and(|txt| txt.trim_start_matches("->").trim() == "bool");
 
+                    let fn_import_ctx = with_function_body_imports(&import_ctx, body_node, source);
                     let (control_flow, body_calls) =
                         collect_control_flow_and_calls_in_body(source, body_node);
                     let ra = evaluate_boundary_reason(
                         reason,
                         known_proven_fns,
                         &body_calls,
-                        &import_ctx,
+                        &fn_import_ctx,
                     );
                     let has_uncalled = !ra.uncalled_proven.is_empty();
                     let accepted = decide_boundary_function(
@@ -972,7 +989,7 @@ pub fn inspect_boundary_functions_in_file(
                         mechanical_only: ra.is_declared_mechanical && !ra.names_called_proven,
                         accepted,
                     });
-                    containers.push(body_node);
+                    containers.push((body_node, fn_import_ctx));
                     if container.kind() == "function_item" {
                         break;
                     }
@@ -980,8 +997,30 @@ pub fn inspect_boundary_functions_in_file(
                     continue;
                 }
             }
-            if child.kind() != "macro_definition" {
-                containers.push(child);
+            if child.kind() == "mod_item" {
+                if let Some(mod_body) = child.child_by_field_name("body") {
+                    let mod_stem = child
+                        .child_by_field_name("name")
+                        .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                        .map(|s| s.replace('-', "_"));
+                    let child_ctx = collect_module_import_context(mod_stem, mod_body, source);
+                    containers.push((mod_body, child_ctx));
+                }
+            } else if child.kind() == "macro_invocation" {
+                if let Some(rewritten) = rewrite_qualified_verus_macro(source, child) {
+                    let sub_tree = parse_verus_source(&rewritten, rel_path)?;
+                    let mut sub_reports = inspect_boundary_functions_in_file(
+                        rel_path,
+                        &rewritten,
+                        sub_tree.root_node(),
+                        known_proven_fns,
+                    )?;
+                    reports.append(&mut sub_reports);
+                } else {
+                    containers.push((child, import_ctx.clone()));
+                }
+            } else if child.kind() != "macro_definition" {
+                containers.push((child, import_ctx.clone()));
             }
             idx += 1;
         }

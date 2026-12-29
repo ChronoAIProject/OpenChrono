@@ -277,7 +277,12 @@ impl LogsHarness {
                         req_tail, 100,
                         "live request must send tail=100, got: {path}"
                     );
-                    result_clone.clone()
+                    let req_previous = query.split('&').any(|kv| kv == "previous=true");
+                    let mut body = result_clone.clone();
+                    if !req_previous && body.get("previous") == Some(&Value::Bool(true)) {
+                        body["previous"] = json!(false);
+                    }
+                    body
                 } else {
                     assert!(
                         path.starts_with("api/v1/projects/sample/apps/catalog?"),
@@ -1263,6 +1268,12 @@ fn every_extracted_fact_in_logs_is_enforced_end_to_end_issue_34() {
     let mut hp = LogsHarness::new();
     let live_pod = hp.invoke_ok(&["live", "--pod", "api-7d4b-xk2p9"]);
     assert_eq!(live_pod["observed"], 1);
+    assert!(
+        hp.commands[4][3].contains("pod=api-7d4b-xk2p9")
+            && !hp.commands[4][3].contains("previous="),
+        "live --pod without --previous must send pod without previous=, got: {}",
+        hp.commands[4][3]
+    );
 
     hp.result = json!({
         "service": "api",
@@ -1276,6 +1287,13 @@ fn every_extracted_fact_in_logs_is_enforced_end_to_end_issue_34() {
     });
     let live_prev = hp.invoke_ok(&["live", "--pod", "api-7d4b-xk2p9", "--previous"]);
     assert_eq!(live_prev["observed"], 1);
+    assert!(
+        hp.commands[4][3]
+            .split_once('?')
+            .is_some_and(|(_, q)| q.split('&').any(|kv| kv == "previous=true")),
+        "live --pod --previous must send previous=true in query string (#83 point 7), got: {}",
+        hp.commands[4][3]
+    );
 
     assert_eq!(
         hp.invoke_err(&["history", "--end", END], 1, None),

@@ -1217,6 +1217,14 @@ struct ParsedCargoTestRun {
     runner_confirmed_failure: bool,
     passed_tests: BTreeSet<String>,
     failed_tests: BTreeSet<String>,
+    timed_out_tests: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextestAttemptOutcome {
+    Pass,
+    Fail,
+    Timeout,
 }
 
 // verus-boundary 23619ecefeffd11955684e3cf68fd3bece436eb3e8d2e749050e81d38a5691f3 mechanical: strips trailing libtest ` - should panic` suffixes and trims whitespace from a parsed test name.
@@ -1284,50 +1292,52 @@ fn parse_nextest_start_line(raw_line: &str) -> Option<String> {
     None
 }
 
-// verus-boundary e168556fa35328f00d4b5bed00f60fa9d0b946933d57af150959bdad927ffafc mechanical: parses `cargo nextest` `PASS`, `LEAK`, `FAIL`, `FAIL + LEAK`, `LEAK-FAIL`, `TIMEOUT`, `ABORT`, `XFAIL`, `SIG*`, `TRY <n> ...`, and `FLAKY <k>/<n>` status lines at valid indentation columns into `(is_pass, is_try_or_flaky, instance_key, test_name)`.
-fn parse_nextest_status_line(raw_line: &str) -> Option<(bool, bool, String, String)> {
+// verus-boundary 7802856cf457136c1458893f087f94da5e82c2b8f62abae5cf17bfe572496437 mechanical: parses `cargo nextest` `PASS`, `LEAK`, `FAIL`, `FAIL + LEAK`, `LEAK-FAIL`, `TIMEOUT`, `TMT`, `ABORT`, `XFAIL`, `SIG*`, `TRY <n> ...`, and `FLAKY <k>/<n>` status lines at valid indentation columns into `(NextestAttemptOutcome, is_try_or_flaky, instance_key, test_name)`.
+fn parse_nextest_status_line(
+    raw_line: &str,
+) -> Option<(NextestAttemptOutcome, bool, String, String)> {
     let lead = raw_line.bytes().take_while(|&b| b == b' ').count();
     let trimmed = &raw_line[lead..];
     if lead == 0 || lead == 8 {
         if let Some(after) = trimmed.strip_prefix("PASS [") {
             let (inst, name) = parse_nextest_instance_and_test(after)?;
-            return Some((true, false, inst, name));
+            return Some((NextestAttemptOutcome::Pass, false, inst, name));
         }
         if let Some(after) = trimmed.strip_prefix("LEAK [") {
             let (inst, name) = parse_nextest_instance_and_test(after)?;
-            return Some((true, false, inst, name));
+            return Some((NextestAttemptOutcome::Pass, false, inst, name));
         }
         if let Some(after) = trimmed.strip_prefix("FAIL [") {
             let (inst, name) = parse_nextest_instance_and_test(after)?;
-            return Some((false, false, inst, name));
+            return Some((NextestAttemptOutcome::Fail, false, inst, name));
         }
     }
     if lead == 0 || lead == 1 {
         if let Some(after) = trimmed.strip_prefix("FAIL + LEAK [") {
             let (inst, name) = parse_nextest_instance_and_test(after)?;
-            return Some((false, false, inst, name));
+            return Some((NextestAttemptOutcome::Fail, false, inst, name));
         }
     }
     if lead == 0 || lead == 3 {
         if let Some(after) = trimmed.strip_prefix("LEAK-FAIL [") {
             let (inst, name) = parse_nextest_instance_and_test(after)?;
-            return Some((false, false, inst, name));
+            return Some((NextestAttemptOutcome::Fail, false, inst, name));
         }
     }
     if lead == 0 || lead == 5 {
         if let Some(after) = trimmed.strip_prefix("TIMEOUT [") {
             let (inst, name) = parse_nextest_instance_and_test(after)?;
-            return Some((false, false, inst, name));
+            return Some((NextestAttemptOutcome::Timeout, false, inst, name));
         }
     }
     if lead == 0 || lead == 7 {
         if let Some(after) = trimmed.strip_prefix("ABORT [") {
             let (inst, name) = parse_nextest_instance_and_test(after)?;
-            return Some((false, false, inst, name));
+            return Some((NextestAttemptOutcome::Fail, false, inst, name));
         }
         if let Some(after) = trimmed.strip_prefix("XFAIL [") {
             let (inst, name) = parse_nextest_instance_and_test(after)?;
-            return Some((false, false, inst, name));
+            return Some((NextestAttemptOutcome::Fail, false, inst, name));
         }
     }
     if let Some((status, after)) = trimmed.split_once(" [") {
@@ -1340,7 +1350,7 @@ fn parse_nextest_status_line(raw_line: &str) -> Option<(bool, bool, String, Stri
             && (lead == 0 || (lead != 4 && lead + status.len() == 12))
         {
             let (inst, name) = parse_nextest_instance_and_test(after)?;
-            return Some((false, false, inst, name));
+            return Some((NextestAttemptOutcome::Fail, false, inst, name));
         }
     }
     if lead <= 3 {
@@ -1350,7 +1360,8 @@ fn parse_nextest_status_line(raw_line: &str) -> Option<(bool, bool, String, Stri
                     if let Some((label, after)) = rest.split_once(" [") {
                         if !label.is_empty()
                             && label.len() <= 11
-                            && label != "START"
+                            && !matches!(label, "START" | "SLOW" | "TRMNTG" | "TERMINATING")
+                            && !after.trim_start().starts_with('>')
                             && label.bytes().all(|b| {
                                 b.is_ascii_uppercase()
                                     || b.is_ascii_digit()
@@ -1360,8 +1371,17 @@ fn parse_nextest_status_line(raw_line: &str) -> Option<(bool, bool, String, Stri
                             })
                         {
                             let (inst, name) = parse_nextest_instance_and_test(after)?;
-                            let is_pass = matches!(label, "PASS" | "LEAK" | "TMPASS");
-                            return Some((is_pass, true, inst, name));
+                            let outcome = if matches!(label, "PASS" | "LEAK" | "TMPASS") {
+                                NextestAttemptOutcome::Pass
+                            } else if matches!(label, "TIMEOUT" | "TMT" | "TMOUT")
+                                || label.starts_with("TIMEOUT ")
+                                || label.starts_with("TMT ")
+                            {
+                                NextestAttemptOutcome::Timeout
+                            } else {
+                                NextestAttemptOutcome::Fail
+                            };
+                            return Some((outcome, true, inst, name));
                         }
                     }
                 }
@@ -1376,7 +1396,7 @@ fn parse_nextest_status_line(raw_line: &str) -> Option<(bool, bool, String, Stri
                         && b.bytes().all(|c| c.is_ascii_digit())
                     {
                         let (inst, name) = parse_nextest_instance_and_test(after)?;
-                        return Some((true, true, inst, name));
+                        return Some((NextestAttemptOutcome::Pass, true, inst, name));
                     }
                 }
             }
@@ -1385,15 +1405,17 @@ fn parse_nextest_status_line(raw_line: &str) -> Option<(bool, bool, String, Stri
     None
 }
 
-// verus-boundary 7b449daa0dcb83734add6c98966b3c2c0081a75be23b2b92f42a9582aed07418 mechanical: scans a single stdout or stderr stream from Cargo `libtest` (normal, `--quiet`, `--doc`, and `#[should_panic]`) or `cargo nextest` (indented status lines including `LEAK`, `TRY` retries, and `Summary`) while ignoring captured or `--no-capture` spoofed test output.
+// verus-boundary 3bdc18fd3af93e001d12177a3b39c27d97ddf89dc46b8b18785316dc3407b999 mechanical: scans a single stdout or stderr stream from Cargo `libtest` (normal, `--quiet`, `--doc`, and `#[should_panic]`) or `cargo nextest` (indented status lines including `LEAK`, `TIMEOUT`, `TRY` retries, and `Summary`) while ignoring captured or `--no-capture` spoofed test output.
 fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
     let mut in_failures_region = false;
     let mut in_captured_stdout = false;
     let mut in_nextest_capture = false;
     let mut active_nocapture_instance: Option<String> = None;
     let mut saw_nextest_summary = false;
-    let mut pre_summary_nextest: BTreeMap<String, (bool, String)> = BTreeMap::new();
-    let mut post_summary_nextest_failures: BTreeMap<String, String> = BTreeMap::new();
+    let mut pre_summary_nextest: BTreeMap<String, (NextestAttemptOutcome, String)> =
+        BTreeMap::new();
+    let mut post_summary_nextest_nonpass: BTreeMap<String, (NextestAttemptOutcome, String)> =
+        BTreeMap::new();
     let mut pending_summary_failures: Vec<String> = Vec::new();
 
     for raw_line in stream.lines() {
@@ -1414,12 +1436,13 @@ fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
 
         if in_nextest_capture {
             let exits_capture = is_rule
+                || !raw_line.starts_with("    ")
                 || raw_line.starts_with("  Cancelling ")
                 || raw_line.starts_with("  Canceling ")
                 || parse_nextest_start_line(raw_line).is_some()
-                || parse_nextest_status_line(raw_line).is_some_and(|(is_pass, is_try, _, _)| {
+                || parse_nextest_status_line(raw_line).is_some_and(|(outcome, is_try, _, _)| {
                     is_try
-                        || (is_pass
+                        || (outcome == NextestAttemptOutcome::Pass
                             && (raw_line.starts_with("        PASS [")
                                 || raw_line.starts_with("        LEAK [")))
                 });
@@ -1450,7 +1473,7 @@ fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
         }
 
         if !in_failures_region {
-            if let Some((is_pass, _is_try, inst_key, test_name)) =
+            if let Some((outcome, _is_try, inst_key, test_name)) =
                 parse_nextest_status_line(raw_line)
             {
                 if let Some(running) = &active_nocapture_instance {
@@ -1460,11 +1483,11 @@ fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
                     active_nocapture_instance = None;
                 }
                 if saw_nextest_summary {
-                    if !is_pass {
-                        post_summary_nextest_failures.insert(inst_key, test_name);
+                    if outcome != NextestAttemptOutcome::Pass {
+                        post_summary_nextest_nonpass.insert(inst_key, (outcome, test_name));
                     }
                 } else {
-                    pre_summary_nextest.insert(inst_key, (is_pass, test_name));
+                    pre_summary_nextest.insert(inst_key, (outcome, test_name));
                 }
                 continue;
             }
@@ -1538,21 +1561,20 @@ fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
         }
     }
 
-    if saw_nextest_summary && !post_summary_nextest_failures.is_empty() {
-        for (inst_key, (is_pass, test_name)) in pre_summary_nextest {
-            if is_pass && !post_summary_nextest_failures.contains_key(&inst_key) {
+    if saw_nextest_summary {
+        for (inst_key, entry) in post_summary_nextest_nonpass {
+            pre_summary_nextest.insert(inst_key, entry);
+        }
+    }
+    for (_, (outcome, test_name)) in pre_summary_nextest {
+        match outcome {
+            NextestAttemptOutcome::Pass => {
                 out.passed_tests.insert(test_name);
             }
-        }
-        out.runner_confirmed_failure = true;
-        for (_, test_name) in post_summary_nextest_failures {
-            out.failed_tests.insert(test_name);
-        }
-    } else {
-        for (_, (is_pass, test_name)) in pre_summary_nextest {
-            if is_pass {
-                out.passed_tests.insert(test_name);
-            } else {
+            NextestAttemptOutcome::Timeout => {
+                out.timed_out_tests.insert(test_name);
+            }
+            NextestAttemptOutcome::Fail => {
                 out.runner_confirmed_failure = true;
                 out.failed_tests.insert(test_name);
             }
@@ -1639,7 +1661,7 @@ fn normalize_cargo_mutant_argv(argv: &[String], for_baseline: bool) -> Vec<Strin
     out
 }
 
-// verus-boundary d2f4fe9d1c2cc32c7be9e3a59ded2d0d9a4cf1a2df08bc6fd7266c64e5603e40 mechanical: checks whether an unmutated baseline test execution observed the named `expect_test` passing under Cargo/nextest or completed cleanly for a custom test program.
+// verus-boundary 209331d7f8a2d8357ea3dae90a2c0c9e090ca30b109e4c4b762c7fc59bef1b20 mechanical: checks whether an unmutated baseline test execution observed the named `expect_test` passing without timeouts or failures under Cargo/nextest or completed cleanly for a custom test program.
 fn inspect_baseline_named_test_passed(
     is_cargo_runner: bool,
     expect_test: &str,
@@ -1650,6 +1672,7 @@ fn inspect_baseline_named_test_passed(
         let parsed = parse_cargo_test_run(stdout, stderr);
         !parsed.compile_error
             && !parsed.runner_confirmed_failure
+            && parsed.timed_out_tests.is_empty()
             && parsed
                 .passed_tests
                 .iter()
@@ -1661,44 +1684,50 @@ fn inspect_baseline_named_test_passed(
     }
 }
 
-// verus-boundary 4fbda3debe433e9e21324a388b6a0d812389abb0a50c63642056f36dfe59385e mechanical: inspects Cargo or custom test-runner output to reject compiler errors and check whether the exact named `expect_test` failed.
+// verus-boundary 198eb7525c3a728ddf6a5eda1af0eadfc1260faf7a23dc25a5b35b501fec987a mechanical: inspects Cargo or custom test-runner output to reject compiler errors, detect whether the exact named `expect_test` timed out, and check whether the exact named `expect_test` failed assertions.
 fn inspect_mutant_test_output(
     is_cargo_runner: bool,
     custom_failure_pattern: Option<&str>,
     expect_test: &str,
     stdout: &str,
     stderr: &str,
-) -> (bool, bool) {
+) -> (bool, bool, bool) {
     if is_cargo_runner {
         let parsed = parse_cargo_test_run(stdout, stderr);
         if parsed.compile_error {
-            return (false, false);
+            return (false, false, false);
         }
+        let named_timed_out = parsed
+            .timed_out_tests
+            .iter()
+            .any(|name| test_name_matches_expected(name, expect_test));
         let named_failed = parsed.runner_confirmed_failure
             && parsed
                 .failed_tests
                 .iter()
                 .any(|name| test_name_matches_expected(name, expect_test));
-        (parsed.runner_confirmed_failure, named_failed)
+        let runner_confirmed =
+            parsed.runner_confirmed_failure || !parsed.timed_out_tests.is_empty();
+        (named_timed_out, runner_confirmed, named_failed)
     } else if let Some(pattern) = custom_failure_pattern {
         let combined = format!("{stdout}\n{stderr}");
         if combined.contains("error: could not compile")
             || combined.contains("error: aborting due to")
         {
-            return (false, false);
+            return (false, false, false);
         }
         let runner_confirmed = combined.lines().any(|line| line.contains(pattern));
         let named_failed = runner_confirmed
             && combined.lines().any(|line| {
                 line.contains(pattern) && custom_line_mentions_test_name(line, expect_test)
             });
-        (runner_confirmed, named_failed)
+        (false, runner_confirmed, named_failed)
     } else {
-        (false, false)
+        (false, false, false)
     }
 }
 
-// verus-boundary e11ca9937e443fb05e8e431b1945215cebbdd8009d4fbca41acaa58c476b7599 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary c4ca30eb2ae7705de4c5e5eaa7019abfb11c729f898a0f6f2fafa683e1dcc133 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -1883,7 +1912,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             let _ = fs::remove_dir_all(&mutant_target);
             let _ = fs::remove_dir_all(&mutant_build);
             let res = res?;
-            let (runner_confirmed, named_failed) = inspect_mutant_test_output(
+            let (runner_timed_out, runner_confirmed, named_failed) = inspect_mutant_test_output(
                 is_cargo,
                 custom_pat,
                 &item.expect_test,
@@ -1892,7 +1921,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             );
             (
                 classify_mutant_process(
-                    res.timed_out,
+                    res.timed_out || runner_timed_out,
                     admitted,
                     res.exit_code == Some(0),
                     runner_confirmed,

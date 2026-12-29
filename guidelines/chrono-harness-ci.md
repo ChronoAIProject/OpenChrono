@@ -47,12 +47,21 @@ Keep domain decisions inside `verus! { ... }` / `#[verus_spec(...)]` functions; 
    - **Form B — Purely mechanical reading, converting and writing (`mechanical: <explanation>`):** `mechanical:` is strictly for reading, parsing, converting, formatting, spawning/draining I/O and writing—never for accepting or refusing access or domain policy. Start `<reason>` with `mechanical:`; the gate lists every such function in `results.boundary_flow.mechanical_only_functions` so reviewers see the exact unproved mechanical surface (and every edit changes `<sha256>`).
 
    ```rust
-   // Straight-line error mapping (zero branches; `?` + `.map_err` propagate transport errors):
-   // verus-boundary <64-hex-sha256> Reads raw balance row, maps driver errors via AppError::from, and delegates admission to reserve_units without branching.
+   // Optimistic CAS write (Form A: filters on the read `revision`, increments it, and accepts only one matched row):
+   // verus-boundary <64-hex-sha256> Reads current row and revision, updates with revision CAS filter, checks single-row match, and delegates balance and revision transition to reserve_units.
    pub async fn reserve_in_store(col: &Collection<Row>, id: &str, qty: u32) -> Result<u32, AppError> {
-       let current = col.find_one(doc! { "_id": id }).await.map_err(AppError::from)?;
-       let next = reserve_units(current_balance(&current), qty).map_err(AppError::Policy)?;
-       col.update_one(doc! { "_id": id }, doc! { "$set": { "balance": next } }).await.map_err(AppError::from)?;
+       let current = col.find_one(doc! { "_id": id }).await.map_err(AppError::from)?.ok_or(AppError::NotFound)?;
+       let (next, next_rev) = reserve_units(current.balance, current.revision, qty).map_err(AppError::Policy)?;
+       let res = col
+           .update_one(
+               doc! { "_id": id, "revision": current.revision },
+               doc! { "$set": { "balance": next, "revision": next_rev } },
+           )
+           .await
+           .map_err(AppError::from)?;
+       if res.matched_count != 1 {
+           return Err(AppError::Conflict);
+       }
        Ok(next)
    }
 

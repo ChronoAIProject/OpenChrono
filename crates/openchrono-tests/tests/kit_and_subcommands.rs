@@ -1331,6 +1331,152 @@ fn third_party_licenses_match_lockfiles_for_both_platforms_and_refuse_drift_issu
 }
 
 fn verify_workflow_yaml_no_shell_branches_or_loops(label: &str, text: &str) -> Result<(), String> {
+    let strip_yaml_inline_comment = |raw: &str| -> String {
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut escaped = false;
+        let mut prev_ws = true;
+        for (byte_idx, ch) in raw.char_indices() {
+            if in_single {
+                if ch == '\'' {
+                    in_single = false;
+                }
+                prev_ws = false;
+                continue;
+            }
+            if in_double {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_double = false;
+                }
+                prev_ws = false;
+                continue;
+            }
+            match ch {
+                '\'' => {
+                    in_single = true;
+                    prev_ws = false;
+                }
+                '"' => {
+                    in_double = true;
+                    prev_ws = false;
+                }
+                '#' if prev_ws => {
+                    return raw[..byte_idx].trim().to_owned();
+                }
+                c if c.is_whitespace() => {
+                    prev_ws = true;
+                }
+                _ => {
+                    prev_ws = false;
+                }
+            }
+        }
+        raw.trim().to_owned()
+    };
+
+    let has_shell_branch_or_loop_keyword = |raw_stmt: &str| -> bool {
+        let mut segments: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut in_sq = false;
+        let mut in_dq = false;
+        let mut esc = false;
+        let mut prev_ws = true;
+        for ch in raw_stmt.chars() {
+            if in_sq {
+                if ch == '\'' {
+                    in_sq = false;
+                }
+                cur.push(ch);
+                prev_ws = false;
+                continue;
+            }
+            if in_dq {
+                if esc {
+                    esc = false;
+                } else if ch == '\\' {
+                    esc = true;
+                } else if ch == '"' {
+                    in_dq = false;
+                }
+                cur.push(ch);
+                prev_ws = false;
+                continue;
+            }
+            if esc {
+                esc = false;
+                cur.push(ch);
+                prev_ws = false;
+                continue;
+            }
+            match ch {
+                '\\' => {
+                    esc = true;
+                    cur.push(ch);
+                    prev_ws = false;
+                }
+                '\'' => {
+                    in_sq = true;
+                    cur.push(ch);
+                    prev_ws = false;
+                }
+                '"' => {
+                    in_dq = true;
+                    cur.push(ch);
+                    prev_ws = false;
+                }
+                '#' if prev_ws => break,
+                ';' | '|' | '&' | '(' | ')' | '{' | '}' => {
+                    if !cur.trim().is_empty() {
+                        segments.push(std::mem::take(&mut cur));
+                    } else {
+                        cur.clear();
+                    }
+                    prev_ws = true;
+                }
+                c => {
+                    cur.push(c);
+                    prev_ws = c.is_whitespace();
+                }
+            }
+        }
+        if !cur.trim().is_empty() {
+            segments.push(cur);
+        }
+        for seg in &segments {
+            let mut words = seg.split_whitespace().peekable();
+            while let Some(&w) = words.peek() {
+                if matches!(
+                    w,
+                    "if" | "elif" | "else" | "fi" | "case" | "esac" | "for" | "while" | "until"
+                ) {
+                    return true;
+                }
+                if w == "!" || w == "then" || w == "do" {
+                    words.next();
+                    continue;
+                }
+                let is_env_assign = w.split_once('=').is_some_and(|(lhs, _)| {
+                    !lhs.is_empty()
+                        && lhs
+                            .bytes()
+                            .next()
+                            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                        && lhs.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                });
+                if is_env_assign {
+                    words.next();
+                    continue;
+                }
+                break;
+            }
+        }
+        false
+    };
+
     let lines: Vec<&str> = text.lines().collect();
     let mut idx = 0usize;
     while idx < lines.len() {
@@ -1375,8 +1521,12 @@ fn verify_workflow_yaml_no_shell_branches_or_loops(label: &str, text: &str) -> R
                 s.to_owned()
             };
 
-            let inline = after_run.trim();
-            let is_block_scalar = matches!(inline, "|" | "|-" | "|+" | ">" | ">-" | ">+");
+            let inline_no_comment = strip_yaml_inline_comment(after_run);
+            let inline = inline_no_comment.as_str();
+            let is_block_scalar = (inline.starts_with('|') || inline.starts_with('>'))
+                && inline[1..]
+                    .chars()
+                    .all(|c| c == '+' || c == '-' || c.is_ascii_digit());
             let mut block_lines: Vec<String> = Vec::new();
             if !is_block_scalar && !inline.is_empty() {
                 block_lines.push(unquote_yaml_inline(inline));
@@ -1407,21 +1557,10 @@ fn verify_workflow_yaml_no_shell_branches_or_loops(label: &str, text: &str) -> R
                 }
             }
             for raw_stmt in &block_lines {
-                let stmt = raw_stmt.trim_start_matches(['(', ' ', '\t']);
-                for forbidden in [
-                    "if ", "if\t", "elif ", "else", "fi", "case ", "case\t", "esac", "for ",
-                    "for\t", "while ", "while\t", "until ", "until\t",
-                ] {
-                    if stmt.starts_with(forbidden)
-                        || stmt.contains(&format!("; {forbidden}"))
-                        || stmt.contains(&format!("&& {forbidden}"))
-                        || stmt.contains(&format!("|| {forbidden}"))
-                        || stmt.contains(&format!("| {forbidden}"))
-                    {
-                        return Err(format!(
-                            "workflow {label} contains shell branch/loop `{raw_stmt}` in run step"
-                        ));
-                    }
+                if has_shell_branch_or_loop_keyword(raw_stmt) {
+                    return Err(format!(
+                        "workflow {label} contains shell branch/loop `{raw_stmt}` in run step"
+                    ));
                 }
             }
             continue;
@@ -1471,6 +1610,25 @@ fn workflows_have_no_shell_branches_or_loops_and_ci_subcommands_enforce_all_fact
     assert!(
         verify_workflow_yaml_no_shell_branches_or_loops("check.yml", &mutated_inline_dash_run)
             .is_err()
+    );
+
+    // Issue #83 point 10: `run: find . -name notes -print` must be accepted (`find` starts with `fi` but is not `fi`).
+    let find_cmd_wf = format!("{check_yml}\n      - run: find . -name notes -print\n");
+    verify_workflow_yaml_no_shell_branches_or_loops("check.yml", &find_cmd_wf)
+        .expect("`run: find . -name notes -print` must be accepted (#83 point 10)");
+
+    // Issue #83 point 11: `run: | # comment` followed by a `for` loop must be rejected.
+    let commented_pipe_for_wf = format!(
+        "{check_yml}\n      - run: | # comment\n          for file in *.md; do echo \"$file\"; done\n"
+    );
+    let err_commented_pipe =
+        verify_workflow_yaml_no_shell_branches_or_loops("check.yml", &commented_pipe_for_wf)
+            .expect_err(
+                "`run: | # comment` followed by `for` loop must be rejected (#83 point 11)",
+            );
+    assert!(
+        err_commented_pipe.contains("for file in *.md"),
+        "got: {err_commented_pipe}"
     );
 
     // 2. ` guidelines/engineering-guidelines.md` and `guidelines/delivery-and-ops.md` document the rules
@@ -2124,21 +2282,24 @@ fn check_workflow_write_job_safety(yaml_text: &str, file_label: &str) -> Result<
                             has_token_env: job_has_token_env,
                             ..StepSpec::default()
                         };
-                        let first_field = st.strip_prefix("- ").unwrap_or("").trim();
-                        if let Some(u) = first_field.strip_prefix("uses:") {
-                            step.uses = Some(u.trim().to_owned());
-                        }
-                        k += 1;
+                        let mut on_first_dash_line = true;
                         while k < job_body_end {
                             let fl = lines[k];
-                            let ft = fl.trim();
-                            let find = fl.len() - fl.trim_start().len();
-                            if !ft.is_empty()
-                                && !ft.starts_with('#')
-                                && (find < 6 || (find == 6 && ft.starts_with("- ")))
+                            let ft_raw = fl.trim();
+                            let find_raw = fl.len() - fl.trim_start().len();
+                            if !on_first_dash_line
+                                && !ft_raw.is_empty()
+                                && !ft_raw.starts_with('#')
+                                && (find_raw < 6 || (find_raw == 6 && ft_raw.starts_with("- ")))
                             {
                                 break;
                             }
+                            let (find, ft) = if on_first_dash_line {
+                                on_first_dash_line = false;
+                                (8usize, ft_raw.strip_prefix("- ").unwrap_or("").trim())
+                            } else {
+                                (find_raw, ft_raw)
+                            };
                             if ft.starts_with('#') || ft.is_empty() {
                                 k += 1;
                                 continue;
@@ -2189,6 +2350,7 @@ fn check_workflow_write_job_safety(yaml_text: &str, file_label: &str) -> Result<
                                     let r_inline = after_run.trim();
                                     if r_inline.contains("cargo ")
                                         || r_inline.starts_with("cargo\t")
+                                        || r_inline == "cargo"
                                     {
                                         step.runs_cargo = true;
                                     }
@@ -2357,6 +2519,16 @@ fn write_permission_workflow_jobs_build_base_commit_without_tokens_issue_37() {
             "on:\n  workflow_run:\njobs:\n  landed:\n    if: github.event_name == 'workflow_run'\n    permissions:\n      actions: write\n    env:\n      GH_TOKEN: ${{ github.token }}\n    steps:\n      - name: Build\n        run: cargo build --locked\n",
             "invokes `cargo` with a token in `env`",
         ),
+        (
+            "dash_run_first_key_with_step_gh_token",
+            "on:\n  push:\njobs:\n  publish:\n    if: github.event_name == 'push'\n    permissions:\n      contents: write\n    steps:\n      - run: cargo build\n        env:\n          GH_TOKEN: ${{ github.token }}\n",
+            "invokes `cargo` with a token in `env`",
+        ),
+        (
+            "dash_env_first_key_with_step_gh_token",
+            "on:\n  push:\njobs:\n  publish:\n    if: github.event_name == 'push'\n    permissions:\n      contents: write\n    steps:\n      - env:\n          GH_TOKEN: ${{ github.token }}\n        run: cargo build\n",
+            "invokes `cargo` with a token in `env`",
+        ),
     ] {
         let err = check_workflow_write_job_safety(bad_yaml, bad_label)
             .expect_err(&format!("counterexample {bad_label} must fail"));
@@ -2456,6 +2628,26 @@ fn every_extracted_fact_in_rehearse_kit_and_verus_is_enforced_issue_34() {
         ok_run.status.success(),
         "baseline rehearsal failed: {}",
         String::from_utf8_lossy(&ok_run.stderr)
+    );
+    // Issue #83 point 8: `rehearse_curl` checks the `If-Match` generation header, so sending the current
+    // generation (`If-Match: 2`) on the second write succeeds (`200`) instead of returning a fake `409`.
+    let non_stale_out = tmp.path().join("non_stale_reply.json");
+    let non_stale_patch = Command::new(&fake_curl)
+        .args([
+            "--output",
+            non_stale_out.to_str().unwrap(),
+            "--request",
+            "PATCH",
+            "--header",
+            "If-Match: 2",
+            "http://127.0.0.1:48080/api/v1/projects/rehearsal/apps/preview",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&non_stale_patch.stdout),
+        "200",
+        "sending current generation If-Match: 2 must return 200 rather than a canned 409 (#83 point 8)"
     );
     clean_rehearsal_evidence(stage_tmp.path());
 

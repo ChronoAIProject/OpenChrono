@@ -420,17 +420,28 @@ fn run_rehearse_curl(cfg: &Value, args: &[String]) -> ExitCode {
     let mut out_path = String::new();
     let mut method = "GET".to_owned();
     let mut url = String::new();
+    let mut headers: Vec<String> = Vec::new();
     let mut prev = "";
     for a in args {
         if prev == "--output" {
             out_path.clone_from(a);
         } else if prev == "--request" {
             method.clone_from(a);
+        } else if prev == "--header" {
+            headers.push(a.clone());
         } else if a.starts_with("http://") {
             url.clone_from(a);
         }
         prev = a.as_str();
     }
+    let if_match_opt = headers.iter().find_map(|h| {
+        let (k, v) = h.split_once(':')?;
+        if k.trim().eq_ignore_ascii_case("If-Match") {
+            Some(v.trim())
+        } else {
+            None
+        }
+    });
 
     if url.ends_with("/.well-known/jwks.json") {
         if cmode == "jwks_fail" {
@@ -497,7 +508,19 @@ fn run_rehearse_curl(cfg: &Value, args: &[String]) -> ExitCode {
             fs::write(&out_path, json!({"error": err_code}).to_string()).unwrap();
             print!("404");
         } else {
-            let fgen = if cmode == "final_gen_bad" { 1 } else { 2 };
+            let live_gen: u64 = if patch_file.exists() {
+                match read_trimmed_if_exists(&patch_file).parse::<u64>() {
+                    Ok(g) if g >= 2 => g,
+                    _ => 2,
+                }
+            } else {
+                1
+            };
+            let fgen = if cmode == "final_gen_bad" {
+                1
+            } else {
+                live_gen
+            };
             let fowner = if cmode == "final_owner_bad" {
                 OTHER_ACCOUNT_ID
             } else if cmode == "owner_wrong_org_in_both" {
@@ -569,7 +592,13 @@ fn run_rehearse_curl(cfg: &Value, args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if method == "PUT" && url.ends_with("/api/v1/projects/rehearsal/apps/preview") {
+        if if_match_opt != Some("0") {
+            fs::write(&out_path, json!({"error": "stale_generation"}).to_string()).unwrap();
+            print!("409");
+            return ExitCode::SUCCESS;
+        }
         let _ = fs::write(state_dir.join("put_seen"), "1\n");
+        let _ = fs::remove_file(&patch_file);
         let cgen = if cmode == "created_gen_bad" { 2 } else { 1 };
         let cproj = if cmode == "created_project_bad" {
             "other"
@@ -600,9 +629,23 @@ fn run_rehearse_curl(cfg: &Value, args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if method == "PATCH" && url.ends_with("/api/v1/projects/rehearsal/apps/preview") {
-        if !patch_file.exists() {
-            fs::write(&patch_file, "1\n").unwrap();
-            let ugen = if cmode == "updated_gen_bad" { 1 } else { 2 };
+        let current_gen: u64 = if patch_file.exists() {
+            match read_trimmed_if_exists(&patch_file).parse::<u64>() {
+                Ok(g) if g >= 2 => g,
+                _ => 2,
+            }
+        } else {
+            1
+        };
+        let current_gen_str = current_gen.to_string();
+        if if_match_opt == Some(current_gen_str.as_str()) {
+            let next_gen = current_gen + 1;
+            fs::write(&patch_file, format!("{next_gen}\n")).unwrap();
+            let ugen = if cmode == "updated_gen_bad" && current_gen == 1 {
+                1
+            } else {
+                next_gen
+            };
             fs::write(&out_path, json!({"generation": ugen}).to_string()).unwrap();
             print!("200");
         } else {

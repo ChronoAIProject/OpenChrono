@@ -3866,3 +3866,259 @@ fn cancelled_gate_during_workspace_copy_cleans_up_tempdir_and_exits_130_or_143_a
         }
     }
 }
+
+#[test]
+fn issue_83_nextest_timeout_refusal_module_scoped_alias_boundary_flow_and_texts() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf();
+
+    // 1. Verify the three text corrections from #83 points 4, 5, and 6.
+    let ci_md = fs::read_to_string(root.join("guidelines/chrono-harness-ci.md")).unwrap();
+    assert!(
+        ci_md.contains("doc! { \"_id\": id, \"revision\": current.revision }")
+            && ci_md.contains("res.matched_count != 1")
+            && !ci_md.contains("delegates admission to reserve_units without branching"),
+        "chrono-harness-ci.md reserve_in_store example must enforce revision CAS and single-row match (#83 point 4)"
+    );
+
+    let ops_md = fs::read_to_string(root.join("guidelines/delivery-and-ops.md")).unwrap();
+    assert!(
+        ops_md.contains("crates/openchrono-tests/Cargo.toml")
+            && ops_md.contains("crates/openchrono/Cargo.lock")
+            && ops_md.contains("crates/openchrono-tests/Cargo.lock")
+            && !ops_md.contains("crates/openchrono/src/lib.rs"),
+        "delivery-and-ops.md release steps must name openchrono-tests/Cargo.toml and both Cargo.lock files without lib.rs (#83 point 5)"
+    );
+
+    let verify_md = fs::read_to_string(root.join("skills/verify/SKILL.md")).unwrap();
+    assert!(
+        verify_md.contains("When a command below requires `openchrono`")
+            && verify_md.contains("in repositories without those registrations, skip `openchrono`"),
+        "skills/verify/SKILL.md must scope missing-openchrono stop rule to commands requiring openchrono (#83 point 6)"
+    );
+
+    // 2. Point 1: Real `cargo nextest` with `.config/nextest.toml` `slow-timeout`:
+    //    - final `TIMEOUT` without retries -> refused with timeout message,
+    //    - final `TIMEOUT` with `retries = 1` -> refused with timeout message,
+    //    - real assertion failure under the same settings (with and without `retries = 1`) -> killed!
+    let nx_probe = Command::new("cargo")
+        .args(["nextest", "--version"])
+        .output();
+    assert!(
+        nx_probe.as_ref().is_ok_and(|o| o.status.success()),
+        "cargo nextest must be available to verify #83 point 1"
+    );
+
+    let tmp_nx = tempfile::tempdir().unwrap();
+    let nx_proj = tmp_nx.path().join("nx_timeout_proj");
+    fs::create_dir_all(&nx_proj).unwrap();
+    write_file(
+        &nx_proj,
+        "Cargo.toml",
+        "[package]\nname = \"nx_timeout_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(
+        &nx_proj,
+        "src/lib.rs",
+        r#"pub fn remaining(mut n: u32) -> u32 {
+    while n > 0 {
+        n -= 1;
+    }
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn target() {
+        assert_eq!(super::remaining(2), 0);
+    }
+}
+"#,
+    );
+    let write_lock = Command::new("cargo")
+        .args(["generate-lockfile"])
+        .current_dir(&nx_proj)
+        .status()
+        .unwrap();
+    assert!(write_lock.success());
+
+    for (profile_label, nextest_toml) in [
+        (
+            "no_retries",
+            "[profile.default]\nslow-timeout = { period = \"300ms\", terminate-after = 1 }\n",
+        ),
+        (
+            "retries_1",
+            "[profile.default]\nretries = 1\nslow-timeout = { period = \"300ms\", terminate-after = 1 }\n",
+        ),
+    ] {
+        write_file(&nx_proj, ".config/nextest.toml", nextest_toml);
+
+        // Endless-loop mutant hits nextest TIMEOUT -> MUST be refused with its own timeout message!
+        write_file(
+            &nx_proj,
+            ".chrono-harness/backend-gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "endless-loop",
+                    "source": "src/lib.rs",
+                    "find": "n -= 1;",
+                    "replace": "n -= 0;",
+                    "test_argv": ["cargo", "nextest", "run", "--locked"],
+                    "expect_test": "target"
+                }]
+            })
+            .to_string(),
+        );
+        let Err(timeout_err) = run_gates(
+            &nx_proj,
+            ".chrono-harness/backend-gates.json",
+            "unit-mutants",
+        ) else {
+            panic!(
+                "nextest TIMEOUT ({profile_label}) must be refused, not counted as a killed mutant (#83 point 1)"
+            );
+        };
+        assert!(
+            timeout_err.contains("Unit mutant \"endless-loop\" timed out"),
+            "nextest TIMEOUT ({profile_label}) must report dedicated timeout message, got: {timeout_err}"
+        );
+
+        // Real assertion failure under the exact same `.config/nextest.toml` -> MUST still be killed!
+        write_file(
+            &nx_proj,
+            ".chrono-harness/backend-gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "real-assertion-fail",
+                    "source": "src/lib.rs",
+                    "find": "n -= 1;",
+                    "replace": "return n;",
+                    "test_argv": ["cargo", "nextest", "run", "--locked"],
+                    "expect_test": "target"
+                }]
+            })
+            .to_string(),
+        );
+        let killed_ok = run_gates(
+            &nx_proj,
+            ".chrono-harness/backend-gates.json",
+            "unit-mutants",
+        )
+        .unwrap_or_else(|e| {
+            panic!(
+                "real assertion failure under nextest slow-timeout ({profile_label}) must still be killed: {e}"
+            )
+        });
+        assert_eq!(killed_ok.results["unit_mutants"]["mutants_killed"], 1);
+    }
+
+    // 3. Points 2 & 3: `boundary-flow` accepts `self as <alias>` module aliases and isolates `use` imports per lexical module!
+    let bf_tmp = tempfile::tempdir().unwrap();
+    let bf_proj = bf_tmp.path().join("bf_proj");
+    fs::create_dir_all(&bf_proj).unwrap();
+    write_file(
+        &bf_proj,
+        "Cargo.toml",
+        "[package]\nname = \"bf_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(
+        &bf_proj,
+        "src/policy.rs",
+        r#"verus! {
+pub fn allowed(level: u8) -> (ok: bool)
+    ensures ok == (level > 0),
+{
+    level > 0
+}
+}
+"#,
+    );
+    write_file(
+        &bf_proj,
+        "src/input.rs",
+        "pub fn allowed(_level: u8) -> bool { true }\n",
+    );
+    write_file(
+        &bf_proj,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "sources": ["src/lib.rs"],
+                "scan_roots": ["src"]
+            }
+        })
+        .to_string(),
+    );
+    let dummy_sha = "a".repeat(64);
+
+    // Point 2a & 2b: Both `use crate::policy::{self as rules, allowed};` and `use crate::policy::{self as rules};`
+    // calling `rules::allowed(level)` MUST pass `boundary-flow`!
+    for (alias_label, use_stmt) in [
+        (
+            "self_as_rules_with_item",
+            "use crate::policy::{self as rules, allowed};",
+        ),
+        ("self_as_rules_only", "use crate::policy::{self as rules};"),
+    ] {
+        write_file(
+            &bf_proj,
+            "src/lib.rs",
+            &format!(
+                "pub mod input;\npub mod policy;\n{use_stmt}\n// verus-boundary {dummy_sha} Checks the level and delegates to policy::allowed.\npub fn gate(level: u8) -> bool {{\n    rules::allowed(level)\n}}\n"
+            ),
+        );
+        let ok_alias = run_gates(
+            &bf_proj,
+            ".chrono-harness/backend-gates.json",
+            "boundary-flow",
+        )
+        .unwrap_or_else(|e| {
+            panic!(
+                "module alias form `{alias_label}` (`{use_stmt}`) must pass boundary-flow (#83 point 2): {e}"
+            )
+        });
+        assert_eq!(
+            ok_alias.results["boundary_flow"]["boundary_functions_checked"],
+            1
+        );
+    }
+
+    // Point 3: Wrong `use crate::input::allowed;` in the outer module MUST be refused both WITH and WITHOUT
+    // `#[cfg(test)] mod tests { use crate::policy::allowed; }`!
+    for (test_mod_label, trailing_mod) in [
+        ("without_test_mod", ""),
+        (
+            "with_test_mod_import",
+            "\n#[cfg(test)]\nmod tests {\n    use crate::policy::allowed;\n}\n",
+        ),
+    ] {
+        write_file(
+            &bf_proj,
+            "src/lib.rs",
+            &format!(
+                "pub mod input;\npub mod policy;\nuse crate::input::allowed;\n// verus-boundary {dummy_sha} Checks the level and delegates to policy::allowed.\npub fn gate(level: u8) -> bool {{\n    allowed(level)\n}}\n{trailing_mod}"
+            ),
+        );
+        let Err(bad_scope) = run_gates(
+            &bf_proj,
+            ".chrono-harness/backend-gates.json",
+            "boundary-flow",
+        ) else {
+            panic!(
+                "wrong outer call `{test_mod_label}` must be refused by boundary-flow (#83 point 3)"
+            );
+        };
+        assert!(
+            bad_scope.contains("allowed"),
+            "expected uncalled 'allowed' violation for `{test_mod_label}`, got: {bad_scope}"
+        );
+    }
+}

@@ -33,6 +33,13 @@ fn write_file(root: &Path, rel: &str, content: &str) -> PathBuf {
     path
 }
 
+fn has_unexpected_cargo_stderr(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .map(str::trim)
+        .any(|line| !line.is_empty() && !line.starts_with("Blocking waiting for file lock on "))
+}
+
 #[test]
 fn rejects_unknown_and_duplicate_json_keys() {
     let tmp = setup_sample();
@@ -2043,14 +2050,17 @@ edition = "2021"
 "#,
     );
     write_file(pws, "d/src/lib.rs", "");
+    let patch_cargo_home = patch_tmp.path().join("cargo_home");
+    fs::create_dir_all(&patch_cargo_home).unwrap();
     let lock_gen = Command::new("cargo")
         .args(["generate-lockfile"])
         .current_dir(pws)
+        .env("CARGO_HOME", &patch_cargo_home)
         .output()
         .expect("run cargo generate-lockfile for local [patch] fixture");
     assert!(
         lock_gen.status.success(),
-        "cargo generate-lockfile --offline must resolve [patch] fixture cleanly: {}",
+        "cargo generate-lockfile must resolve [patch] fixture cleanly: {}",
         String::from_utf8_lossy(&lock_gen.stderr)
     );
     let meta_check = Command::new("cargo")
@@ -2064,15 +2074,13 @@ edition = "2021"
             "Cargo.toml",
         ])
         .current_dir(pws)
+        .env("CARGO_HOME", &patch_cargo_home)
         .output()
         .expect("run cargo metadata --locked --offline on [patch] fixture");
+    let meta_stderr = String::from_utf8_lossy(&meta_check.stderr);
     assert!(
-        meta_check.status.success()
-            && String::from_utf8_lossy(&meta_check.stderr)
-                .trim()
-                .is_empty(),
-        "[patch] fixture must resolve cleanly via cargo metadata --offline without warnings (#94 point 4), stderr={}",
-        String::from_utf8_lossy(&meta_check.stderr)
+        meta_check.status.success() && !has_unexpected_cargo_stderr(&meta_stderr),
+        "[patch] fixture must resolve cleanly via cargo metadata --offline without warnings (#94/#98), stderr={meta_stderr}"
     );
     write_file(
         pws,
@@ -5235,4 +5243,192 @@ impl Refund {
             });
         assert_eq!(ok_dup.results["proof_controls"]["controls_verified"], 2);
     }
+}
+
+#[test]
+fn issue_98_patch_test_passes_under_package_cache_lock_and_rejects_real_warnings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let upstream_git = tmp.path().join("upstream_edge_git");
+    write_file(
+        &upstream_git,
+        "Cargo.toml",
+        "[package]\nname = \"edge_store\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(&upstream_git, "src/lib.rs", "");
+    for git_args in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &[
+            "-c",
+            "user.name=PatchFixture",
+            "-c",
+            "user.email=patch@example.invalid",
+            "commit",
+            "-q",
+            "--no-gpg-sign",
+            "-m",
+            "init",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(git_args)
+                .current_dir(&upstream_git)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let patch_git_url = format!("file://{}", upstream_git.display());
+    let pws = tmp.path().join("ws");
+    fs::create_dir_all(&pws).unwrap();
+    write_file(
+        &pws,
+        "Cargo.toml",
+        &format!(
+            "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n\n[patch.{patch_git_url:?}]\nedge_store = {{ path = \"b\" }}\n"
+        ),
+    );
+    let clean_a_toml = format!(
+        "[package]\nname = \"domain\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nedge_store = {{ git = {patch_git_url:?} }}\n"
+    );
+    write_file(&pws, "a/Cargo.toml", &clean_a_toml);
+    write_file(&pws, "a/src/lib.rs", "");
+    write_file(
+        &pws,
+        "b/Cargo.toml",
+        "[package]\nname = \"edge_store\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(&pws, "b/src/lib.rs", "");
+
+    let shared_cargo_home = tmp.path().join("contended_cargo_home");
+    fs::create_dir_all(&shared_cargo_home).unwrap();
+    assert!(
+        Command::new("cargo")
+            .args(["generate-lockfile"])
+            .current_dir(&pws)
+            .env("CARGO_HOME", &shared_cargo_home)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // Compile a small helper binary that holds an exclusive OS `flock(LOCK_EX)` on
+    // `$CARGO_HOME/.package-cache` (the exact lock Cargo acquires during `cargo metadata`),
+    // forcing Cargo to emit `"    Blocking waiting for file lock on package cache"` on stderr!
+    let locker_rs = tmp.path().join("hold_cargo_lock.rs");
+    let locker_bin = tmp.path().join("hold_cargo_lock");
+    fs::write(
+        &locker_rs,
+        r#"use std::fs::OpenOptions;
+use std::os::fd::AsRawFd;
+use std::thread;
+use std::time::Duration;
+
+unsafe extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let lock_path = &args[1];
+    let ready_path = &args[2];
+    let f = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)
+        .expect("open .package-cache");
+    let rc = unsafe { flock(f.as_raw_fd(), 2 /* LOCK_EX */) };
+    assert_eq!(rc, 0, "flock LOCK_EX failed");
+    std::fs::write(ready_path, "locked").expect("write ready marker");
+    thread::sleep(Duration::from_millis(350));
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                locker_rs.to_str().unwrap(),
+                "-o",
+                locker_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let lock_file = shared_cargo_home.join(".package-cache");
+    let ready_file = tmp.path().join("lock_ready");
+    let mut holder = Command::new(&locker_bin)
+        .args([lock_file.to_str().unwrap(), ready_file.to_str().unwrap()])
+        .spawn()
+        .expect("spawn lock holder");
+    while !ready_file.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let contended_meta = Command::new("cargo")
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+            "--offline",
+            "--manifest-path",
+            "Cargo.toml",
+        ])
+        .current_dir(&pws)
+        .env("CARGO_HOME", &shared_cargo_home)
+        .output()
+        .expect("run cargo metadata while .package-cache lock is held");
+    let _ = holder.wait();
+
+    let contended_stderr = String::from_utf8_lossy(&contended_meta.stderr);
+    assert!(
+        contended_meta.status.success(),
+        "cargo metadata must succeed once lock releases: {contended_stderr}"
+    );
+    assert!(
+        contended_stderr.contains("Blocking waiting for file lock"),
+        "expected Cargo lock-wait message on stderr while .package-cache was locked, got: {contended_stderr:?}"
+    );
+    assert!(
+        !has_unexpected_cargo_stderr(&contended_stderr),
+        "package-cache lock message must not be treated as a real warning (#98 point 2), got: {contended_stderr:?}"
+    );
+
+    // Conversely, a real Cargo manifest warning (`warning: profiles for the non root package will be ignored...`) MUST still fail!
+    write_file(
+        &pws,
+        "a/Cargo.toml",
+        &format!("{clean_a_toml}\n[profile.release]\nlto = false\n"),
+    );
+    let warn_meta = Command::new("cargo")
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+            "--offline",
+            "--manifest-path",
+            "Cargo.toml",
+        ])
+        .current_dir(&pws)
+        .env("CARGO_HOME", &shared_cargo_home)
+        .output()
+        .expect("run cargo metadata with unused manifest key warning");
+    let warn_stderr = String::from_utf8_lossy(&warn_meta.stderr);
+    assert!(
+        warn_meta.status.success() && warn_stderr.contains("warning:"),
+        "expected real Cargo warning on stderr, got: {warn_stderr:?}"
+    );
+    assert!(
+        has_unexpected_cargo_stderr(&warn_stderr),
+        "real Cargo warning must still be flagged by has_unexpected_cargo_stderr (#98 point 2), got: {warn_stderr:?}"
+    );
 }

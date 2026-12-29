@@ -3631,3 +3631,238 @@ mod tests {
         assert_eq!(ok_real.results["unit_mutants"]["mutants_killed"], 1);
     }
 }
+
+#[test]
+fn cancelled_gate_during_workspace_copy_cleans_up_tempdir_and_exits_130_or_143_and_texts_match_issue_82()
+ {
+    use std::time::{Duration, Instant};
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+
+    // 1. Verify the three text corrections from #82 points 2, 3, and 4.
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf();
+    let online_md =
+        fs::read_to_string(root.join("skills/whythishappened/references/online.md")).unwrap();
+    assert!(
+        online_md.contains("From the client repository root, supply one small private JSON record"),
+        "online.md must run from client repository root (#82 point 2)"
+    );
+    assert!(
+        !online_md.contains("From the current skill directory"),
+        "online.md must not tell the reader to run from the skill directory (#82 point 2)"
+    );
+
+    let local_ci_md =
+        fs::read_to_string(root.join("skills/verify/references/local-ci.md")).unwrap();
+    assert!(
+        local_ci_md.contains("does not look for registrations in subfolders")
+            && local_ci_md.contains("root plan must cover them"),
+        "local-ci.md must state that root check does not scan subfolders (#82 point 3)"
+    );
+
+    let deploy_local_md = fs::read_to_string(root.join("skills/deploy-local/SKILL.md")).unwrap();
+    assert!(
+        deploy_local_md.contains("control plane that keeps running")
+            && deploy_local_md.contains("read the saved evidence")
+            && deploy_local_md.contains("report the result of the write as unknown")
+            && deploy_local_md.contains("start a new rehearsal"),
+        "deploy-local/SKILL.md must separate persistent control-plane timeout from rehearse teardown (#82 point 4)"
+    );
+
+    // 2. Build a project with enough regular files that `copy_workspace_excluding` is observable in flight,
+    //    plus a probe runner that touches a marker file if any subprocess ever launches after the copy.
+    let fixture_tmp = tempfile::tempdir().unwrap();
+    let proj = fixture_tmp.path().join("project");
+    fs::create_dir_all(&proj).unwrap();
+    write_file(
+        &proj,
+        "Cargo.toml",
+        "[package]\nname = \"copy_cancel_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(
+        &proj,
+        "src/lib.rs",
+        "pub fn reserve_units(balance: u64, amount: u64) -> u64 {\n    balance.saturating_sub(amount)\n}\n",
+    );
+    let payload = "x".repeat(4096);
+    for dir_idx in 0..30u32 {
+        let sub = proj.join(format!("assets/dir_{dir_idx:02}"));
+        fs::create_dir_all(&sub).unwrap();
+        for file_idx in 0..100u32 {
+            fs::write(sub.join(format!("f_{file_idx:03}.txt")), payload.as_bytes()).unwrap();
+        }
+    }
+
+    let probe_src = fixture_tmp.path().join("probe_runner.rs");
+    let probe_bin = fixture_tmp.path().join("probe_runner");
+    fs::write(
+        &probe_src,
+        r#"fn main() {
+    if let Ok(marker) = std::env::var("OPENCHRONO_TEST_SUBPROCESS_MARKER") {
+        let _ = std::fs::write(marker, "started");
+    }
+    std::process::exit(1);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                probe_src.to_str().unwrap(),
+                "-o",
+                probe_bin.to_str().unwrap()
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    write_file(
+        &proj,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "proof_controls": [{
+                "id": "ctrl-copy-cancel",
+                "source": "src/lib.rs",
+                "root": "src/lib.rs",
+                "function": "reserve_units",
+                "find": "balance.saturating_sub(amount)",
+                "replace": "balance",
+                "expect_output": "postcondition not satisfied",
+                "verus": probe_bin.to_str().unwrap()
+            }],
+            "unit_mutants": [{
+                "id": "mut-copy-cancel",
+                "source": "src/lib.rs",
+                "find": "balance.saturating_sub(amount)",
+                "replace": "balance",
+                "test_argv": [probe_bin.to_str().unwrap()],
+                "expect_test": "reserve_units",
+                "expect_failure_output": "ASSERT_FAIL"
+            }]
+        })
+        .to_string(),
+    );
+
+    let has_copied_file_inside =
+        |tmp_root: &std::path::Path, prefix: &str, work_subdir: &str| -> bool {
+            let Ok(entries) = fs::read_dir(tmp_root) else {
+                return false;
+            };
+            for ent in entries.flatten() {
+                let name = ent.file_name();
+                if !name.to_string_lossy().starts_with(prefix) {
+                    continue;
+                }
+                let copy_root = ent.path().join(work_subdir);
+                if !copy_root.is_dir() {
+                    continue;
+                }
+                let mut stack = vec![copy_root];
+                while let Some(dir) = stack.pop() {
+                    if let Ok(sub_entries) = fs::read_dir(&dir) {
+                        for sub in sub_entries.flatten() {
+                            if let Ok(ft) = sub.file_type() {
+                                if ft.is_file() {
+                                    return true;
+                                } else if ft.is_dir() {
+                                    stack.push(sub.path());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            false
+        };
+
+    let bin = openchrono_tests::openchrono_test_binary().to_path_buf();
+
+    // Test all four combinations from #82 point 1:
+    // (`unit-mutants` | `proof-controls`) x (`SIGINT` -> 130 | `SIGTERM` -> 143).
+    for (action, prefix, work_subdir) in [
+        ("unit-mutants", "openchrono-unit-mutants-", "_baseline"),
+        (
+            "proof-controls",
+            "openchrono-proof-controls-",
+            "ctrl-copy-cancel",
+        ),
+    ] {
+        for (sig_num, expected_exit, sig_label) in
+            [(2i32, 130i32, "SIGINT"), (15i32, 143i32, "SIGTERM")]
+        {
+            let isolated_tmp = tempfile::tempdir().unwrap();
+            let marker_holder = tempfile::tempdir().unwrap();
+            let subprocess_marker = marker_holder.path().join("subprocess_started");
+
+            let mut child = Command::new(&bin)
+                .args([
+                    "gates",
+                    action,
+                    "--root",
+                    proj.to_str().unwrap(),
+                    "--config",
+                    ".chrono-harness/backend-gates.json",
+                ])
+                .env("TMPDIR", isolated_tmp.path())
+                .env("OPENCHRONO_TEST_SUBPROCESS_MARKER", &subprocess_marker)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn openchrono gates");
+
+            let copy_deadline = Instant::now() + Duration::from_secs(10);
+            let mut saw_first_copied_file = false;
+            while Instant::now() < copy_deadline {
+                if has_copied_file_inside(isolated_tmp.path(), prefix, work_subdir) {
+                    saw_first_copied_file = true;
+                    break;
+                }
+                if child.try_wait().unwrap().is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            assert!(
+                saw_first_copied_file,
+                "expected to observe at least one copied file in TMPDIR during `gates {action}` before {sig_label}"
+            );
+            assert!(
+                !subprocess_marker.exists(),
+                "signal for `gates {action}` ({sig_label}) must be sent during workspace copy before any subprocess starts"
+            );
+
+            let rc = unsafe { kill(child.id() as i32, sig_num) };
+            assert_eq!(rc, 0, "kill({sig_label}) failed for `gates {action}`");
+
+            let out = child.wait_with_output().expect("wait for cancelled gate");
+            assert!(
+                !subprocess_marker.exists(),
+                "`gates {action}` must stop during copy on {sig_label} without starting its subprocess"
+            );
+            assert_eq!(
+                out.status.code(),
+                Some(expected_exit),
+                "`gates {action}` on {sig_label} must exit {expected_exit}, got status {:?} (stderr: {})",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let leftover: Vec<_> = fs::read_dir(isolated_tmp.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .collect();
+            assert!(
+                leftover.is_empty(),
+                "`gates {action}` on {sig_label} left temporary folders behind: {leftover:?}"
+            );
+        }
+    }
+}

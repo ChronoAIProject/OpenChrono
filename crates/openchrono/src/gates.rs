@@ -1820,32 +1820,41 @@ fn normalize_cargo_mutant_argv(argv: &[String], for_baseline: bool) -> Vec<Strin
     out
 }
 
-// verus-boundary 209331d7f8a2d8357ea3dae90a2c0c9e090ca30b109e4c4b762c7fc59bef1b20 mechanical: checks whether an unmutated baseline test execution observed the named `expect_test` passing without timeouts or failures under Cargo/nextest or completed cleanly for a custom test program.
+// verus-boundary 49e4e4fb6cc2c50f48c100360672ae5a5f6574637f7a1b9718e17e472b5a3d67 mechanical: checks whether an unmutated baseline test execution observed the named `expect_test` passing without timeouts or failures under Cargo/nextest (also reporting whether an exact test-name match existed) or completed cleanly for a custom test program.
 fn inspect_baseline_named_test_passed(
     is_cargo_runner: bool,
     expect_test: &str,
     stdout: &str,
     stderr: &str,
-) -> bool {
+) -> (bool, bool) {
     if is_cargo_runner {
         let parsed = parse_cargo_test_run(stdout, stderr);
-        !parsed.compile_error
+        let trimmed_expect = expect_test.trim();
+        let has_exact = parsed
+            .passed_tests
+            .iter()
+            .any(|name| name.trim() == trimmed_expect);
+        let passed = !parsed.compile_error
             && !parsed.runner_confirmed_failure
             && parsed.timed_out_tests.is_empty()
-            && parsed
-                .passed_tests
-                .iter()
-                .any(|name| test_name_matches_expected(name, expect_test))
+            && (has_exact
+                || parsed
+                    .passed_tests
+                    .iter()
+                    .any(|name| test_name_matches_expected(name, expect_test)));
+        (passed, has_exact)
     } else {
-        !stdout.lines().chain(stderr.lines()).any(|raw| {
+        let ok = !stdout.lines().chain(stderr.lines()).any(|raw| {
             raw.starts_with("error: could not compile") || raw.starts_with("error: aborting due to")
-        })
+        });
+        (ok, false)
     }
 }
 
-// verus-boundary 12d873624278074ef822ab9eb53156e44f5aa6c1aa4662681ab284fcc69a8dc5 mechanical: inspects Cargo or custom test-runner output to reject compiler errors, detect whether the exact named `expect_test` timed out, and check whether the exact named `expect_test` failed assertions.
+// verus-boundary c27fbed3da8473c790b1dc42aaa208ed5eeda6ec5e0cc9f0dad902e5ab24d064 mechanical: inspects Cargo or custom test-runner output to reject compiler errors, detect whether the named `expect_test` timed out, and check whether the named `expect_test` failed assertions (comparing exact names when the clean run observed an exact match).
 fn inspect_mutant_test_output(
     is_cargo_runner: bool,
+    require_exact_name: bool,
     custom_failure_pattern: Option<&str>,
     expect_test: &str,
     stdout: &str,
@@ -1856,15 +1865,20 @@ fn inspect_mutant_test_output(
         if parsed.compile_error {
             return (false, false, false);
         }
+        let trimmed_expect = expect_test.trim();
+        let matches_target = |name: &str| {
+            if require_exact_name {
+                name.trim() == trimmed_expect
+            } else {
+                test_name_matches_expected(name, expect_test)
+            }
+        };
         let named_timed_out = parsed
             .timed_out_tests
             .iter()
-            .any(|name| test_name_matches_expected(name, expect_test));
+            .any(|name| matches_target(name));
         let named_failed = parsed.runner_confirmed_failure
-            && parsed
-                .failed_tests
-                .iter()
-                .any(|name| test_name_matches_expected(name, expect_test));
+            && parsed.failed_tests.iter().any(|name| matches_target(name));
         let runner_confirmed =
             parsed.runner_confirmed_failure || !parsed.timed_out_tests.is_empty();
         (named_timed_out, runner_confirmed, named_failed)
@@ -1886,7 +1900,7 @@ fn inspect_mutant_test_output(
     }
 }
 
-// verus-boundary c4ca30eb2ae7705de4c5e5eaa7019abfb11c729f898a0f6f2fafa683e1dcc133 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary 8158bb027122f4d98f6d014b7b64b37124956501d8d6f50599e992062aa4c535 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -1953,6 +1967,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
         ("CARGO_BUILD_BUILD_DIR", baseline_build_str.as_str()),
         ("NEXTEST_STATUS_LEVEL", "pass"),
         ("NEXTEST_SUCCESS_OUTPUT", "never"),
+        ("NEXTEST_FAILURE_OUTPUT", "immediate"),
         ("NEXTEST_FINAL_STATUS_LEVEL", "fail"),
     ];
 
@@ -2005,26 +2020,33 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
         } else {
             item.test_argv.clone()
         };
-        let (baseline_cmd_ok, baseline_named_ok, baseline_stderr) = match baseline_runs
-            .get(&baseline_key)
-        {
-            Some(res) => {
-                let cmd_ok = !res.timed_out && res.exit_code == Some(0);
-                let named_ok = cmd_ok
-                    && inspect_baseline_named_test_passed(
-                        is_cargo,
-                        &item.expect_test,
-                        &res.stdout,
-                        &res.stderr,
-                    );
-                (
-                    cmd_ok,
-                    admit_baseline_mutant_run(res.timed_out, res.exit_code == Some(0), named_ok),
-                    res.stderr.as_str(),
-                )
-            }
-            None => (false, false, ""),
-        };
+        let (baseline_cmd_ok, baseline_named_ok, require_exact_name, baseline_stderr) =
+            match baseline_runs.get(&baseline_key) {
+                Some(res) => {
+                    let cmd_ok = !res.timed_out && res.exit_code == Some(0);
+                    let (named_ok, has_exact) = if cmd_ok {
+                        inspect_baseline_named_test_passed(
+                            is_cargo,
+                            &item.expect_test,
+                            &res.stdout,
+                            &res.stderr,
+                        )
+                    } else {
+                        (false, false)
+                    };
+                    (
+                        cmd_ok,
+                        admit_baseline_mutant_run(
+                            res.timed_out,
+                            res.exit_code == Some(0),
+                            named_ok,
+                        ),
+                        has_exact,
+                        res.stderr.as_str(),
+                    )
+                }
+                None => (false, false, false, ""),
+            };
         let baseline_passed = baseline_named_ok;
 
         let (outcome, mutant_stderr) = if baseline_passed {
@@ -2050,6 +2072,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
                 ("CARGO_BUILD_BUILD_DIR", mutant_build_str.as_str()),
                 ("NEXTEST_STATUS_LEVEL", "pass"),
                 ("NEXTEST_SUCCESS_OUTPUT", "never"),
+                ("NEXTEST_FAILURE_OUTPUT", "immediate"),
                 ("NEXTEST_FINAL_STATUS_LEVEL", "fail"),
             ];
 
@@ -2073,6 +2096,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             let res = res?;
             let (runner_timed_out, runner_confirmed, named_failed) = inspect_mutant_test_output(
                 is_cargo,
+                require_exact_name,
                 custom_pat,
                 &item.expect_test,
                 &res.stdout,

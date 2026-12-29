@@ -250,7 +250,10 @@ pub fn is_deciding_combinator(method_name: &str) -> (deciding: bool)
                 || method_name@ == "min"@
                 || method_name@ == "max"@
                 || method_name@ == "checked_sub"@
-                || method_name@ == "saturating_sub"@),
+                || method_name@ == "saturating_sub"@
+                || method_name@ == "retain"@
+                || method_name@ == "retain_mut"@
+                || method_name@ == "partition"@),
 {
     method_name == "filter"
         || method_name == "filter_map"
@@ -285,6 +288,9 @@ pub fn is_deciding_combinator(method_name: &str) -> (deciding: bool)
         || method_name == "max"
         || method_name == "checked_sub"
         || method_name == "saturating_sub"
+        || method_name == "retain"
+        || method_name == "retain_mut"
+        || method_name == "partition"
 }
 
 /// Classifies whether a function or method call (`receiver.<method>(cb)` or lowercase

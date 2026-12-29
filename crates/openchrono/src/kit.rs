@@ -379,7 +379,7 @@ fn strip_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
         .filter(|rest| rest.starts_with([' ', '\t', '\r', '\n']))
 }
 
-// verus-boundary c080585960b43fd4fadc989e75b721af59e2c115dda5ac5620519e4a03d61da7 mechanical: scans stripped Markdown prose after each "Verus-proved" phrase (across single line breaks within a paragraph) to extract backticked Rust function identifiers (`raw_token`, `short_fn_name`).
+// verus-boundary 32008fce1c23cce4ede096b0d2021398a7177d7b971fbf7d3fa080e2f6f65c4c mechanical: scans stripped Markdown prose after each "Verus-proved" phrase (continuing across single line breaks within a paragraph only for lists or after `and`/`or`/`/`) to extract backticked Rust function identifiers (`raw_token`, `short_fn_name`).
 pub fn extract_documented_proven_functions(stripped_markdown: &str) -> Vec<(String, String)> {
     let parse_fn_candidate = |raw: &str| -> Option<String> {
         let trimmed = raw.strip_suffix("()").unwrap_or(raw);
@@ -454,6 +454,7 @@ pub fn extract_documented_proven_functions(stripped_markdown: &str) -> Vec<(Stri
     while let Some(pos) = rest.find("Verus-proved") {
         let mut cur = &rest[pos + "Verus-proved".len()..];
         rest = cur;
+        let mut is_list = false;
         loop {
             cur = cur.trim_start_matches([' ', '\t']);
             if let Some(nl) = cur.strip_prefix('\n') {
@@ -506,6 +507,7 @@ pub fn extract_documented_proven_functions(stripped_markdown: &str) -> Vec<(Stri
                 cur = "";
                 break;
             }
+            is_list = lower.ends_with('s');
             cur = &cur[word_len..];
         }
         let cur = cur.trim_start_matches([' ', '\t']);
@@ -526,6 +528,7 @@ pub fn extract_documented_proven_functions(stripped_markdown: &str) -> Vec<(Stri
                 }
             }
         } else {
+            is_list |= cur.starts_with(':');
             let mut list_cur = skip_gap(cur.strip_prefix(':').unwrap_or(cur));
             while let Some(after_b1) = list_cur.strip_prefix('`') {
                 let Some(b2) = after_b1.find('`') else {
@@ -536,7 +539,8 @@ pub fn extract_documented_proven_functions(stripped_markdown: &str) -> Vec<(Stri
                     break;
                 };
                 extracted.push((tok.to_owned(), short));
-                let mut sep = skip_gap(&after_b1[b2 + 1..]);
+                let after_name = &after_b1[b2 + 1..];
+                let mut sep = skip_gap(after_name);
                 if let Some(s) = sep.strip_prefix(',') {
                     sep = skip_gap(s);
                 }
@@ -546,6 +550,9 @@ pub fn extract_documented_proven_functions(stripped_markdown: &str) -> Vec<(Stri
                     sep = skip_gap(s);
                 } else if let Some(s) = sep.strip_prefix('/') {
                     sep = skip_gap(s);
+                } else if !is_list && after_name[..after_name.len() - sep.len()].contains('\n') {
+                    // After a single name, code on the next line is part of the sentence.
+                    break;
                 }
                 list_cur = sep;
             }

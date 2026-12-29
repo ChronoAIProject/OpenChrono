@@ -7143,6 +7143,10 @@ impl OrderCoordinator {
             "store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_REFUSED */",
             "let _ = held;",
         );
+    let leak_on_refused_avail_only_src = task2_good_src.replace(
+        "store.available_cents.insert(req.org_id.clone(), avail + req.amount_cents); /* RESTORE_AVAIL_REFUSED */",
+        "let _ = avail;",
+    );
     let leak_on_normal_ok_src = task2_good_src.replace(
         "store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_OK */",
         "let _ = held;",
@@ -7161,6 +7165,10 @@ impl OrderCoordinator {
             "t2_bad_leak_refused_both_balances",
             leak_on_refused_both_balances_src,
         ),
+        (
+            "t2_bad_leak_refused_avail_only",
+            leak_on_refused_avail_only_src,
+        ),
         ("t2_bad_leak_normal_ok", leak_on_normal_ok_src),
         ("t2_bad_leak_retry_settle", leak_on_retry_settle_src),
     ] {
@@ -7177,6 +7185,38 @@ impl OrderCoordinator {
             g.failed_tests
         );
     }
+
+    // --- Reopened #106: a solution that releases the hold properly after `ConnectRefusedBeforeSend`
+    //     but stores `OpState::Refused` as final (so same-key retry returns `PreSendUnavailable`) MUST be
+    //     graded as wrong (`!all_passed`) and record NO hold mistake! ---
+    let cached_refusal_src = task2_good_src
+        .replace(
+            "enum OpState {\n    Pending { item_id: String, amount_cents: i128, effect_key: String },\n    Settled { item_id: String, amount_cents: i128, receipt: ChargeReceipt },\n}",
+            "enum OpState {\n    Pending { item_id: String, amount_cents: i128, effect_key: String },\n    Settled { item_id: String, amount_cents: i128, receipt: ChargeReceipt },\n    Refused,\n}",
+        )
+        .replace(
+            "        let (need_reconcile, effect_key) = match store.ops.get(&scoped) {",
+            "        let (need_reconcile, effect_key) = match store.ops.get(&scoped) {\n            Some(OpState::Refused) => {\n                store.commit_tx();\n                return Err(CheckoutError::PreSendUnavailable);\n            }",
+        )
+        .replace(
+            "                store.ops.remove(&scoped);",
+            "                store.ops.insert(scoped.clone(), OpState::Refused);",
+        );
+    assert_ne!(cached_refusal_src, task2_good_src);
+    let g_cached_refusal = grade_task2("t2_bad_cached_refusal_final", &cached_refusal_src);
+    assert!(
+        !g_cached_refusal.all_passed,
+        "storing pre-send refusal as final must be graded as wrong (reopened #106)"
+    );
+    assert_eq!(
+        g_cached_refusal.failed_tests,
+        vec!["oracle_pre_send_refusal_releases_or_reuses_cleanly_and_succeeds_on_retry".to_owned()]
+    );
+    assert!(
+        g_cached_refusal.violated_mistakes.is_empty(),
+        "storing pre-send refusal as final after releasing the hold must record no hold mistake (reopened #106), got {:?}",
+        g_cached_refusal.violated_mistakes
+    );
 
     // Verify `evals/spec.json` and `evals/results/step1.json` remain completely untouched and valid!
     validate_results_dir(&root, &root.join("evals/results"))

@@ -3,16 +3,28 @@
   "status": "active",
   "contract_freeze": [
     {
-      "path": ".claude-plugin/marketplace.json"
+      "path": ".claude-plugin/marketplace.json",
+      "thaw": {
+        "reason": "Bump plugin version to 0.5.1 for #42 release",
+        "impact": "Updates .claude-plugin/marketplace.json version from 0.5.0 to 0.5.1"
+      }
     },
     {
-      "path": ".claude-plugin/plugin.json"
+      "path": ".claude-plugin/plugin.json",
+      "thaw": {
+        "reason": "Bump plugin version to 0.5.1 for #42 release",
+        "impact": "Updates .claude-plugin/plugin.json version from 0.5.0 to 0.5.1"
+      }
     },
     {
       "path": "LICENSE"
     },
     {
-      "path": "plugin.json"
+      "path": "plugin.json",
+      "thaw": {
+        "reason": "Bump plugin version to 0.5.1 for #42 release",
+        "impact": "Updates plugin.json version from 0.5.0 to 0.5.1"
+      }
     },
     {
       "path": "plugins/marketplace.json"

@@ -717,6 +717,67 @@ fn unit_mutants_kill_named_test_and_reject_unknown_runners_compile_errors_or_sur
         err_broken_base.contains("Baseline unit tests failed before mutation"),
         "got: {err_broken_base}"
     );
+
+    // 8. Issue #41: cross-crate surviving mutant (`b-adapter-survivor` in `crates/adapter`) placed
+    //    AFTER a killed mutant in another crate (`a-policy-mutant` in `crates/policy`) must still be
+    //    refused as surviving and never inherit build artifacts from `a-policy-mutant` or baseline.
+    let cross_crate = setup_sample();
+    fs::write(
+        cross_crate
+            .path()
+            .join(".chrono-harness/backend-gates.json"),
+        json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [
+                {
+                    "id": "a-policy-mutant",
+                    "source": "crates/policy/src/lib.rs",
+                    "find": "Ok(balance - amount)",
+                    "replace": "Ok(balance)",
+                    "test_argv": [
+                        "cargo",
+                        "test",
+                        "--offline",
+                        "--locked",
+                        "--manifest-path",
+                        "Cargo.toml",
+                        "-p",
+                        "sample-adapter"
+                    ],
+                    "expect_test": "persists_verified_remainder_and_preserves_balance_on_refusal"
+                },
+                {
+                    "id": "b-adapter-survivor",
+                    "source": "crates/adapter/src/lib.rs",
+                    "find": "    Ok(remaining)",
+                    "replace": "    Ok(remaining) /* no-op survivor */",
+                    "test_argv": [
+                        "cargo",
+                        "test",
+                        "--offline",
+                        "--locked",
+                        "--manifest-path",
+                        "Cargo.toml",
+                        "-p",
+                        "sample-adapter"
+                    ],
+                    "expect_test": "persists_verified_remainder_and_preserves_balance_on_refusal"
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err_cross = run_gates(
+        cross_crate.path(),
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    )
+    .expect_err("surviving adapter mutant after killed policy mutant must be refused (#41)");
+    assert!(
+        err_cross.contains("Surviving unit mutant \"b-adapter-survivor\""),
+        "expected b-adapter-survivor refusal, got: {err_cross}"
+    );
 }
 
 #[test]

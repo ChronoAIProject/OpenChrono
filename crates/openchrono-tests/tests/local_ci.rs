@@ -18,10 +18,38 @@ use tempfile::TempDir;
 
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const BASE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const HOST_BLOB_OID: &str = "1111111111111111111111111111111111111111";
+const PROF_BLOB_OID: &str = "2222222222222222222222222222222222222222";
 const RUN_ID: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 const PLAN_ID: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 const PROFILE_REL: &str = ".chrono-harness/ci/default.json";
 const SLOT_REL: &str = ".chrono-harness/state/report.json";
+
+fn default_mock_git(args: &[&str]) -> Result<Option<String>, Stopped> {
+    match args {
+        ["cat-file", "commit", _] => Ok(Some(format!("tree {HOST_BLOB_OID}\n\ninitial"))),
+        ["rev-parse", "--verify", "--end-of-options", spec] => {
+            if let Some(oid) = spec.strip_suffix("^{commit}")
+                && (oid == BASE || oid == HEAD)
+            {
+                return Ok(Some(oid.to_owned()));
+            }
+            Ok(None)
+        }
+        ["ls-files", "-v", "-z"] => Ok(Some("H src/lib.rs\0".to_owned())),
+        ["status", "--porcelain=v1", ..] => Ok(Some(String::new())),
+        ["ls-tree", "HEAD", "--", host_rel, prof_rel]
+            if *host_rel == HOST_CONFIG && *prof_rel == PROFILE_REL =>
+        {
+            Ok(Some(format!(
+                "100644 blob {HOST_BLOB_OID}\t{HOST_CONFIG}\n100644 blob {PROF_BLOB_OID}\t{PROFILE_REL}"
+            )))
+        }
+        ["hash-object", "--", rel] if *rel == HOST_CONFIG => Ok(Some(HOST_BLOB_OID.to_owned())),
+        ["hash-object", "--", rel] if *rel == PROFILE_REL => Ok(Some(PROF_BLOB_OID.to_owned())),
+        _ => Ok(None),
+    }
+}
 
 fn openchrono_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -351,6 +379,12 @@ impl SyntheticHarness {
         )?;
         Ok((c.base, c.operations_count, c.verdict))
     }
+    fn confirm_default(
+        &self,
+        base: Option<&str>,
+    ) -> Result<(Option<String>, usize, LocalCheckVerdict), Stopped> {
+        self.confirm_with_git(base, default_mock_git)
+    }
 }
 
 #[test]
@@ -365,23 +399,23 @@ fn registered_profile_and_selection_grouped_ungrouped_and_empty() {
         vec![RUNNER.to_owned(), "check".to_owned()]
     );
     assert_eq!(
-        sh.confirm_with_git(Some(BASE), |_| Ok(None)).unwrap(),
+        sh.confirm_default(Some(BASE)).unwrap(),
         (Some(BASE.to_owned()), 1, LocalCheckVerdict::Passed)
     );
 
     sh.rebuild(false, false, false);
     assert_eq!(
-        sh.confirm_with_git(Some(BASE), |_| Ok(None)).unwrap(),
+        sh.confirm_default(Some(BASE)).unwrap(),
         (Some(BASE.to_owned()), 1, LocalCheckVerdict::Passed)
     );
 
     sh.evidence["execution_scope"] = json!("unit");
     sh.seal();
-    assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+    assert!(sh.confirm_default(Some(BASE)).is_err());
 
     sh.rebuild(true, false, true);
     assert_eq!(
-        sh.confirm_with_git(Some(BASE), |_| Ok(None)).unwrap(),
+        sh.confirm_default(Some(BASE)).unwrap(),
         (
             Some(BASE.to_owned()),
             0,
@@ -443,7 +477,7 @@ fn malformed_policy_stops_before_launch() {
                 launched.set(true);
                 Ok((0, Vec::new()))
             },
-            |_| Ok(Some(String::new())),
+            default_mock_git,
         );
         assert!(res.is_err());
         assert!(
@@ -476,7 +510,7 @@ fn failure_digest_identifies_only_new_diagnostic_bytes_and_freshness_is_enforced
             sh.write_json(SLOT_REL, &failure_json);
             Ok((7, b"private child output".to_vec()))
         },
-        |_| Ok(Some(String::new())),
+        default_mock_git,
     )
     .unwrap_err();
     assert!(err1.0.contains("Harness failed"));
@@ -496,7 +530,7 @@ fn failure_digest_identifies_only_new_diagnostic_bytes_and_freshness_is_enforced
             check_source_env: "local",
         },
         |_, _, _| Ok((7, b"private child output".to_vec())),
-        |_| Ok(Some(String::new())),
+        default_mock_git,
     )
     .unwrap_err();
     assert_eq!(row2.get("exit"), Some(&json!(7)));
@@ -529,7 +563,7 @@ fn failure_digest_identifies_only_new_diagnostic_bytes_and_freshness_is_enforced
             sh.write_json(&retained, &sh.report);
             Ok((0, format!("Original report: {retained}\n").into_bytes()))
         },
-        |_| Ok(Some(String::new())),
+        default_mock_git,
     )
     .unwrap();
     assert_eq!(verdict, LocalCheckVerdict::Passed);
@@ -546,7 +580,7 @@ fn failure_digest_identifies_only_new_diagnostic_bytes_and_freshness_is_enforced
             check_source_env: "local",
         },
         |_, _, _| Ok((0, format!("Original report: {retained}\n").into_bytes())),
-        |_| Ok(Some(String::new())),
+        default_mock_git,
     )
     .unwrap_err();
     assert!(stale_err.0.contains("fresh"));
@@ -567,7 +601,7 @@ fn failure_digest_identifies_only_new_diagnostic_bytes_and_freshness_is_enforced
             sh.write_json(&retained, &sh.report);
             Ok((0, format!("Original report: {retained}\n").into_bytes()))
         },
-        |_| Ok(Some(String::new())),
+        default_mock_git,
     )
     .unwrap_err();
     assert!(unverified_schema_err.0.contains("unverified"));
@@ -599,8 +633,13 @@ fn initial_inventory_and_empty_delta_tree_verification() {
     let mut queried = Vec::new();
     assert_eq!(
         sh.confirm_with_git(Some(BASE), |args| {
-            queried.push(args.last().unwrap().to_string());
-            Ok(Some("1".repeat(40)))
+            let last = args.last().unwrap().to_string();
+            queried.push(last.clone());
+            if last.ends_with("^{commit}") {
+                Ok(Some(BASE.to_owned()))
+            } else {
+                Ok(Some("1".repeat(40)))
+            }
         })
         .unwrap(),
         (
@@ -611,7 +650,11 @@ fn initial_inventory_and_empty_delta_tree_verification() {
     );
     assert_eq!(
         queried,
-        vec![format!("{BASE}^{{tree}}"), format!("{HEAD}^{{tree}}")]
+        vec![
+            format!("{BASE}^{{commit}}"),
+            format!("{BASE}^{{tree}}"),
+            format!("{HEAD}^{{tree}}")
+        ]
     );
 
     for (t1, t2) in [
@@ -622,8 +665,14 @@ fn initial_inventory_and_empty_delta_tree_verification() {
     ] {
         let mut seq = vec![t1, t2].into_iter();
         assert!(
-            sh.confirm_with_git(Some(BASE), |_| Ok(seq.next().unwrap()))
-                .is_err()
+            sh.confirm_with_git(Some(BASE), |args| {
+                if args.last().is_some_and(|a| a.ends_with("^{commit}")) {
+                    Ok(Some(BASE.to_owned()))
+                } else {
+                    Ok(seq.next().unwrap())
+                }
+            })
+            .is_err()
         );
     }
 
@@ -632,8 +681,14 @@ fn initial_inventory_and_empty_delta_tree_verification() {
     sh.evidence["changed_paths"] = json!([]);
     sh.seal();
     assert!(
-        sh.confirm_with_git(Some(BASE), |_| Ok(Some("1".repeat(40))))
-            .is_err()
+        sh.confirm_with_git(Some(BASE), |args| {
+            if args.last().is_some_and(|a| a.ends_with("^{commit}")) {
+                Ok(Some(BASE.to_owned()))
+            } else {
+                Ok(Some("1".repeat(40)))
+            }
+        })
+        .is_err()
     );
 }
 
@@ -672,17 +727,14 @@ fn tampered_bindings_receipts_and_damaged_originals_are_rejected() {
         }
         sh.seal();
         assert!(
-            sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err(),
+            sh.confirm_default(Some(BASE)).is_err(),
             "expected tamper rejected: {target}.{field} = {val}"
         );
     }
 
     // Wrong expected `--base`
     sh.rebuild(false, false, true);
-    assert!(
-        sh.confirm_with_git(Some(&"0".repeat(40)), |_| Ok(None))
-            .is_err()
-    );
+    assert!(sh.confirm_default(Some(&"0".repeat(40))).is_err());
 
     // Null or non-hex plan identities rejected even when consistent across links
     for bad_id in [
@@ -699,7 +751,7 @@ fn tampered_bindings_receipts_and_damaged_originals_are_rejected() {
         sh.operation["receipt"]["plan"] = bad_id.clone();
         sh.state["plan"] = bad_id.clone();
         sh.seal();
-        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+        assert!(sh.confirm_default(Some(BASE)).is_err());
     }
 
     // Process / state / operation failures
@@ -718,7 +770,7 @@ fn tampered_bindings_receipts_and_damaged_originals_are_rejected() {
         sh.evidence["executed"][0]["receipt"] = sh.receipt.clone();
         sh.seal();
         assert!(
-            sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err(),
+            sh.confirm_default(Some(BASE)).is_err(),
             "expected process tamper rejected: {proc_field}"
         );
     }
@@ -734,9 +786,9 @@ fn tampered_bindings_receipts_and_damaged_originals_are_rejected() {
         let p = sh.root.join(&rel);
         let len = fs::metadata(&p).unwrap().len() as usize;
         fs::write(&p, vec![b'x'; len]).unwrap();
-        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+        assert!(sh.confirm_default(Some(BASE)).is_err());
         fs::remove_file(&p).unwrap();
-        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+        assert!(sh.confirm_default(Some(BASE)).is_err());
     }
 }
 
@@ -1093,7 +1145,7 @@ fn cli_plan_check_enforces_git_registrations_overrides_and_driver_passthrough() 
 fn single_field_report_and_receipt_mutations_are_all_refused_issue_13() {
     let baseline = SyntheticHarness::new(false, false, true);
     assert_eq!(
-        baseline.confirm_with_git(Some(BASE), |_| Ok(None)).unwrap(),
+        baseline.confirm_default(Some(BASE)).unwrap(),
         (Some(BASE.to_owned()), 1, LocalCheckVerdict::Passed)
     );
 
@@ -1680,7 +1732,7 @@ fn single_field_report_and_receipt_mutations_are_all_refused_issue_13() {
         let mut sh = SyntheticHarness::new(false, false, true);
         mutate_fn(&mut sh);
         assert!(
-            sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err(),
+            sh.confirm_default(Some(BASE)).is_err(),
             "single-field report mutation '{name}' was NOT refused!"
         );
     }
@@ -1697,7 +1749,7 @@ fn single_field_report_and_receipt_mutations_are_all_refused_issue_13() {
         sh.evidence[forbidden_key] = Value::Null;
         sh.seal();
         assert!(
-            sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err(),
+            sh.confirm_default(Some(BASE)).is_err(),
             "ungrouped v2 report with '{forbidden_key}' must be refused"
         );
     }
@@ -2236,7 +2288,13 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
                 launched.set(true);
                 Ok((0, Vec::new()))
             },
-            |_| Ok(Some(" M dirty.rs\0".to_owned())),
+            |args| {
+                if args.first() == Some(&"status") {
+                    Ok(Some(" M dirty.rs\0".to_owned()))
+                } else {
+                    default_mock_git(args)
+                }
+            },
         )
         .unwrap_err();
         assert!(!launched.get(), "runner must not launch on dirty worktree");
@@ -2262,7 +2320,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
                 launched.set(true);
                 Ok((0, Vec::new()))
             },
-            |_| Ok(Some(String::new())),
+            default_mock_git,
         )
         .unwrap_err();
         assert!(!launched.get());
@@ -2289,7 +2347,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
                 launched.set(true);
                 Ok((0, Vec::new()))
             },
-            |_| Ok(Some(String::new())),
+            default_mock_git,
         )
         .unwrap_err();
         assert!(!launched.get());
@@ -2325,12 +2383,12 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
                 sh_pub.write_json(&retained, &sh_pub.report);
                 Ok((0, format!("Original report: {retained}\n").into_bytes()))
             },
-            |_| Ok(Some(String::new())),
+            default_mock_git,
         )
         .unwrap_err();
         assert!(err_same_sha.0.contains("fresh"), "got: {}", err_same_sha.0);
 
-        // 4e. Missing or duplicate `Original report:` locator (`single_matching_locator=true`).
+        // 4e. Missing or duplicate `Original report:` locator (`single_matching_locator=true`, #34).
         let sh_loc = SyntheticHarness::new(false, false, true);
         let err_no_loc = run_harness_check_with_runner(
             &sh_loc.root,
@@ -2347,10 +2405,39 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
                 sh_loc.write_json(&retained, &sh_loc.report);
                 Ok((0, b"no locator line\n".to_vec()))
             },
-            |_| Ok(Some(String::new())),
+            default_mock_git,
         )
         .unwrap_err();
         assert!(err_no_loc.0.contains("Cannot confirm"));
+
+        let sh_dup_loc = SyntheticHarness::new(false, false, true);
+        let err_dup_loc = run_harness_check_with_runner(
+            &sh_dup_loc.root,
+            &argv,
+            10,
+            &mut Map::new(),
+            HarnessCheckContext {
+                head: Some(HEAD),
+                base: Some(BASE),
+                check_source_env: "local",
+            },
+            |_, _, _| {
+                sh_dup_loc.write_json(SLOT_REL, &sh_dup_loc.report);
+                sh_dup_loc.write_json(&retained, &sh_dup_loc.report);
+                Ok((
+                    0,
+                    format!("Original report: {retained}\nOriginal report: {retained}\n")
+                        .into_bytes(),
+                ))
+            },
+            default_mock_git,
+        )
+        .unwrap_err();
+        assert!(
+            err_dup_loc.0.contains("Cannot confirm"),
+            "duplicate Original report: lines must be refused, got: {}",
+            err_dup_loc.0
+        );
 
         // 4f. `retained_report` outside `.chrono-harness/state/` (`retained_under_state_dir=true`).
         let mut sh_out_state = SyntheticHarness::new(false, false, true);
@@ -2371,7 +2458,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
                 sh_out_state.write_json(bad_ret, &sh_out_state.report);
                 Ok((0, format!("Original report: {bad_ret}\n").into_bytes()))
             },
-            |_| Ok(Some(String::new())),
+            default_mock_git,
         )
         .unwrap_err();
         assert!(err_out_state.0.contains("Cannot confirm"));
@@ -2395,13 +2482,14 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
                 sh_diff_ret.write_json(&retained, &altered);
                 Ok((0, format!("Original report: {retained}\n").into_bytes()))
             },
-            |_| Ok(Some(String::new())),
+            default_mock_git,
         )
         .unwrap_err();
         assert!(err_diff_ret.0.contains("Cannot confirm"));
 
         // 4h. `admit_post_check_stability`: worktree dirtied during run (#34 table),
-        //     `HOST_CONFIG` modified during run, and `PROFILE_REL` modified during run.
+        //     tracked file flagged during run (#53), `HOST_CONFIG` modified during run,
+        //     and `PROFILE_REL` modified during run.
         let sh_post_dirty = SyntheticHarness::new(false, false, true);
         let status_calls = Cell::new(0usize);
         let err_post_dirty = run_harness_check_with_runner(
@@ -2419,18 +2507,56 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
                 sh_post_dirty.write_json(&retained, &sh_post_dirty.report);
                 Ok((0, format!("Original report: {retained}\n").into_bytes()))
             },
-            |_| {
-                let c = status_calls.get();
-                status_calls.set(c + 1);
-                if c == 0 {
-                    Ok(Some(String::new()))
+            |args| {
+                if args.first() == Some(&"status") {
+                    let c = status_calls.get();
+                    status_calls.set(c + 1);
+                    if c == 0 {
+                        Ok(Some(String::new()))
+                    } else {
+                        Ok(Some("?? leaked-by-runner.tmp\0".to_owned()))
+                    }
                 } else {
-                    Ok(Some("?? leaked-by-runner.tmp\0".to_owned()))
+                    default_mock_git(args)
                 }
             },
         )
         .unwrap_err();
         assert!(err_post_dirty.0.contains("Cannot confirm"));
+
+        let sh_post_flag = SyntheticHarness::new(false, false, true);
+        let ls_vz_calls = Cell::new(0usize);
+        let err_post_flag = run_harness_check_with_runner(
+            &sh_post_flag.root,
+            &argv,
+            10,
+            &mut Map::new(),
+            HarnessCheckContext {
+                head: Some(HEAD),
+                base: Some(BASE),
+                check_source_env: "local",
+            },
+            |_, _, _| {
+                sh_post_flag.write_json(SLOT_REL, &sh_post_flag.report);
+                sh_post_flag.write_json(&retained, &sh_post_flag.report);
+                Ok((0, format!("Original report: {retained}\n").into_bytes()))
+            },
+            |args| {
+                if args == ["ls-files", "-v", "-z"] {
+                    let c = ls_vz_calls.get();
+                    ls_vz_calls.set(c + 1);
+                    if c == 0 {
+                        Ok(Some("H src/lib.rs\0".to_owned()))
+                    } else {
+                        Ok(Some("S src/lib.rs\0".to_owned()))
+                    }
+                } else {
+                    default_mock_git(args)
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(err_post_flag.0.contains("Cannot confirm"));
 
         for target_rel in [HOST_CONFIG, PROFILE_REL] {
             let sh_mod = SyntheticHarness::new(false, false, true);
@@ -2453,7 +2579,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
                     fs::write(&p, bytes).unwrap();
                     Ok((0, format!("Original report: {retained}\n").into_bytes()))
                 },
-                |_| Ok(Some(String::new())),
+                default_mock_git,
             )
             .unwrap_err();
             assert!(
@@ -2703,6 +2829,11 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
             .unwrap();
         assert_eq!(out.status.code(), Some(1), "mode {mode} must exit 1");
         let out_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out_json["status"], "failed", "mode {mode} status");
+        assert_eq!(
+            out_json["checks"][0]["status"], "failed",
+            "mode {mode} checks[0].status must remain failed (#53)"
+        );
         assert_eq!(
             out_json["error"], expected_err,
             "mode {mode} unexpected error"
@@ -2734,11 +2865,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
         sh_outside.evidence["plan"] = sh_outside.plan.clone();
         sh_outside.evidence["operation_state"] = out_state_ref;
         sh_outside.report["response"]["evidence"] = sh_outside.evidence.clone();
-        assert!(
-            sh_outside
-                .confirm_with_git(Some(BASE), |_| Ok(None))
-                .is_err()
-        );
+        assert!(sh_outside.confirm_default(Some(BASE)).is_err());
 
         let dir = directory_rel();
         let state_disk_path = format!("{dir}/result.json");
@@ -2750,9 +2877,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
         padded_bytes.extend_from_slice(b"    \n");
         fs::write(sh_swapped.root.join(&state_disk_path), &padded_bytes).unwrap();
         assert!(
-            sh_swapped
-                .confirm_with_git(Some(BASE), |_| Ok(None))
-                .is_err(),
+            sh_swapped.confirm_default(Some(BASE)).is_err(),
             "exchanged valid JSON evidence file with stale length+sha256 must be refused"
         );
 
@@ -2764,9 +2889,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
         sh_len_only.report["response"]["evidence"]["operation_state"]["sha256"] =
             json!(sha256_hex(&padded2));
         assert!(
-            sh_len_only
-                .confirm_with_git(Some(BASE), |_| Ok(None))
-                .is_err(),
+            sh_len_only.confirm_default(Some(BASE)).is_err(),
             "stale length with matching sha256 on valid JSON must be refused"
         );
 
@@ -2780,9 +2903,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
         let same_len_bytes = serde_json::to_vec(&swapped_same_len).unwrap();
         fs::write(sh_sha_only.root.join(&state_disk_path), &same_len_bytes).unwrap();
         assert!(
-            sh_sha_only
-                .confirm_with_git(Some(BASE), |_| Ok(None))
-                .is_err(),
+            sh_sha_only.confirm_default(Some(BASE)).is_err(),
             "same-length valid JSON evidence swap with stale sha256 must be refused"
         );
 
@@ -2796,8 +2917,18 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
         sh_bad_base.plan["binding"]["base"] = json!("not-a-valid-40-hex-oid");
         sh_bad_base.seal();
         assert!(
-            sh_bad_base.confirm_with_git(None, |_| Ok(None)).is_err(),
+            sh_bad_base.confirm_default(None).is_err(),
             "non-OID delta base without caller base pin must be refused"
+        );
+
+        // `HarnessReportFacts::delta_base_commit_exists=true` (#53 point 3): 40-hex `base` that is
+        // not a commit in the repository returns `"Harness compared a different or unknown base."`
+        let sh_unknown_base = SyntheticHarness::new(false, false, true);
+        assert_eq!(
+            sh_unknown_base.confirm_with_git(None, |_| Ok(None)),
+            Err(Stopped(
+                "Harness compared a different or unknown base.".to_owned()
+            ))
         );
 
         // 6b. `TerminalExecutionFacts::tests_count_matches_selected=true`
@@ -2805,7 +2936,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
         sh.state["tests"] = json!({"caller": "passed", "extra_unselected": "passed"});
         let state_ref = sh.write_json(&format!("{dir}/result.json"), &sh.state);
         sh.report["response"]["evidence"]["operation_state"] = state_ref;
-        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+        assert!(sh.confirm_default(Some(BASE)).is_err());
 
         // 6c. `OperationReceiptFacts::unique_operation=true` (2 scheduled/executed ops, stored
         //     `operation-0` and `operation-1` both duplicate `"unit"`).
@@ -2827,7 +2958,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
         sh.state["operations"] = json!([op0, op1]);
         let state_ref = sh.write_json(&format!("{dir}/result.json"), &sh.state);
         sh.report["response"]["evidence"]["operation_state"] = state_ref;
-        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+        assert!(sh.confirm_default(Some(BASE)).is_err());
 
         // 6d. `HarnessReportFacts::executed_ops_unique=true`
         let mut sh = SyntheticHarness::new(false, false, true);
@@ -2836,7 +2967,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
             {"operation": "unit", "receipt": sh.receipt.clone()}
         ]);
         sh.seal();
-        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+        assert!(sh.confirm_default(Some(BASE)).is_err());
 
         // 6e. `HarnessReportFacts::executed_matches_operations=true` (without breaking
         //     `executed_results_and_receipts_valid` or `in_executed_set`).
@@ -2849,7 +2980,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
         sh.results
             .push(json!({"id": "other", "status": "passed", "exit_code": 0}));
         sh.seal();
-        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+        assert!(sh.confirm_default(Some(BASE)).is_err());
 
         // 6f. `HarnessReportFacts::plan_selected_matches_selected=true` (keeping `"caller"` covered
         //     so `selected_tests_covered_by_operations` stays `true`).
@@ -2859,7 +2990,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
             "extra": {"operations": ["unit"]}
         });
         sh.seal();
-        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+        assert!(sh.confirm_default(Some(BASE)).is_err());
 
         // 6g. `HarnessReportFacts::initial_commit_has_tree_header=true` and `req_base_is_null=true`
         let sh_init = SyntheticHarness::new(false, true, true);
@@ -2901,7 +3032,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
         sh_ug.plan["binding"]["config"] = json!(new_sha);
         sh_ug.evidence["scope"] = json!("chrono-ci-check/v3");
         sh_ug.seal();
-        assert!(sh_ug.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+        assert!(sh_ug.confirm_default(Some(BASE)).is_err());
 
         let mut sh_empty_units = SyntheticHarness::new(false, false, true);
         sh_empty_units.profile["policy"]["units"] = json!({});
@@ -2912,10 +3043,423 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
             json!(new_sha2);
         sh_empty_units.plan["binding"]["config"] = json!(new_sha2);
         sh_empty_units.seal();
-        assert!(
-            sh_empty_units
-                .confirm_with_git(Some(BASE), |_| Ok(None))
-                .is_err()
+        assert!(sh_empty_units.confirm_default(Some(BASE)).is_err());
+    }
+}
+
+#[test]
+fn hidden_index_flags_uncommitted_registrations_unknown_base_and_unborn_head_issue_53_and_34() {
+    let bin = ensure_openchrono_built();
+
+    // 1. Unborn `HEAD` (#34 table): repository initialized without any commit yet must fail
+    //    `openchrono check` with `"Harness needs a committed Git candidate. Preserve all local edits."`
+    //    without launching the runner, while `openchrono plan` remains usable during bootstrap.
+    {
+        let unborn = tempfile::tempdir().unwrap();
+        let unborn_root = unborn.path().canonicalize().unwrap();
+        git_in(&unborn_root, &["init", "-q"]);
+        write_valid_harness_files(&unborn_root);
+        let marker = unborn_root.join("runner-launched");
+        let runner_bin = unborn_root.join(RUNNER);
+        fs::create_dir_all(runner_bin.parent().unwrap()).unwrap();
+        fs::write(
+            &runner_bin,
+            format!("#!/bin/sh\necho ran > {marker:?}\nexit 0\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let plan_out = Command::new(&bin)
+            .args(["plan", "--json"])
+            .current_dir(&unborn_root)
+            .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+            .env_remove("CHRONO_CHECK_SOURCE")
+            .output()
+            .unwrap();
+        assert_eq!(plan_out.status.code(), Some(0));
+        let plan_json: Value = serde_json::from_slice(&plan_out.stdout).unwrap();
+        assert_eq!(plan_json["status"], "planned");
+
+        let check_out = Command::new(&bin)
+            .args(["check", "--json"])
+            .current_dir(&unborn_root)
+            .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+            .env_remove("CHRONO_CHECK_SOURCE")
+            .output()
+            .unwrap();
+        assert_eq!(check_out.status.code(), Some(1));
+        assert!(!marker.exists(), "runner must not launch on unborn HEAD");
+        let check_json: Value = serde_json::from_slice(&check_out.stdout).unwrap();
+        assert_eq!(check_json["status"], "failed");
+        assert_eq!(check_json["checks"][0]["status"], "failed");
+        assert_eq!(
+            check_json["error"],
+            "Harness needs a committed Git candidate. Preserve all local edits."
         );
+    }
+
+    // 2. Untracked / ignored `.chrono-harness/config.json` and CI profile (#53 point 2):
+    //    even when `.gitignore` hides them from `git status --porcelain`, `openchrono plan`
+    //    succeeds while `openchrono check` refuses because they do not match `HEAD`.
+    {
+        let repo = tempfile::tempdir().unwrap();
+        let repo_root = repo.path().canonicalize().unwrap();
+        git_in(&repo_root, &["init", "-q"]);
+        fs::write(repo_root.join(".gitignore"), "/.chrono-harness/\n").unwrap();
+        fs::create_dir_all(repo_root.join("src")).unwrap();
+        fs::write(repo_root.join("src/lib.rs"), "pub fn v() -> i32 { 1 }\n").unwrap();
+        git_in(&repo_root, &["add", "--", ".gitignore", "src/lib.rs"]);
+        git_in(
+            &repo_root,
+            &[
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "--no-gpg-sign",
+                "-m",
+                "Initial commit without harness",
+            ],
+        );
+
+        write_valid_harness_files(&repo_root);
+        let marker = repo_root.join(".chrono-harness/state/launched");
+        let runner_bin = repo_root.join(RUNNER);
+        fs::create_dir_all(runner_bin.parent().unwrap()).unwrap();
+        fs::write(
+            &runner_bin,
+            format!("#!/bin/sh\necho ran > {marker:?}\nexit 0\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            git_in(&repo_root, &["status", "--porcelain=v1"]),
+            "",
+            "gitignored untracked harness files leave git status clean"
+        );
+
+        let plan_out = Command::new(&bin)
+            .args(["plan", "--json"])
+            .current_dir(&repo_root)
+            .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+            .env_remove("CHRONO_CHECK_SOURCE")
+            .output()
+            .unwrap();
+        assert_eq!(plan_out.status.code(), Some(0));
+        let plan_json: Value = serde_json::from_slice(&plan_out.stdout).unwrap();
+        assert_eq!(plan_json["status"], "planned");
+
+        let check_out = Command::new(&bin)
+            .args(["check", "--json"])
+            .current_dir(&repo_root)
+            .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+            .env_remove("CHRONO_CHECK_SOURCE")
+            .output()
+            .unwrap();
+        assert_eq!(check_out.status.code(), Some(1));
+        assert!(
+            !marker.exists(),
+            "runner must not launch on untracked registration"
+        );
+        let check_json: Value = serde_json::from_slice(&check_out.stdout).unwrap();
+        assert_eq!(check_json["status"], "failed");
+        assert_eq!(check_json["checks"][0]["status"], "failed");
+        assert_eq!(
+            check_json["error"],
+            "Global Harness checks require .chrono-harness/config.json and the selected CI profile to match HEAD."
+        );
+    }
+
+    // 3. `--skip-worktree` and `--assume-unchanged` (#53 point 1) + delta report with unknown
+    //    or non-commit 40-hex `base` (#53 point 3) on a real committed Git repository.
+    {
+        let repo = tempfile::tempdir().unwrap();
+        let repo_root = repo.path().canonicalize().unwrap();
+        git_in(&repo_root, &["init", "-q"]);
+        write_valid_harness_files(&repo_root);
+        fs::write(
+            repo_root.join(".chrono-harness/.gitignore"),
+            "/bin/\n/state/\n/ci/local-override.json\n",
+        )
+        .unwrap();
+        fs::create_dir_all(repo_root.join("src")).unwrap();
+        let tracked_src = repo_root.join("src/lib.rs");
+        fs::write(&tracked_src, "pub fn answer() -> i32 { 42 }\n").unwrap();
+        git_in(
+            &repo_root,
+            &[
+                "add",
+                "--",
+                ".chrono-harness/.gitignore",
+                HOST_CONFIG,
+                HARNESS_PROFILE_DEFAULT,
+                "src/lib.rs",
+            ],
+        );
+        git_in(
+            &repo_root,
+            &[
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "--no-gpg-sign",
+                "-m",
+                "Commit harness and src",
+            ],
+        );
+
+        let payloads = tempfile::tempdir().unwrap();
+        let marker = payloads.path().join("launched");
+        let runner_bin = repo_root.join(RUNNER);
+        fs::create_dir_all(runner_bin.parent().unwrap()).unwrap();
+        fs::write(
+            &runner_bin,
+            format!("#!/bin/sh\necho ran > {marker:?}\nexit 0\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // 3a. `--skip-worktree` and `--assume-unchanged`: refuse, name `src/lib.rs`, do not touch index or edits.
+        let edited_bytes = b"pub fn answer() -> i32 { 999 }\n";
+        fs::write(&tracked_src, edited_bytes).unwrap();
+        for (set_flag, clear_flag, expected_tag) in [
+            ("--skip-worktree", "--no-skip-worktree", "S src/lib.rs"),
+            (
+                "--assume-unchanged",
+                "--no-assume-unchanged",
+                "h src/lib.rs",
+            ),
+        ] {
+            git_in(&repo_root, &["update-index", set_flag, "--", "src/lib.rs"]);
+            assert_eq!(git_in(&repo_root, &["status", "--porcelain=v1"]), "");
+
+            let out = Command::new(&bin)
+                .args(["check", "--json"])
+                .current_dir(&repo_root)
+                .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+                .env_remove("CHRONO_CHECK_SOURCE")
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "flag {set_flag} must fail");
+            assert!(
+                !marker.exists(),
+                "runner must not launch when {set_flag} is set"
+            );
+            let out_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(out_json["status"], "failed");
+            assert_eq!(out_json["checks"][0]["status"], "failed");
+            let err_msg = out_json["error"].as_str().unwrap();
+            assert!(
+                err_msg.contains("src/lib.rs")
+                    && err_msg.contains("assume-unchanged or skip-worktree"),
+                "expected flagged path in error, got: {err_msg}"
+            );
+
+            // Confirm neither the index flag nor the local file edits were altered
+            let ls_v = git_in(&repo_root, &["ls-files", "-v", "--", "src/lib.rs"]);
+            assert_eq!(ls_v, expected_tag, "index flag must remain untouched");
+            assert_eq!(
+                fs::read(&tracked_src).unwrap(),
+                edited_bytes,
+                "local edits must remain untouched"
+            );
+
+            git_in(
+                &repo_root,
+                &["update-index", clear_flag, "--", "src/lib.rs"],
+            );
+        }
+        git_in(&repo_root, &["checkout", "--", "src/lib.rs"]);
+
+        // 3b. Ignored modified CI profile (e.g. `--skip-worktree` cleared, `check.json` committed,
+        //     then `local-override.json` written untracked while ignored): if `config.json` in `HEAD`
+        //     pointed at an ignored profile or if `check.json` bytes diverged, `registrations_match_head`
+        //     catches it. Verify delta report with non-existent OID AND existing tree OID (`HEAD^{tree}`).
+        let head_sha = git_in(&repo_root, &["rev-parse", "HEAD"]);
+        let head_tree_oid = git_in(&repo_root, &["rev-parse", "HEAD^{tree}"]);
+        let missing_oid = "9".repeat(40);
+        let host_bytes = fs::read(repo_root.join(HOST_CONFIG)).unwrap();
+        let prof_bytes = fs::read(repo_root.join(HARNESS_PROFILE_DEFAULT)).unwrap();
+        let host_sha = sha256_hex(&host_bytes);
+        let prof_sha = sha256_hex(&prof_bytes);
+        let root_str = repo_root.to_string_lossy().into_owned();
+        let entry_val = json!({"cwd": root_str, "argv": [RUNNER, "check"]});
+        let slot_rel = ".chrono-harness/state/collection/check.json";
+
+        for (idx, bogus_base) in [missing_oid.as_str(), head_tree_oid.as_str()]
+            .into_iter()
+            .enumerate()
+        {
+            let run_id = format!("{idx:064x}");
+            let dir_rel = format!("{STATE_PREFIX}current.operations-{run_id}");
+            let plan_val = json!({
+                "schema": "chrono-execution-plan/v2",
+                "identity": PLAN_ID,
+                "binding": {
+                    "base": bogus_base,
+                    "candidate": head_sha,
+                    "run": run_id,
+                    "config": prof_sha,
+                    "entry": entry_val,
+                    "operation_state": dir_rel,
+                },
+                "root": root_str,
+                "selected": {"caller": {"operations": ["unit"]}},
+                "operations": [{"method": {"operation": "unit"}}],
+            });
+            let plan_bytes = serde_json::to_vec(&plan_val).unwrap();
+            let plan_rel = format!("{dir_rel}/plan.json");
+            let rec_val = json!({
+                "operation": "unit",
+                "digest": "e".repeat(64),
+                "method": "f".repeat(64),
+                "plan": PLAN_ID,
+                "process": success_proc(),
+            });
+            let op_val = json!({
+                "schema": "chrono-project-operation-result/v1",
+                "operation": "unit",
+                "state": "completed",
+                "status": "passed",
+                "error": null,
+                "receipt": rec_val,
+            });
+            let op_bytes = serde_json::to_vec(&op_val).unwrap();
+            let op_rel = format!("{dir_rel}.operation-0/result.json");
+            let state_val = json!({
+                "schema": "chrono-project-execution-result/v1",
+                "terminal": true,
+                "state": "returned",
+                "plan": PLAN_ID,
+                "plan_original": {
+                    "path": plan_rel,
+                    "length": plan_bytes.len(),
+                    "sha256": sha256_hex(&plan_bytes),
+                },
+                "tests": {"caller": "passed"},
+                "operations": [{
+                    "path": op_rel,
+                    "length": op_bytes.len(),
+                    "sha256": sha256_hex(&op_bytes),
+                }],
+            });
+            let state_bytes = serde_json::to_vec(&state_val).unwrap();
+            let state_rel = format!("{dir_rel}/result.json");
+            let retained_rel = format!("{STATE_PREFIX}retained-bogus-base-{idx}.json");
+            let report_val = json!({
+                "schema": "chrono-check-report/v1",
+                "retained_report": retained_rel,
+                "publication": {
+                    "schema": "chrono-report-publication/v1",
+                    "slot": slot_rel,
+                    "exit_code": 0,
+                    "snapshot_failure": null,
+                },
+                "request": {
+                    "request_id": run_id,
+                    "protocol": "chrono-ci-judge/v1",
+                    "candidate": head_sha,
+                    "base": bogus_base,
+                    "host_root": root_str,
+                    "initial": false,
+                    "config_path": HARNESS_PROFILE_DEFAULT,
+                    "config_sha256": prof_sha,
+                    "observations": {
+                        "entry": entry_val,
+                        "preparation": {
+                            "request": {
+                                "host_config_sha256": host_sha,
+                                "profile_sha256": prof_sha,
+                                "source": "local",
+                                "selection": {"kind": "all"},
+                            },
+                            "result": {
+                                "scope": null,
+                                "source": "local",
+                                "candidate": head_sha,
+                                "base": bogus_base,
+                                "initial": false,
+                            }
+                        }
+                    }
+                },
+                "judge": success_proc(),
+                "response": {
+                    "request_id": run_id,
+                    "protocol": "chrono-ci-judge/v1",
+                    "results": [
+                        {"id": "ci.inventory", "status": "passed"},
+                        {"id": "unit", "status": "passed", "exit_code": 0}
+                    ],
+                    "status": "passed",
+                    "evidence": {
+                        "plan": plan_val,
+                        "operation_state": {
+                            "path": state_rel,
+                            "length": state_bytes.len(),
+                            "sha256": sha256_hex(&state_bytes),
+                        },
+                        "operations": ["unit"],
+                        "selected": ["caller"],
+                        "blocked": [],
+                        "scope": "chrono-ci-check/v3",
+                        "base": bogus_base,
+                        "candidate": head_sha,
+                        "changed_paths": ["src/lib.rs"],
+                        "mode": "delta",
+                        "execution_evidence_schema": "chrono-ci-executions/v2",
+                        "executed": [{"operation": "unit", "receipt": rec_val}],
+                        "acceptance": "global",
+                        "assigned_elsewhere": [],
+                        "execution_scope": null,
+                        "global_selected": ["caller"],
+                    }
+                }
+            });
+            let report_bytes = serde_json::to_vec(&report_val).unwrap();
+            let p_plan = payloads.path().join(format!("plan-{idx}.json"));
+            let p_op = payloads.path().join(format!("op-{idx}.json"));
+            let p_state = payloads.path().join(format!("state-{idx}.json"));
+            let p_rep = payloads.path().join(format!("rep-{idx}.json"));
+            fs::write(&p_plan, &plan_bytes).unwrap();
+            fs::write(&p_op, &op_bytes).unwrap();
+            fs::write(&p_state, &state_bytes).unwrap();
+            fs::write(&p_rep, &report_bytes).unwrap();
+
+            fs::write(
+                &runner_bin,
+                format!(
+                    "#!/bin/sh\nmkdir -p {dir_rel} {dir_rel}.operation-0 .chrono-harness/state/collection\ncp {p_plan:?} {plan_rel}\ncp {p_op:?} {op_rel}\ncp {p_state:?} {state_rel}\ncp {p_rep:?} {retained_rel}\ncp {p_rep:?} {slot_rel}\necho 'Original report: {retained_rel}'\nexit 0\n"
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+            let out = Command::new(&bin)
+                .args(["check", "--json"])
+                .current_dir(&repo_root)
+                .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+                .env_remove("CHRONO_CHECK_SOURCE")
+                .output()
+                .unwrap();
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "bogus delta base {bogus_base} must fail"
+            );
+            let out_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(out_json["status"], "failed");
+            assert_eq!(out_json["checks"][0]["status"], "failed");
+            assert_eq!(
+                out_json["error"],
+                "Harness compared a different or unknown base."
+            );
+        }
     }
 }

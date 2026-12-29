@@ -14,8 +14,8 @@ use crate::verified_logs::{
     admit_non_viewer_account, admit_person_grant, admit_viewer_account, decide_agent_identity,
     decide_ambient_env, decide_app_identity, decide_log_read_plan, decide_service_connection,
     is_admitted_match_value_codepoints, is_dns_label, is_nyxid_identifier, is_nyxid_profile_name,
-    is_projected_severity, is_replica_pod_name as is_replica_pod, is_safe_event,
-    is_safe_http_method, is_safe_http_status, is_safe_route_template, is_valid_declared_event_list,
+    is_projected_severity, is_replica_pod_name, is_safe_event, is_safe_http_method,
+    is_safe_http_status, is_safe_route_template, is_valid_declared_event_list,
     is_valid_declared_route_list, is_valid_environment_selector as is_valid_environment,
     verify_log_accounting,
 };
@@ -800,7 +800,7 @@ pub fn parse_target(args: &LogsArgs, stdin_bytes: &[u8]) -> Result<TargetRecord,
 type QueryPairs = Vec<(&'static str, String)>;
 type PlannedRead = (QueryPairs, String, String);
 
-// verus-boundary bcac544a22595489bf8917a5c63c7f022641d40d9336ae68e98fdcebcc654243 Validates history/live/check selectors and 31-day UTC window bounds via verified_logs::decide_log_read_plan and formats bounded `chrono-cd` query URLs.
+// verus-boundary 954afa0a14c9a2f00e05df2b21f1642a9bf9f9a0859a90bd6c0c77835c0ddc44 Validates history/live/check selectors, deployment pod attribution via verified_logs::is_replica_pod_name, and 31-day UTC window bounds via verified_logs::decide_log_read_plan and formats bounded `chrono-cd` query URLs.
 fn plan_read(args: &LogsArgs, t: &TargetRecord) -> Result<PlannedRead, Stop> {
     let mut scope: Vec<(&'static str, String)> = Vec::new();
     if t.kind != "person" {
@@ -817,10 +817,9 @@ fn plan_read(args: &LogsArgs, t: &TargetRecord) -> Result<PlannedRead, Stop> {
     let has_any_start_or_end = args.start.is_some() || args.end.is_some();
     let has_pod = args.pod.is_some();
     let has_nonempty_pod = args.pod.as_deref().is_some_and(|p| !p.is_empty());
-    let pod_matches_service = args
-        .pod
-        .as_deref()
-        .is_some_and(|p| is_service_pod(p, &t.service, t.viewer));
+    let pod_matches_service = args.pod.as_deref().is_some_and(|p| {
+        is_service_pod(p, &t.service, t.viewer) && is_replica_pod_name(p, &t.service)
+    });
 
     let (start_whole_seconds, end_whole_seconds, positive_window_at_most_31_days) =
         if is_history && has_nonempty_start && has_nonempty_end && !has_pod && !args.previous {
@@ -1513,7 +1512,7 @@ fn normalize_severity(val: &Value) -> &'static str {
     }
 }
 
-// verus-boundary bff9cf767ffe087fd127007dc584f96a65c3c19dcd65710bd4907afb2c5843d8 Validates `/telemetry/logs` response envelope, pod labels via verified_logs::is_dns_label, projected viewer levels via verified_logs::is_projected_severity, and descending window bounds.
+// verus-boundary bc4a35c96b4b1d0b0831df65194fdd824f6b3fd63a2fdb48208d6027a68243a9 Validates `/telemetry/logs` response envelope, pod labels and replica stems via verified_logs::is_dns_label and verified_logs::is_replica_pod_name, projected viewer levels via verified_logs::is_projected_severity, and descending window bounds.
 fn extract_history_records(
     body: &Map<String, Value>,
     args: &LogsArgs,
@@ -1593,7 +1592,7 @@ fn extract_history_records(
             if row.len() != 3
                 || !req.iter().all(|k| row.contains_key(*k))
                 || !is_dns_label(pod)
-                || !is_replica_pod(pod, &t.service)
+                || !is_replica_pod_name(pod, &t.service)
                 || !level_ok
             {
                 return Err(Stop("unexpected viewer fields".to_owned()));
@@ -1619,7 +1618,7 @@ fn extract_history_records(
             if let Some(pod_val) = row.get("kubernetes.pod_name") {
                 let pod = pod_val.as_str().unwrap_or("");
                 if !is_service_pod(pod, &t.service, false)
-                    || !stems.iter().any(|stem| is_replica_pod(pod, stem))
+                    || !stems.iter().any(|stem| is_replica_pod_name(pod, stem))
                 {
                     return Err(Stop(
                         "confirm service and scheduled job attribution".to_owned(),
@@ -1646,7 +1645,7 @@ fn extract_history_records(
     Ok(records)
 }
 
-// verus-boundary 08640a96e8b60c1efb9c56361a8384554421c2f7cba294fef4c2369e5412484a Validates `/logs` live or previous-instance pod records, projected viewer levels via verified_logs::is_projected_severity, and tail lengths.
+// verus-boundary f266849f5cec15eaeea33ed3bfeb46982e7a250b91ad82fd271c666cb8e11fff Validates `/logs` live or previous-instance pod records, deployment pod attribution via verified_logs::is_replica_pod_name, projected viewer levels via verified_logs::is_projected_severity, and tail lengths.
 fn extract_live_records(
     body: &Map<String, Value>,
     args: &LogsArgs,
@@ -1696,6 +1695,7 @@ fn extract_live_records(
         };
         let pod_name = pod_obj.get("pod").and_then(Value::as_str).unwrap_or("");
         if !is_service_pod(pod_name, &t.service, t.viewer)
+            || !is_replica_pod_name(pod_name, &t.service)
             || !seen_pods.insert(pod_name.to_owned())
             || args.pod.as_deref().is_some_and(|p| p != pod_name)
         {

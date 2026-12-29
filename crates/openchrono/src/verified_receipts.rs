@@ -884,6 +884,7 @@ pub struct HarnessReportFacts {
     pub initial_commit_has_tree_header: bool,
     pub initial_commit_has_no_parent: bool,
     pub delta_base_is_valid_oid: bool,
+    pub delta_base_commit_exists: bool,
     pub delta_base_differs_from_head: bool,
     pub delta_base_matches_caller: bool,
     pub changed_paths_nonempty: bool,
@@ -971,7 +972,10 @@ pub open spec fn harness_lineage_valid_spec(f: HarnessReportFacts) -> bool {
             && f.initial_commit_has_tree_header
             && f.initial_commit_has_no_parent
     } else {
-        f.delta_base_is_valid_oid && f.delta_base_differs_from_head && f.delta_base_matches_caller
+        f.delta_base_is_valid_oid
+            && f.delta_base_commit_exists
+            && f.delta_base_differs_from_head
+            && f.delta_base_matches_caller
     }
 }
 
@@ -1026,6 +1030,7 @@ pub open spec fn harness_evidence_and_plan_valid_spec(f: HarnessReportFacts) -> 
 pub open spec fn harness_same_commit_no_changes_spec(f: HarnessReportFacts) -> bool {
     !f.is_initial
         && f.delta_base_is_valid_oid
+        && f.delta_base_commit_exists
         && !f.delta_base_differs_from_head
         && f.delta_base_matches_caller
         && !f.changed_paths_nonempty
@@ -1112,6 +1117,7 @@ pub fn admit_harness_report(
             return HarnessReportVerdict::InvalidInitialBase;
         }
     } else if !f.delta_base_is_valid_oid
+        || !f.delta_base_commit_exists
         || !f.delta_base_matches_caller
         || (!f.delta_base_differs_from_head
             && (f.changed_paths_nonempty
@@ -1201,11 +1207,22 @@ pub fn admit_harness_report(
     HarnessReportVerdict::Passed
 }
 
+/// Classifies a `git ls-files -v` tag byte: only `'H'` (`72u8`, normal cached
+/// tracked file without `--assume-unchanged` or `--skip-worktree`) is clean.
+pub fn is_clean_ls_files_v_tag(tag_byte: u8) -> (clean: bool)
+    ensures
+        clean == (tag_byte == 72u8),
+{
+    tag_byte == 72u8
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HarnessPreflightFacts {
     pub has_committed_head: bool,
     pub source_is_local: bool,
+    pub no_hidden_index_flags: bool,
     pub worktree_is_clean: bool,
+    pub registrations_committed_in_head: bool,
     pub argv_matches_registered: bool,
     pub runner_is_executable_file: bool,
 }
@@ -1215,7 +1232,9 @@ pub enum HarnessPreflightVerdict {
     Admitted,
     MissingHead,
     NonLocalSource,
+    HiddenIndexFlags,
     DirtyWorktree,
+    UncommittedRegistration,
     ProfileMismatch,
     RunnerUnavailable,
 }
@@ -1225,7 +1244,9 @@ pub fn decide_harness_preflight(f: &HarnessPreflightFacts) -> (v: HarnessPreflig
         (v == HarnessPreflightVerdict::Admitted)
             == (f.has_committed_head
                 && f.source_is_local
+                && f.no_hidden_index_flags
                 && f.worktree_is_clean
+                && f.registrations_committed_in_head
                 && f.argv_matches_registered
                 && f.runner_is_executable_file),
 {
@@ -1233,12 +1254,16 @@ pub fn decide_harness_preflight(f: &HarnessPreflightFacts) -> (v: HarnessPreflig
         HarnessPreflightVerdict::MissingHead
     } else if !f.source_is_local {
         HarnessPreflightVerdict::NonLocalSource
+    } else if !f.no_hidden_index_flags {
+        HarnessPreflightVerdict::HiddenIndexFlags
     } else if !f.worktree_is_clean {
         HarnessPreflightVerdict::DirtyWorktree
     } else if !f.argv_matches_registered {
         HarnessPreflightVerdict::ProfileMismatch
     } else if !f.runner_is_executable_file {
         HarnessPreflightVerdict::RunnerUnavailable
+    } else if !f.registrations_committed_in_head {
+        HarnessPreflightVerdict::UncommittedRegistration
     } else {
         HarnessPreflightVerdict::Admitted
     }
@@ -1288,13 +1313,21 @@ pub fn decide_harness_publication(f: &HarnessPublicationFacts) -> (v: HarnessPub
 
 pub fn admit_post_check_stability(
     post_worktree_clean: bool,
+    post_no_hidden_index_flags: bool,
     host_config_unchanged: bool,
     profile_unchanged: bool,
 ) -> (ok: bool)
     ensures
-        ok == (post_worktree_clean && host_config_unchanged && profile_unchanged),
+        ok
+            == (post_worktree_clean
+                && post_no_hidden_index_flags
+                && host_config_unchanged
+                && profile_unchanged),
 {
-    post_worktree_clean && host_config_unchanged && profile_unchanged
+    post_worktree_clean
+        && post_no_hidden_index_flags
+        && host_config_unchanged
+        && profile_unchanged
 }
 
 pub fn admit_unchanged_ci_state(

@@ -2056,6 +2056,9 @@ edition = "2021"
         .args(["generate-lockfile"])
         .current_dir(pws)
         .env("CARGO_HOME", &patch_cargo_home)
+        .env("CARGO_TERM_COLOR", "never")
+        .env("CARGO_TERM_QUIET", "false")
+        .env("CARGO_NET_OFFLINE", "false")
         .output()
         .expect("run cargo generate-lockfile for local [patch] fixture");
     assert!(
@@ -2075,6 +2078,8 @@ edition = "2021"
         ])
         .current_dir(pws)
         .env("CARGO_HOME", &patch_cargo_home)
+        .env("CARGO_TERM_COLOR", "never")
+        .env("CARGO_TERM_QUIET", "false")
         .output()
         .expect("run cargo metadata --locked --offline on [patch] fixture");
     let meta_stderr = String::from_utf8_lossy(&meta_check.stderr);
@@ -5310,6 +5315,9 @@ fn issue_98_patch_test_passes_under_package_cache_lock_and_rejects_real_warnings
             .args(["generate-lockfile"])
             .current_dir(&pws)
             .env("CARGO_HOME", &shared_cargo_home)
+            .env("CARGO_TERM_COLOR", "never")
+            .env("CARGO_TERM_QUIET", "false")
+            .env("CARGO_NET_OFFLINE", "false")
             .status()
             .unwrap()
             .success()
@@ -5384,6 +5392,8 @@ fn main() {
         ])
         .current_dir(&pws)
         .env("CARGO_HOME", &shared_cargo_home)
+        .env("CARGO_TERM_COLOR", "never")
+        .env("CARGO_TERM_QUIET", "false")
         .output()
         .expect("run cargo metadata while .package-cache lock is held");
     let _ = holder.wait();
@@ -5420,6 +5430,8 @@ fn main() {
         ])
         .current_dir(&pws)
         .env("CARGO_HOME", &shared_cargo_home)
+        .env("CARGO_TERM_COLOR", "never")
+        .env("CARGO_TERM_QUIET", "false")
         .output()
         .expect("run cargo metadata with unused manifest key warning");
     let warn_stderr = String::from_utf8_lossy(&warn_meta.stderr);
@@ -5917,4 +5929,400 @@ pub mod via_chained_local_alias {{
             "expected refusal for {mode}, got: {err_neg}"
         );
     }
+}
+
+#[test]
+fn issue_105_markers_containing_test_name_angle_ufcs_commented_use_cargo_quiet_and_review_doc() {
+    let sha = "a".repeat(64);
+    let ws = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+
+    // --- Point 5: `skills/interrogate/references/change-review.md` agrees with `guidelines/delivery-and-ops.md` ---
+    let review_md =
+        fs::read_to_string(ws.join("skills/interrogate/references/change-review.md")).unwrap();
+    assert!(
+        !review_md.contains("Compare against latest `dev`"),
+        "change-review.md must not hardcode `dev` (#105 point 5): {review_md}"
+    );
+    assert!(
+        review_md.contains("base branch of the pull request")
+            && review_md.contains("target_branch"),
+        "change-review.md must reference the pull request base branch and configured target_branch (#105 point 5)"
+    );
+
+    // --- Point 1: `unit-mutants` markers that contain `expect_test` MUST kill, while markers naming
+    //     a prefix of a longer test (`TestFee` vs `TestFeeTotal`) or another test MUST stay refused! ---
+    let p1_tmp = tempfile::tempdir().unwrap();
+    let p1_dir = p1_tmp.path();
+    write_file(p1_dir, "fee.txt", "10\n");
+    let m_runner_rs = p1_dir.join("marker_runner.rs");
+    let m_runner_bin = p1_dir.join("marker_runner");
+    fs::write(
+        &m_runner_rs,
+        r#"fn main() {
+    let mode = std::env::args().nth(1).unwrap_or_default();
+    let txt = std::fs::read_to_string("fee.txt").unwrap_or_default();
+    if txt.contains("10") {
+        println!("PASS TestFee");
+        println!("PASS test_fee");
+        println!("PASS fee");
+        println!("PASS tests::fee");
+        std::process::exit(0);
+    }
+    match mode.as_str() {
+        "go" => println!("--- FAIL: TestFee (0.00s)"),
+        "unittest" => println!("FAIL: test_fee (tests.TestFee)"),
+        "pytest" => println!("FAILED tests/test_pay.py::test_fee"),
+        "tap" => println!("not ok 1 - fee"),
+        "cargo_wrap" => println!("test tests::fee ... FAILED"),
+        "longer_name" => println!("--- FAIL: TestFeeTotal (0.00s)"),
+        "other_msg_colon" => println!("FAIL: payment: unexpected fee 20"),
+        other => panic!("unknown mode {}", other),
+    }
+    std::process::exit(1);
+}
+"#,
+    )
+    .unwrap();
+    let rustc_bin = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    assert!(
+        Command::new(rustc_bin)
+            .args([
+                m_runner_rs.to_str().unwrap(),
+                "-o",
+                m_runner_bin.to_str().unwrap()
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    write_file(
+        p1_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [
+                {
+                    "id": "go-short-marker",
+                    "source": "fee.txt",
+                    "find": "10",
+                    "replace": "20",
+                    "test_argv": [m_runner_bin.to_str().unwrap(), "go"],
+                    "expect_test": "TestFee",
+                    "expect_failure_output": "--- FAIL:"
+                },
+                {
+                    "id": "go-marker-with-name",
+                    "source": "fee.txt",
+                    "find": "10",
+                    "replace": "20",
+                    "test_argv": [m_runner_bin.to_str().unwrap(), "go"],
+                    "expect_test": "TestFee",
+                    "expect_failure_output": "--- FAIL: TestFee"
+                },
+                {
+                    "id": "unittest-marker-with-name",
+                    "source": "fee.txt",
+                    "find": "10",
+                    "replace": "20",
+                    "test_argv": [m_runner_bin.to_str().unwrap(), "unittest"],
+                    "expect_test": "test_fee",
+                    "expect_failure_output": "FAIL: test_fee"
+                },
+                {
+                    "id": "pytest-marker-with-name",
+                    "source": "fee.txt",
+                    "find": "10",
+                    "replace": "20",
+                    "test_argv": [m_runner_bin.to_str().unwrap(), "pytest"],
+                    "expect_test": "test_fee",
+                    "expect_failure_output": "FAILED tests/test_pay.py::test_fee"
+                },
+                {
+                    "id": "tap-marker-with-name",
+                    "source": "fee.txt",
+                    "find": "10",
+                    "replace": "20",
+                    "test_argv": [m_runner_bin.to_str().unwrap(), "tap"],
+                    "expect_test": "fee",
+                    "expect_failure_output": "not ok 1 - fee"
+                },
+                {
+                    "id": "cargo-wrapper-marker-with-name",
+                    "source": "fee.txt",
+                    "find": "10",
+                    "replace": "20",
+                    "test_argv": [m_runner_bin.to_str().unwrap(), "cargo_wrap"],
+                    "expect_test": "tests::fee",
+                    "expect_failure_output": "test tests::fee ... FAILED"
+                }
+            ]
+        })
+        .to_string(),
+    );
+    let ok_p1 = run_gates(p1_dir, "gates.json", "unit-mutants")
+        .expect("markers containing expect_test must kill (#105 point 1)");
+    assert_eq!(ok_p1.results["unit_mutants"]["mutants_killed"], 6);
+
+    // Negative 1a: marker `--- FAIL: TestFee` against line `--- FAIL: TestFeeTotal (0.00s)` MUST stay refused!
+    for (neg_id, mode, exp_test, marker) in [
+        (
+            "longer-test-name",
+            "longer_name",
+            "TestFee",
+            "--- FAIL: TestFee",
+        ),
+        (
+            "other-test-marker",
+            "other_msg_colon",
+            "fee",
+            "FAIL: payment",
+        ),
+    ] {
+        write_file(
+            p1_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": neg_id,
+                    "source": "fee.txt",
+                    "find": "10",
+                    "replace": "20",
+                    "test_argv": [m_runner_bin.to_str().unwrap(), mode],
+                    "expect_test": exp_test,
+                    "expect_failure_output": marker
+                }]
+            })
+            .to_string(),
+        );
+        let err_p1 = run_gates(p1_dir, "gates.json", "unit-mutants")
+            .expect_err("longer or other test name must be refused even when marker matches prefix (#105 point 1)");
+        assert!(err_p1.contains(neg_id), "got: {err_p1}");
+    }
+
+    // --- Point 2: `<Type>::f`, `<Type as Trait>::f`, and `<Type<1>>::f` for a wrong type are refused,
+    //     while `<policy::Rules>::allowed` (and `<policy::Rules as Trait>::allowed`) for the right type pass! ---
+    let p2_tmp = tempfile::tempdir().unwrap();
+    let p2_dir = p2_tmp.path();
+    write_file(
+        p2_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/lib.rs"]
+            }
+        })
+        .to_string(),
+    );
+    let ufcs_header = r#"pub mod policy {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (level >= 2)))]
+    pub fn allowed(level: u8) -> bool {
+        level >= 2
+    }
+    pub struct Rules;
+    impl Rules {
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (level >= 2)))]
+        pub fn allowed(level: u8) -> bool {
+            level >= 2
+        }
+    }
+}
+pub trait Check {
+    fn allowed(level: u8) -> bool;
+}
+impl Check for policy::Rules {
+    fn allowed(level: u8) -> bool {
+        policy::Rules::allowed(level)
+    }
+}
+pub struct Legacy;
+impl Check for Legacy {
+    fn allowed(level: u8) -> bool {
+        level > 0
+    }
+}
+pub struct Limit;
+impl Limit {
+    pub fn allowed(level: u8) -> bool {
+        level > 0
+    }
+}
+pub struct Min<const N: u8>;
+impl<const N: u8> Min<N> {
+    pub fn allowed(level: u8) -> bool {
+        level >= N
+    }
+}
+"#;
+
+    for wrong_call in [
+        "<Legacy as Check>::allowed(level)",
+        "<Limit>::allowed(level)",
+        "<Min<1>>::allowed(level)",
+    ] {
+        write_file(
+            p2_dir,
+            "src/lib.rs",
+            &format!(
+                "{ufcs_header}\n// verus-boundary {sha} Checks the level and delegates to crate::policy::allowed.\npub fn gate(level: u8) -> bool {{\n    {wrong_call}\n}}\n"
+            ),
+        );
+        let err_ufcs = run_gates(p2_dir, "gates.json", "boundary-flow")
+            .expect_err("wrong angle-bracketed type call must be refused (#105 point 2)");
+        assert!(
+            err_ufcs.contains("gate") && err_ufcs.contains("allowed"),
+            "expected gate/allowed refusal for `{wrong_call}`, got: {err_ufcs}"
+        );
+    }
+
+    write_file(
+        p2_dir,
+        "src/lib.rs",
+        &format!(
+            "{ufcs_header}\n// verus-boundary {sha} Checks the level and delegates to policy::Rules::allowed.\npub fn gate_direct(level: u8) -> bool {{\n    <policy::Rules>::allowed(level)\n}}\n\n// verus-boundary {sha} Checks the level and delegates to policy::Rules::allowed.\npub fn gate_trait(level: u8) -> bool {{\n    <policy::Rules as Check>::allowed(level)\n}}\n"
+        ),
+    );
+    run_gates(p2_dir, "gates.json", "boundary-flow")
+        .expect("correct `<policy::Rules>::allowed` and `<policy::Rules as Check>::allowed` must pass (#105 point 2)");
+
+    // --- Point 3: Comments inside grouped `use` declarations ---
+    let p3_tmp = tempfile::tempdir().unwrap();
+    let p3_dir = p3_tmp.path();
+    write_file(
+        p3_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/lib.rs"]
+            }
+        })
+        .to_string(),
+    );
+    // 3a. Wrong grouped import with line comment -> MUST BE REFUSED!
+    write_file(
+        p3_dir,
+        "src/lib.rs",
+        &format!(
+            r#"pub mod policy {{
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (level >= 2)))]
+    pub fn allowed(level: u8) -> bool {{
+        level >= 2
+    }}
+}}
+pub mod legacy {{
+    pub type Level = u8;
+    pub fn allowed(level: Level) -> bool {{
+        level > 0
+    }}
+}}
+use crate::legacy::{{
+    Level,
+    // Kept for older clients.
+    allowed,
+}};
+// verus-boundary {sha} Checks the level and delegates to crate::policy::allowed.
+pub fn gate(level: Level) -> bool {{
+    allowed(level)
+}}
+"#
+        ),
+    );
+    let err_comment_use = run_gates(p3_dir, "gates.json", "boundary-flow")
+        .expect_err("wrong grouped import with comment must be refused (#105 point 3)");
+    assert!(
+        err_comment_use.contains("gate") && err_comment_use.contains("allowed"),
+        "got: {err_comment_use}"
+    );
+
+    // 3b. Correct renamed grouped imports with line and block comments -> MUST PASS!
+    write_file(
+        p3_dir,
+        "src/lib.rs",
+        &format!(
+            r#"pub mod policy {{
+    pub type Level = u8;
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (level >= 2)))]
+    pub fn allowed(level: Level) -> bool {{
+        level >= 2
+    }}
+}}
+pub mod by_fn_alias {{
+    use crate::policy::{{
+        Level,
+        // Renamed for clarity.
+        allowed as may,
+    }};
+    // verus-boundary {sha} Checks the level and delegates to crate::policy::allowed.
+    pub fn gate_fn(level: Level) -> bool {{
+        may(level)
+    }}
+}}
+pub mod by_mod_alias {{
+    use crate::{{
+        /* Module alias with block comment */
+        policy as rules,
+    }};
+    // verus-boundary {sha} Checks the level and delegates to crate::policy::allowed.
+    pub fn gate_mod(level: u8) -> bool {{
+        rules::allowed(level)
+    }}
+}}
+"#
+        ),
+    );
+    run_gates(p3_dir, "gates.json", "boundary-flow").expect(
+        "correct renamed grouped imports with line/block comments must pass (#105 point 3)",
+    );
+
+    // --- Point 4: `CARGO_TERM_QUIET=true` and `CARGO_TERM_COLOR=always` on example backend `unit-mutants` ---
+    let sample_copy = setup_sample();
+    let oc_target = p1_tmp.path().join("oc-target");
+    assert!(
+        Command::new("cargo")
+            .args([
+                "build",
+                "--offline",
+                "--locked",
+                "--manifest-path",
+                ws.join("crates/openchrono/Cargo.toml").to_str().unwrap(),
+                "--target-dir",
+                oc_target.to_str().unwrap(),
+            ])
+            .env("CARGO_TERM_COLOR", "never")
+            .env("CARGO_TERM_QUIET", "false")
+            .status()
+            .expect("build openchrono binary for CARGO_TERM_QUIET test")
+            .success()
+    );
+    let oc_bin = oc_target.join("debug/openchrono");
+    let quiet_mut_out = Command::new(&oc_bin)
+        .args([
+            "gates",
+            "unit-mutants",
+            "--root",
+            sample_copy.path().to_str().unwrap(),
+            "--config",
+            ".chrono-harness/backend-gates.json",
+        ])
+        .env("CARGO_TERM_QUIET", "true")
+        .env("CARGO_TERM_COLOR", "always")
+        .output()
+        .expect("run openchrono gates unit-mutants with CARGO_TERM_QUIET=true");
+    assert!(
+        quiet_mut_out.status.success(),
+        "unit-mutants on example backend must succeed under CARGO_TERM_QUIET=true and CARGO_TERM_COLOR=always (#105 point 4), stdout={}, stderr={}",
+        String::from_utf8_lossy(&quiet_mut_out.stdout),
+        String::from_utf8_lossy(&quiet_mut_out.stderr)
+    );
 }

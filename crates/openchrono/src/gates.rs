@@ -137,7 +137,7 @@ pub fn resolve_inside(root: &Path, rel: &str, allow_dot: bool) -> Result<PathBuf
     Ok(joined)
 }
 
-// verus-boundary dfd501e8956b51770e958709c95b53c489cc7b24de065eff920ebf77c8faa8bf mechanical: validates non-empty command array and timeout before invoking `run_bounded_process` and decoding UTF-8 output.
+// verus-boundary 3d92a4bbd03178ce907c46b8d0be399727bbc526849a66b1b02bfdbcf662f176 mechanical: validates non-empty command array and timeout before invoking `run_bounded_process` and decoding UTF-8 output.
 fn run_bounded_command(
     argv: &[String],
     cwd: &Path,
@@ -150,9 +150,10 @@ fn run_bounded_command(
     if timeout_secs == 0 {
         return Err("Gate timeout_seconds must be at least 1.".to_owned());
     }
-    let mut env_vec = Vec::with_capacity(extra_env.len() + 2);
+    let mut env_vec = Vec::with_capacity(extra_env.len() + 3);
     env_vec.push(("NO_COLOR", "1"));
     env_vec.push(("CARGO_TERM_COLOR", "never"));
+    env_vec.push(("CARGO_TERM_QUIET", "false"));
     env_vec.extend_from_slice(extra_env);
     let out = run_bounded_process(
         argv,
@@ -1331,39 +1332,39 @@ fn part_has_ident_word_and_matches(part: &str, expect_test: &str) -> (bool, bool
     (has_ident_word, matched)
 }
 
-// verus-boundary 93542f5fad55ca7dfe00c375c595fdf372bad2be309feb1702eaf90aa7ba56da mechanical: splits a custom test-runner failure line around `pattern`, extracts the candidate name slices before and after `pattern` bounded by single `:` delimiters, and checks whether either slice mentions `expect_test`.
+// verus-boundary 56726180c06abb8db7cc2646226c7979035de667cafec569dcf5370c998ee696 mechanical: scans a custom test-runner failure line for `pattern`, computes the left and right single-`:` colon bounds around `pattern`, and checks the complete contiguous line slice between those bounds (including `pattern`) for a Rust path token matching `expect_test`.
 fn custom_line_mentions_test_name(line: &str, pattern: &str, expect_test: &str) -> bool {
     let Some(pat_idx) = line.find(pattern) else {
         return false;
     };
+    let pat_end = pat_idx + pattern.len();
     let before_trimmed = line[..pat_idx].trim_end();
     let before_no_colon = if before_trimmed.ends_with(':') && !before_trimmed.ends_with("::") {
         &before_trimmed[..before_trimmed.len() - 1]
     } else {
         before_trimmed
     };
-    let part1 = match last_single_colon_end(before_no_colon) {
-        Some(start) => &before_no_colon[start..],
-        None => before_no_colon,
-    };
-    let (part1_has_ident, part1_matched) = part_has_ident_word_and_matches(part1, expect_test);
-    if part1_matched {
-        return true;
-    }
+    let left_bound = last_single_colon_end(before_no_colon).unwrap_or(0);
+    let (part1_has_ident, _) =
+        part_has_ident_word_and_matches(&before_no_colon[left_bound..], expect_test);
 
-    let after_raw = &line[pat_idx + pattern.len()..];
-    let after_start =
-        if !part1_has_ident && after_raw.starts_with(':') && !after_raw.starts_with("::") {
-            &after_raw[1..]
-        } else {
-            after_raw
-        };
-    let part2 = match first_single_colon_index(after_start) {
-        Some(end) => &after_start[..end],
-        None => after_start,
+    let after_raw = &line[pat_end..];
+    let after_offset = if !part1_has_ident
+        && first_single_colon_index(pattern).is_none()
+        && after_raw.starts_with(':')
+        && !after_raw.starts_with("::")
+    {
+        1
+    } else {
+        0
     };
-    let (_, part2_matched) = part_has_ident_word_and_matches(part2, expect_test);
-    part2_matched
+    let after_start = &after_raw[after_offset..];
+    let right_bound = match first_single_colon_index(after_start) {
+        Some(end) => pat_end + after_offset + end,
+        None => line.len(),
+    };
+    let (_, matched) = part_has_ident_word_and_matches(&line[left_bound..right_bound], expect_test);
+    matched
 }
 
 #[derive(Default)]

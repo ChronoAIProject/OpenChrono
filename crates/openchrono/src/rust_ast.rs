@@ -215,8 +215,92 @@ pub fn collect_proven_functions_and_boundary_presence(
     has_boundary
 }
 
-// verus-boundary 9bdc8688076633a91bc4d8d4843cbd7e89ef3d9e219c13aa0e3cbf1954851187 mechanical: normalizes a path expression by removing whitespace and generic turbofish `<...>` arguments while keeping `::`-separated identifiers.
+// verus-boundary d11902fc4e95758ec1f0f125399b91118a09bee270bd1cd3587441fdd7515a91 mechanical: scans a `<Type>` or `<Type as Trait>` receiver slice and strips reference `&`, lifetime `'a`, and `mut`/`dyn` modifiers.
+fn strip_angle_qualified_type_wrappers(raw_ty: &str) -> String {
+    let mut cleaned = String::with_capacity(raw_ty.len());
+    let chars: Vec<char> = raw_ty.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '&' {
+            i += 1;
+            continue;
+        }
+        if chars[i] == '\'' {
+            i += 1;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            continue;
+        }
+        cleaned.push(chars[i]);
+        i += 1;
+    }
+    let mut words_filtered = Vec::new();
+    for tok in cleaned.split_whitespace() {
+        if tok != "mut" && tok != "dyn" {
+            words_filtered.push(tok);
+        }
+    }
+    words_filtered.join(" ")
+}
+
+// verus-boundary a5cff1bcc876abb1e3f50729f8fe75987b152dc2ab18e0c0e0c6513c83011d16 mechanical: normalizes a path expression by preserving the implementing type in leading `<Type>::` / `<Type as Trait>::` forms, removing whitespace and generic turbofish `<...>` arguments, and keeping `::`-separated identifiers.
 fn normalize_callee_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('<') {
+        let mut depth = 0usize;
+        let mut close_byte: Option<usize> = None;
+        let mut top_as_byte: Option<usize> = None;
+        for (b_idx, ch) in trimmed.char_indices() {
+            if ch == '<' {
+                depth += 1;
+                continue;
+            }
+            if ch == '>' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close_byte = Some(b_idx);
+                    break;
+                }
+                continue;
+            }
+            if depth == 1
+                && top_as_byte.is_none()
+                && ch.is_whitespace()
+                && let Some(after_ws) = trimmed.get(b_idx..)
+            {
+                let ws_len = after_ws.len() - after_ws.trim_start().len();
+                let after_kw_pos = b_idx + ws_len;
+                if trimmed[after_kw_pos..].starts_with("as")
+                    && trimmed[after_kw_pos + 2..]
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_whitespace)
+                {
+                    top_as_byte = Some(b_idx);
+                }
+            }
+        }
+        if let Some(close_idx) = close_byte {
+            let inner_end = top_as_byte.unwrap_or(close_idx);
+            let raw_ty = strip_angle_qualified_type_wrappers(&trimmed[1..inner_end]);
+            let norm_ty = normalize_callee_path(&raw_ty);
+            let norm_tail = normalize_callee_path(&trimmed[close_idx + 1..]);
+            let mut joined = if norm_ty.is_empty() {
+                norm_tail
+            } else if norm_tail.is_empty() {
+                norm_ty
+            } else if norm_tail.starts_with("::") {
+                format!("{norm_ty}{norm_tail}")
+            } else {
+                format!("{norm_ty}::{norm_tail}")
+            };
+            while joined.contains("::::") {
+                joined = joined.replace("::::", "::");
+            }
+            return joined.trim_end_matches("::").to_owned();
+        }
+    }
     let mut out = String::with_capacity(raw.len());
     let mut angle_depth = 0usize;
     for ch in raw.chars() {
@@ -865,7 +949,50 @@ fn derive_file_module_stem(rel_path: &str) -> Option<String> {
     None
 }
 
-// verus-boundary b13087adb44dcd02adfccbf6af2eb3d65ac6589c79981922da205e20903c61ad mechanical: collects `use` declarations and direct `fn` items belonging strictly to one lexical module scope without leaking imports across nested `mod` items or function bodies.
+// verus-boundary eb0194619d46dc836c57b551f864dccee1813d80ee7819c5935c377c813df0c9 mechanical: scans a Rust `use` declaration and strips `//` line comments and nested `/* ... */` block comments before import-tree splitting.
+fn strip_rust_comments(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut idx = 0usize;
+    let mut block_depth = 0usize;
+    while idx < bytes.len() {
+        if block_depth > 0 {
+            if idx + 1 < bytes.len() && bytes[idx] == b'/' && bytes[idx + 1] == b'*' {
+                block_depth += 1;
+                idx += 2;
+            } else if idx + 1 < bytes.len() && bytes[idx] == b'*' && bytes[idx + 1] == b'/' {
+                block_depth -= 1;
+                if block_depth == 0 {
+                    out.push(' ');
+                }
+                idx += 2;
+            } else {
+                let ch = raw[idx..].chars().next().unwrap_or('\0');
+                idx += ch.len_utf8().max(1);
+            }
+            continue;
+        }
+        if idx + 1 < bytes.len() && bytes[idx] == b'/' && bytes[idx + 1] == b'/' {
+            idx += 2;
+            while idx < bytes.len() && bytes[idx] != b'\n' {
+                idx += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if idx + 1 < bytes.len() && bytes[idx] == b'/' && bytes[idx + 1] == b'*' {
+            block_depth = 1;
+            idx += 2;
+            continue;
+        }
+        let ch = raw[idx..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        idx += ch.len_utf8().max(1);
+    }
+    out
+}
+
+// verus-boundary 71f5981c17a1ad2845722246294e012dda62ac1a9b2813cf1d6975f2e70191df mechanical: collects `use` declarations and direct `fn` items belonging strictly to one lexical module scope without leaking imports across nested `mod` items or function bodies.
 fn collect_module_import_context(
     module_stem: Option<String>,
     container: Node<'_>,
@@ -880,9 +1007,23 @@ fn collect_module_import_context(
         let kind = node.kind();
         if kind == "use_declaration" {
             if let Ok(raw) = node.utf8_text(source.as_bytes()) {
-                let mut body = raw.trim();
-                if let Some(idx_use) = body.find("use ") {
-                    body = &body[idx_use + 4..];
+                let no_comments = strip_rust_comments(raw);
+                let mut body = no_comments.trim();
+                for (b_i, _) in body.match_indices("use") {
+                    let prev_ok = b_i == 0
+                        || !body[..b_i]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+                    let after = &body[b_i + 3..];
+                    let next_ok = after
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_whitespace() || c == ':' || c == '{');
+                    if prev_ok && next_ok {
+                        body = after;
+                        break;
+                    }
                 }
                 body = body.trim_end_matches(';').trim();
                 expand_use_tree_str("", body, &mut ctx);

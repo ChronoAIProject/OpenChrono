@@ -1242,7 +1242,7 @@
       }
     },
     {
-      "path": "evals/results/step1-c4136a4.json",
+      "path": "evals/results/step1.json",
       "owner": "openchrono-tests",
       "surface": "test",
       "cost": "unmeasured",

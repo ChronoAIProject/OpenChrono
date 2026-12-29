@@ -2,7 +2,16 @@
   "schema": "openchrono-plugin-eval-spec/v1",
   "preregistered_for_issue": 10,
   "baseline_commit": "c4136a4e36463087e813d6574812ee5a451b895b",
+  "min_commit": "c4136a4e36463087e813d6574812ee5a451b895b",
   "plugin_version": "0.5.1",
+  "expected_model": "claude-sonnet-5-6",
+  "arms": [
+    "without_plugin",
+    "with_plugin"
+  ],
+  "runs_per_arm": 2,
+  "skill_tools": "Skill,Read,Glob,Grep",
+  "task_tools": "Skill,Bash,Read,Edit,Write,Glob,Grep",
   "workspaces": {
     "chronoai-service": {
       "description": "Invented ChronoAI Rust service checkout with Chrono Harness registration, NyxID auth and chrono-cd manifest.",

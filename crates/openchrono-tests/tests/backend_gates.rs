@@ -1094,6 +1094,34 @@ fn boundary_flow_rejects_uncalled_proven_fn_scans_non_cargo_target_and_catches_h
         .as_array()
         .expect("mechanical_only_functions array");
     assert_eq!(mech, &[json!("crates/adapter/src/lib.rs::flush_chunks")]);
+
+    // 5. `#94` point 3: a `mechanical:` function whose reason ALSO names a called Verus-proved function
+    //    must STILL be listed in `mechanical_only_functions` so every `mechanical:` function appears!
+    fs::write(
+        &adapter_path,
+        format!(
+            "{orig_adapter}\n// verus-boundary {} mechanical: Formats and writes the result returned by sample_policy::reserve_units.\npub fn format_and_write_reservation(balance: u32, amount: u32, out: &mut Vec<u8>) {{\n    if let Ok(rem) = reserve_units(balance, amount) {{\n        out.extend_from_slice(rem.to_string().as_bytes());\n    }}\n}}\n",
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    let res_mech_with_proven = run_gates(
+        sample.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect("mechanical: reason that also calls reserve_units must pass");
+    let mech_with_proven =
+        res_mech_with_proven.results["boundary_flow"]["mechanical_only_functions"]
+            .as_array()
+            .expect("mechanical_only_functions array");
+    assert_eq!(
+        mech_with_proven,
+        &[json!(
+            "crates/adapter/src/lib.rs::format_and_write_reservation"
+        )],
+        "every `mechanical:` function must be listed in mechanical_only_functions even when it calls a named proved function (#94 point 3)"
+    );
 }
 
 #[test]
@@ -1910,32 +1938,72 @@ fn gates_fix_patch_boundaries_exact_mutant_names_proof_spans_macro_flow_and_tmpd
     // --- Point 1: `boundaries` catches workspace crates reached through `[patch]` (regression),
     //     while keeping all valid internal dependency forms working. ---
     let patch_tmp = tempfile::tempdir().unwrap();
-    let pws = patch_tmp.path();
+    let upstream_git = patch_tmp.path().join("upstream_edge_git");
+    write_file(
+        &upstream_git,
+        "Cargo.toml",
+        "[package]\nname = \"edge_store\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(&upstream_git, "src/lib.rs", "");
+    for git_args in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &[
+            "-c",
+            "user.name=PatchFixture",
+            "-c",
+            "user.email=patch@example.invalid",
+            "commit",
+            "-q",
+            "--no-gpg-sign",
+            "-m",
+            "init",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(git_args)
+                .current_dir(&upstream_git)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let patch_git_url = format!("file://{}", upstream_git.display());
+    let pws = patch_tmp.path().join("ws");
+    fs::create_dir_all(&pws).unwrap();
+    let pws = pws.as_path();
     write_file(
         pws,
         "Cargo.toml",
-        r#"[workspace]
-members = ["a", "b", "c"]
+        &format!(
+            r#"[workspace]
+members = ["a", "b", "c", "d"]
 resolver = "2"
 
 [workspace.dependencies]
-edge_ws = { package = "edge_store", path = "b" }
+edge_ws = {{ package = "edge_store", path = "b" }}
 
-[patch.crates-io]
-edge_store = { path = "b" }
-"#,
+[patch.{patch_git_url:?}]
+edge_store = {{ path = "b" }}
+"#
+        ),
     );
     write_file(
         pws,
         "a/Cargo.toml",
-        r#"[package]
+        &format!(
+            r#"[package]
 name = "domain"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-edge_store = "=0.1.0"
-"#,
+edge_store = {{ git = {patch_git_url:?} }}
+"#
+        ),
     );
     write_file(pws, "a/src/lib.rs", "");
     write_file(
@@ -1961,34 +2029,50 @@ domain_alias = { package = "domain", path = "../a" }
 edge_ws.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-edge_store = { path = "../b" }
+extra_util = { path = "../d" }
 "#,
     );
     write_file(pws, "c/src/lib.rs", "");
     write_file(
         pws,
-        "Cargo.lock",
-        r#"version = 4
-
-[[package]]
-name = "app"
+        "d/Cargo.toml",
+        r#"[package]
+name = "extra_util"
 version = "0.1.0"
-dependencies = [
- "domain",
- "edge_store",
-]
-
-[[package]]
-name = "domain"
-version = "0.1.0"
-dependencies = [
- "edge_store",
-]
-
-[[package]]
-name = "edge_store"
-version = "0.1.0"
+edition = "2021"
 "#,
+    );
+    write_file(pws, "d/src/lib.rs", "");
+    let lock_gen = Command::new("cargo")
+        .args(["generate-lockfile"])
+        .current_dir(pws)
+        .output()
+        .expect("run cargo generate-lockfile for local [patch] fixture");
+    assert!(
+        lock_gen.status.success(),
+        "cargo generate-lockfile --offline must resolve [patch] fixture cleanly: {}",
+        String::from_utf8_lossy(&lock_gen.stderr)
+    );
+    let meta_check = Command::new("cargo")
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+            "--offline",
+            "--manifest-path",
+            "Cargo.toml",
+        ])
+        .current_dir(pws)
+        .output()
+        .expect("run cargo metadata --locked --offline on [patch] fixture");
+    assert!(
+        meta_check.status.success()
+            && String::from_utf8_lossy(&meta_check.stderr)
+                .trim()
+                .is_empty(),
+        "[patch] fixture must resolve cleanly via cargo metadata --offline without warnings (#94 point 4), stderr={}",
+        String::from_utf8_lossy(&meta_check.stderr)
     );
     write_file(
         pws,
@@ -2000,21 +2084,22 @@ version = "0.1.0"
                 "packages": {
                     "domain": { "allowed_dependencies": [] },
                     "edge_store": { "allowed_dependencies": [] },
-                    "app": { "allowed_dependencies": ["domain", "edge_store"] }
+                    "extra_util": { "allowed_dependencies": [] },
+                    "app": { "allowed_dependencies": ["domain", "edge_store", "extra_util"] }
                 }
             }
         })
         .to_string(),
     );
-    let err_patch = run_gates(pws, ".chrono-harness/backend-gates.json", "boundaries").expect_err(
-        "workspace crate reached via [patch.crates-io] must fail when disallowed (#68 point 1)",
-    );
+    let err_patch = run_gates(pws, ".chrono-harness/backend-gates.json", "boundaries")
+        .expect_err("workspace crate reached via [patch] must fail when disallowed (#68 point 1)");
     assert!(
-        err_patch.contains("domain -> edge_store"),
-        "expected `domain -> edge_store`, got: {err_patch}"
+        err_patch.contains("domain -> edge_store")
+            && !err_patch.contains("resolved graph unavailable"),
+        "expected clean resolved `domain -> edge_store` without fallback warning (#94 point 4), got: {err_patch}"
     );
 
-    // Adjacent positive: allowing `domain -> edge_store` passes `[patch.crates-io]`, renamed, `workspace = true`,
+    // Adjacent positive: allowing `domain -> edge_store` passes `[patch]`, renamed, `workspace = true`,
     // plain `path`, and target-specific internal dependencies!
     write_file(
         pws,
@@ -2026,7 +2111,8 @@ version = "0.1.0"
                 "packages": {
                     "domain": { "allowed_dependencies": ["edge_store"] },
                     "edge_store": { "allowed_dependencies": [] },
-                    "app": { "allowed_dependencies": ["domain", "edge_store"] }
+                    "extra_util": { "allowed_dependencies": [] },
+                    "app": { "allowed_dependencies": ["domain", "edge_store", "extra_util"] }
                 }
             }
         })

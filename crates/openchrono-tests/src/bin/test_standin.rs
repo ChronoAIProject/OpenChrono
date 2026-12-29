@@ -746,14 +746,23 @@ fn run_ci_gh(cfg: &Value, args: &[String]) -> ExitCode {
         let ep = a1;
         let out_file = if ep.ends_with("/check-runs?per_page=100") {
             s.join("tag_check_runs.json")
-        } else if ep.ends_with("/git/ref/heads/main") {
+        } else if let Some((_, branch)) = ep.split_once("/git/ref/heads/") {
+            let safe_branch = branch.replace('/', "_");
             let marker = s.join("tip_read_once");
+            let recheck_branch = s.join(format!("recheck_tip_{safe_branch}.json"));
             let recheck = s.join("recheck_tip.json");
-            if marker.exists() && recheck.exists() {
+            let tip_branch = s.join(format!("tip_{safe_branch}.json"));
+            if marker.exists() && recheck_branch.exists() {
+                recheck_branch
+            } else if marker.exists() && recheck.exists() {
                 recheck
             } else {
                 let _ = fs::write(&marker, "");
-                s.join("tip.json")
+                if tip_branch.exists() {
+                    tip_branch
+                } else {
+                    s.join("tip.json")
+                }
             }
         } else if ep.contains("/actions/workflows/check.yml/runs") {
             if !head_sha.is_empty()

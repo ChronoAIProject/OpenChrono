@@ -1952,6 +1952,78 @@ fn interrupt_message_and_unchanged_checkout_exit_3_issue_29() {
         "No changes to check between candidate and comparison base."
     );
 
+    // 1b. `#94` point 4: passing `--base <sha>` on the CLI must be forwarded into `HarnessCheckContext.base`
+    //     so a runner report recorded against a different base commit (`head_sha` instead of `second_sha`) is refused!
+    git_in(
+        &repo_root,
+        &[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "Second commit",
+        ],
+    );
+    let second_sha = git_in(&repo_root, &["rev-parse", "HEAD"]);
+    assert_ne!(second_sha, head_sha);
+    let mut plan_c2 = plan_val.clone();
+    plan_c2["binding"]["candidate"] = json!(second_sha);
+    plan_c2["binding"]["base"] = json!(head_sha);
+    let plan_c2_bytes = serde_json::to_vec(&plan_c2).unwrap();
+    let mut state_c2 = state_val.clone();
+    state_c2["plan_original"]["length"] = json!(plan_c2_bytes.len());
+    state_c2["plan_original"]["sha256"] = json!(sha256_hex(&plan_c2_bytes));
+    let state_c2_bytes = serde_json::to_vec(&state_c2).unwrap();
+    let mut report_c2 = report_val.clone();
+    report_c2["request"]["candidate"] = json!(second_sha);
+    report_c2["request"]["observations"]["preparation"]["result"]["candidate"] = json!(second_sha);
+    report_c2["response"]["evidence"]["plan"] = plan_c2;
+    report_c2["response"]["evidence"]["candidate"] = json!(second_sha);
+    report_c2["response"]["evidence"]["operation_state"]["length"] = json!(state_c2_bytes.len());
+    report_c2["response"]["evidence"]["operation_state"]["sha256"] =
+        json!(sha256_hex(&state_c2_bytes));
+    fs::write(&p_plan, &plan_c2_bytes).unwrap();
+    fs::write(&p_state, &state_c2_bytes).unwrap();
+    fs::write(&p_report, serde_json::to_vec(&report_c2).unwrap()).unwrap();
+
+    // Matching `--base <head_sha>` aligns with `report.base == head_sha` (unverified empty delta -> exit 3):
+    let _ = fs::remove_file(repo_root.join(slot_rel));
+    let matching_base_out = Command::new(&bin)
+        .args(["check", "--base", &head_sha, "--json"])
+        .current_dir(&repo_root)
+        .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+        .env_remove("CHRONO_CHECK_SOURCE")
+        .output()
+        .unwrap();
+    assert_eq!(
+        matching_base_out.status.code(),
+        Some(3),
+        "matching --base must be accepted as empty delta, got: {}",
+        String::from_utf8_lossy(&matching_base_out.stdout)
+    );
+
+    // Mismatched `--base <second_sha>` while report recorded `base == head_sha` MUST fail (exit 1)!
+    // Remove `slot_rel` first so the report is fresh and ONLY `HarnessCheckContext.base` catches the mismatch!
+    let _ = fs::remove_file(repo_root.join(slot_rel));
+    let mismatched_base_out = Command::new(&bin)
+        .args(["check", "--base", &second_sha, "--json"])
+        .current_dir(&repo_root)
+        .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+        .env_remove("CHRONO_CHECK_SOURCE")
+        .output()
+        .unwrap();
+    assert_eq!(
+        mismatched_base_out.status.code(),
+        Some(1),
+        "mismatched --base must be refused (fails if `base: None` drops `--base`), got: {}",
+        String::from_utf8_lossy(&mismatched_base_out.stdout)
+    );
+
     // 2. Point 6: SIGINT while `openchrono check` is running must report
     //    "Interrupted. Rerun the checks." (never "Cannot start this check...")
     let ready_marker = stage_payloads.path().join("runner_started");

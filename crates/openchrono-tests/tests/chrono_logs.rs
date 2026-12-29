@@ -167,6 +167,29 @@ impl LogsHarness {
         for a in extra_args {
             cli_vec.push((*a).to_owned());
         }
+        let mut raw_start_opt: Option<String> = None;
+        let mut raw_end_opt: Option<String> = None;
+        let mut arg_i = 0usize;
+        while arg_i < cli_vec.len() {
+            if cli_vec[arg_i] == "--start" {
+                raw_start_opt = cli_vec.get(arg_i + 1).cloned();
+                arg_i += 2;
+                continue;
+            }
+            if let Some(v) = cli_vec[arg_i].strip_prefix("--start=") {
+                raw_start_opt = Some(v.to_owned());
+            } else if cli_vec[arg_i] == "--end" {
+                raw_end_opt = cli_vec.get(arg_i + 1).cloned();
+                arg_i += 2;
+                continue;
+            } else if let Some(v) = cli_vec[arg_i].strip_prefix("--end=") {
+                raw_end_opt = Some(v.to_owned());
+            }
+            arg_i += 1;
+        }
+        let expected_start_enc = raw_start_opt.map(|s| s.replace(':', "%3A"));
+        let expected_end_enc = raw_end_opt.map(|s| s.replace(':', "%3A"));
+
         let parsed = match parse_cli_args(&cli_vec) {
             CliOutcome::Parsed(p) => p,
             CliOutcome::UsageError => {
@@ -250,6 +273,26 @@ impl LogsHarness {
                     account_clone.clone()
                 } else if path.contains("/telemetry/logs?") {
                     let (_, query) = path.split_once('?').expect("history query string");
+                    let req_start = query
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("start="))
+                        .expect("history query must include start=");
+                    let req_end = query
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("end="))
+                        .expect("history query must include end=");
+                    if let Some(exp_s) = expected_start_enc.as_deref() {
+                        assert_eq!(
+                            req_start, exp_s,
+                            "history request must send exact `start` parameter, got: {path}"
+                        );
+                    }
+                    if let Some(exp_e) = expected_end_enc.as_deref() {
+                        assert_eq!(
+                            req_end, exp_e,
+                            "history request must send exact `end` parameter (distinct from `start`), got: {path}"
+                        );
+                    }
                     let req_limit: i64 = query
                         .split('&')
                         .find_map(|kv| kv.strip_prefix("limit="))

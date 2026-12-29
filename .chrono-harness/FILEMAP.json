@@ -1266,6 +1266,18 @@
       ]
     },
     {
+      "path": "evals/spec-v2.json",
+      "owner": "openchrono-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
       "path": "evals/spec.json",
       "owner": "openchrono-tests",
       "surface": "test",

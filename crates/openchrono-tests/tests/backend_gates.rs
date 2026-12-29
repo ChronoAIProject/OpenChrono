@@ -4452,6 +4452,12 @@ pub fn allowed(units: u8) -> (ok: bool)
 {
     units >= 1
 }
+
+pub fn plan(units: u8) -> (out: Option<u32>)
+    ensures out == (if units >= 1 { Some(units as u32) } else { None }),
+{
+    if units >= 1 { Some(units as u32) } else { None }
+}
 }
 "#,
     );
@@ -4461,6 +4467,7 @@ pub fn allowed(units: u8) -> (ok: bool)
         r#"pub fn reserve_units(_balance: u32, _qty: u32) -> Option<u32> { Some(0) }
 pub fn has_value<T>(_item: Option<T>) -> bool { true }
 pub fn allowed(_units: u8) -> bool { true }
+pub fn plan(_units: u8) -> Option<u32> { Some(0) }
 pub struct OtherType;
 impl OtherType {
     pub fn admit(_v: u8) -> bool { true }
@@ -4514,6 +4521,10 @@ fn respond(ok: bool) -> String {{
     if ok {{ "ok".to_owned() }} else {{ "no".to_owned() }}
 }}
 
+fn say(v: u32) -> String {{
+    v.to_string()
+}}
+
 // verus-boundary {dummy_sha} Checks capacity and delegates reservation to policy::reserve_units.
 pub fn handle_reserve(balance: u32, qty: u32) -> Option<u32> {{
     policy::reserve_units(balance, qty)
@@ -4538,6 +4549,50 @@ pub fn idiomatic_shadow(units: u8) -> String {{
     respond(allowed)
 }}
 
+// verus-boundary {dummy_sha} Checks optional plan via policy::plan in `if let` and formats it.
+pub fn if_let_rhs_call(units: u8) -> String {{
+    use policy::plan;
+    if let Some(plan) = plan(units) {{ say(plan) }} else {{ String::new() }}
+}}
+
+// verus-boundary {dummy_sha} Iterates remaining units via policy::plan in `while let` and sums steps.
+pub fn while_let_rhs_call(mut units: u8) -> u32 {{
+    use policy::plan;
+    let mut n = 0;
+    while let Some(plan) = plan(units) {{
+        n += plan;
+        units = units.saturating_sub(1);
+    }}
+    n
+}}
+
+// verus-boundary {dummy_sha} Iterates filtered rows via policy::plan in `for` and formats results.
+pub fn for_iter_rhs_call(rows: Vec<u8>) -> String {{
+    use policy::plan;
+    let mut s = String::new();
+    for plan in rows.into_iter().filter_map(plan) {{
+        s += &say(plan);
+    }}
+    s
+}}
+
+// verus-boundary {dummy_sha} Counts active rows and delegates unit check to policy::allowed after closure scope ends.
+pub fn after_closure_param_scope(rows: &[bool], units: u8) -> String {{
+    use policy::allowed;
+    let _n = rows.iter().filter(|allowed| **allowed).count();
+    respond(allowed(units))
+}}
+
+// verus-boundary {dummy_sha} Logs inner block local and delegates unit check to policy::allowed after block scope ends.
+pub fn after_inner_block_let_scope(units: u8) -> String {{
+    use policy::allowed;
+    {{
+        let allowed = units >= 2;
+        let _ = format!("{{allowed}}");
+    }}
+    respond(allowed(units))
+}}
+
 // verus-boundary {dummy_sha} mechanical: Writes the header only when the buffer is nonempty.
 pub fn write_header_if_nonempty(buf: &[u8], out: &mut Vec<u8>) {{
     if !buf.is_empty() {{
@@ -4553,11 +4608,11 @@ pub fn write_header_if_nonempty(buf: &[u8], out: &mut Vec<u8>) {{
         "boundary-flow",
     )
     .unwrap_or_else(|e| {
-        panic!("all three #92 point 1 spellings and mechanical write reason must pass: {e}")
+        panic!("all #92 point 1 spellings, PR #95 scoped bindings, and mechanical write reason must pass: {e}")
     });
     assert_eq!(
         ok_p1.results["boundary_flow"]["boundary_functions_checked"],
-        5
+        10
     );
 
     // Point 1 (negative): calling a different function with the same name (`other::reserve_units`,
@@ -4619,6 +4674,24 @@ pub fn write_header_if_nonempty(buf: &[u8], out: &mut Vec<u8>) {{
             "param_passed_to_fn",
             format!(
                 "pub mod money;\npub mod other;\npub mod sample_policy;\nfn respond(ok: bool) -> String {{ if ok {{ \"y\".into() }} else {{ \"n\".into() }} }}\n// verus-boundary {dummy_sha} Reads the flag and delegates approval to sample_policy::allowed.\npub fn handle(units: u8, allowed: bool) -> String {{\n    let _ = units >= 2;\n    respond(allowed)\n}}\n"
+            ),
+        ),
+        (
+            "if_let_body_local_passed_to_fn",
+            format!(
+                "pub mod money;\npub mod other;\npub mod sample_policy;\nfn respond(ok: bool) -> String {{ if ok {{ \"y\".into() }} else {{ \"n\".into() }} }}\n// verus-boundary {dummy_sha} Reads optional flag and delegates approval to sample_policy::allowed.\npub fn handle(flag: Option<bool>) -> String {{\n    if let Some(allowed) = flag {{ respond(allowed) }} else {{ String::new() }}\n}}\n"
+            ),
+        ),
+        (
+            "for_body_local_passed_to_fn",
+            format!(
+                "pub mod money;\npub mod other;\npub mod sample_policy;\nfn respond(ok: bool) -> String {{ if ok {{ \"y\".into() }} else {{ \"n\".into() }} }}\n// verus-boundary {dummy_sha} Iterates flags and delegates approval to sample_policy::allowed.\npub fn handle(flags: Vec<bool>) -> String {{\n    let mut out = String::new();\n    for allowed in flags {{ out += &respond(allowed); }}\n    out\n}}\n"
+            ),
+        ),
+        (
+            "closure_param_passed_to_fn",
+            format!(
+                "pub mod money;\npub mod other;\npub mod sample_policy;\nfn respond(ok: bool) -> String {{ if ok {{ \"y\".into() }} else {{ \"n\".into() }} }}\n// verus-boundary {dummy_sha} Maps flags and delegates approval to sample_policy::allowed.\npub fn handle(flags: Vec<bool>) -> Vec<String> {{\n    flags.into_iter().map(|allowed| respond(allowed)).collect()\n}}\n"
             ),
         ),
     ] {

@@ -1272,7 +1272,7 @@ fn parse_nextest_start_line(raw_line: &str) -> Option<String> {
     None
 }
 
-// verus-boundary 46b93077e3a7fbb16e5820aa1ee3c90a968f3282311d8111bf66f5da403c3c00 mechanical: parses `cargo nextest` `PASS`, `FAIL`, `TIMEOUT`, `TRY <n> PASS/FAIL/TIMEOUT`, and `FLAKY <k>/<n>` status lines at valid indentation columns into `(is_pass, is_try_or_flaky, instance_key, test_name)`.
+// verus-boundary e168556fa35328f00d4b5bed00f60fa9d0b946933d57af150959bdad927ffafc mechanical: parses `cargo nextest` `PASS`, `LEAK`, `FAIL`, `FAIL + LEAK`, `LEAK-FAIL`, `TIMEOUT`, `ABORT`, `XFAIL`, `SIG*`, `TRY <n> ...`, and `FLAKY <k>/<n>` status lines at valid indentation columns into `(is_pass, is_try_or_flaky, instance_key, test_name)`.
 fn parse_nextest_status_line(raw_line: &str) -> Option<(bool, bool, String, String)> {
     let lead = raw_line.bytes().take_while(|&b| b == b' ').count();
     let trimmed = &raw_line[lead..];
@@ -1281,7 +1281,23 @@ fn parse_nextest_status_line(raw_line: &str) -> Option<(bool, bool, String, Stri
             let (inst, name) = parse_nextest_instance_and_test(after)?;
             return Some((true, false, inst, name));
         }
+        if let Some(after) = trimmed.strip_prefix("LEAK [") {
+            let (inst, name) = parse_nextest_instance_and_test(after)?;
+            return Some((true, false, inst, name));
+        }
         if let Some(after) = trimmed.strip_prefix("FAIL [") {
+            let (inst, name) = parse_nextest_instance_and_test(after)?;
+            return Some((false, false, inst, name));
+        }
+    }
+    if lead == 0 || lead == 1 {
+        if let Some(after) = trimmed.strip_prefix("FAIL + LEAK [") {
+            let (inst, name) = parse_nextest_instance_and_test(after)?;
+            return Some((false, false, inst, name));
+        }
+    }
+    if lead == 0 || lead == 3 {
+        if let Some(after) = trimmed.strip_prefix("LEAK-FAIL [") {
             let (inst, name) = parse_nextest_instance_and_test(after)?;
             return Some((false, false, inst, name));
         }
@@ -1292,21 +1308,49 @@ fn parse_nextest_status_line(raw_line: &str) -> Option<(bool, bool, String, Stri
             return Some((false, false, inst, name));
         }
     }
+    if lead == 0 || lead == 7 {
+        if let Some(after) = trimmed.strip_prefix("ABORT [") {
+            let (inst, name) = parse_nextest_instance_and_test(after)?;
+            return Some((false, false, inst, name));
+        }
+        if let Some(after) = trimmed.strip_prefix("XFAIL [") {
+            let (inst, name) = parse_nextest_instance_and_test(after)?;
+            return Some((false, false, inst, name));
+        }
+    }
+    if let Some((status, after)) = trimmed.split_once(" [") {
+        if status.starts_with("SIG")
+            && status.len() >= 5
+            && status.len() <= 9
+            && status
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() && !b.is_ascii_lowercase())
+            && (lead == 0 || (lead != 4 && lead + status.len() == 12))
+        {
+            let (inst, name) = parse_nextest_instance_and_test(after)?;
+            return Some((false, false, inst, name));
+        }
+    }
     if lead <= 3 {
         if let Some(after_try) = trimmed.strip_prefix("TRY ") {
             if let Some((num_str, rest)) = after_try.split_once(' ') {
                 if !num_str.is_empty() && num_str.bytes().all(|b| b.is_ascii_digit()) {
-                    if let Some(after) = rest.strip_prefix("PASS [") {
-                        let (inst, name) = parse_nextest_instance_and_test(after)?;
-                        return Some((true, true, inst, name));
-                    }
-                    if let Some(after) = rest.strip_prefix("FAIL [") {
-                        let (inst, name) = parse_nextest_instance_and_test(after)?;
-                        return Some((false, true, inst, name));
-                    }
-                    if let Some(after) = rest.strip_prefix("TIMEOUT [") {
-                        let (inst, name) = parse_nextest_instance_and_test(after)?;
-                        return Some((false, true, inst, name));
+                    if let Some((label, after)) = rest.split_once(" [") {
+                        if !label.is_empty()
+                            && label.len() <= 11
+                            && label != "START"
+                            && label.bytes().all(|b| {
+                                b.is_ascii_uppercase()
+                                    || b.is_ascii_digit()
+                                    || b == b'+'
+                                    || b == b'-'
+                                    || b == b' '
+                            })
+                        {
+                            let (inst, name) = parse_nextest_instance_and_test(after)?;
+                            let is_pass = matches!(label, "PASS" | "LEAK" | "TMPASS");
+                            return Some((is_pass, true, inst, name));
+                        }
                     }
                 }
             }
@@ -1329,7 +1373,7 @@ fn parse_nextest_status_line(raw_line: &str) -> Option<(bool, bool, String, Stri
     None
 }
 
-// verus-boundary 8c199fc697c7ab74723a506a2ba774a79fc8555489b83dbfe6cad7169425ea23 mechanical: scans a single stdout or stderr stream from Cargo `libtest` (normal, `--quiet`, `--doc`, and `#[should_panic]`) or `cargo nextest` (indented status lines, `TRY` retries, and `Summary`) while ignoring captured or `--no-capture` spoofed test output.
+// verus-boundary 7b449daa0dcb83734add6c98966b3c2c0081a75be23b2b92f42a9582aed07418 mechanical: scans a single stdout or stderr stream from Cargo `libtest` (normal, `--quiet`, `--doc`, and `#[should_panic]`) or `cargo nextest` (indented status lines including `LEAK`, `TRY` retries, and `Summary`) while ignoring captured or `--no-capture` spoofed test output.
 fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
     let mut in_failures_region = false;
     let mut in_captured_stdout = false;
@@ -1362,7 +1406,10 @@ fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
                 || raw_line.starts_with("  Canceling ")
                 || parse_nextest_start_line(raw_line).is_some()
                 || parse_nextest_status_line(raw_line).is_some_and(|(is_pass, is_try, _, _)| {
-                    is_try || (is_pass && raw_line.starts_with("        PASS ["))
+                    is_try
+                        || (is_pass
+                            && (raw_line.starts_with("        PASS [")
+                                || raw_line.starts_with("        LEAK [")))
                 });
             if exits_capture {
                 in_nextest_capture = false;

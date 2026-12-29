@@ -3690,10 +3690,26 @@ fn leftover_gitignored_legacy_driver_and_merge_conflict_give_right_refusals_issu
         ],
     );
 
-    let _ = Command::new("git")
-        .args(["-C", mroot.to_str().unwrap(), "merge", "side"])
+    let merge_attempt = Command::new("git")
+        .args([
+            "-C",
+            mroot.to_str().unwrap(),
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=test@example.invalid",
+            "merge",
+            "--no-gpg-sign",
+            "side",
+        ])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
         .unwrap();
+    assert!(
+        !merge_attempt.status.success(),
+        "conflicting merge must exit non-zero"
+    );
     let ls_v = git_in(&mroot, &["ls-files", "-v", "--", "conflict.txt"]);
     assert!(
         ls_v.starts_with("M "),

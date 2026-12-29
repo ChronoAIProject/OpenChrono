@@ -731,6 +731,12 @@ fn run_ci_gh(cfg: &Value, args: &[String]) -> ExitCode {
             eprintln!("workflow dispatch denied");
             return ExitCode::from(1);
         }
+        let mut all_log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(s.join("workflow_run_all.log"))
+            .unwrap();
+        let _ = writeln!(all_log, "{}", joined.trim());
         fs::write(s.join("workflow_run.args"), joined).unwrap();
         return ExitCode::SUCCESS;
     }
@@ -748,15 +754,17 @@ fn run_ci_gh(cfg: &Value, args: &[String]) -> ExitCode {
             s.join("tag_check_runs.json")
         } else if let Some((_, branch)) = ep.split_once("/git/ref/heads/") {
             let safe_branch = branch.replace('/', "_");
+            let branch_marker = s.join(format!("tip_read_once_{safe_branch}"));
             let marker = s.join("tip_read_once");
             let recheck_branch = s.join(format!("recheck_tip_{safe_branch}.json"));
             let recheck = s.join("recheck_tip.json");
             let tip_branch = s.join(format!("tip_{safe_branch}.json"));
-            if marker.exists() && recheck_branch.exists() {
+            if branch_marker.exists() && recheck_branch.exists() {
                 recheck_branch
             } else if marker.exists() && recheck.exists() {
                 recheck
             } else {
+                let _ = fs::write(&branch_marker, "");
                 let _ = fs::write(&marker, "");
                 if tip_branch.exists() {
                     tip_branch
@@ -765,7 +773,15 @@ fn run_ci_gh(cfg: &Value, args: &[String]) -> ExitCode {
                 }
             }
         } else if ep.contains("/actions/workflows/check.yml/runs") {
-            if !head_sha.is_empty()
+            let q_sha = ep
+                .split("head_sha=")
+                .nth(1)
+                .and_then(|rest| rest.split('&').next())
+                .unwrap_or("");
+            let per_sha_wf = s.join(format!("wf_runs_{q_sha}.json"));
+            if !q_sha.is_empty() && per_sha_wf.exists() {
+                per_sha_wf
+            } else if !head_sha.is_empty()
                 && ep.contains(&format!("head_sha={head_sha}"))
                 && s.join("head_wf_runs.json").exists()
             {
@@ -776,25 +792,45 @@ fn run_ci_gh(cfg: &Value, args: &[String]) -> ExitCode {
                 s.join("wf_runs.json")
             }
         } else if ep.contains("/check-runs?check_name=check") {
-            s.join("commit_checks.json")
+            let c_sha = ep
+                .split("/commits/")
+                .nth(1)
+                .and_then(|rest| rest.split('/').next())
+                .unwrap_or("");
+            let per_sha_chk = s.join(format!("commit_checks_{c_sha}.json"));
+            if !c_sha.is_empty() && per_sha_chk.exists() {
+                per_sha_chk
+            } else {
+                s.join("commit_checks.json")
+            }
         } else if ep.contains("/commits/") && ep.ends_with("/pulls") {
             s.join("commit_pulls.json")
-        } else if ep.contains("/pulls/") {
-            let marker = s.join("pr_polled_once");
-            let pr_first = s.join("pr_first.json");
-            if !marker.exists() && pr_first.exists() {
-                let _ = fs::write(&marker, "");
-                pr_first
+        } else if let Some((_, pr_num)) = ep.split_once("/pulls/") {
+            let per_pr = s.join(format!("pr_{pr_num}.json"));
+            if per_pr.exists() {
+                per_pr
             } else {
-                s.join("pr.json")
+                let marker = s.join("pr_polled_once");
+                let pr_first = s.join("pr_first.json");
+                if !marker.exists() && pr_first.exists() {
+                    let _ = fs::write(&marker, "");
+                    pr_first
+                } else {
+                    s.join("pr.json")
+                }
             }
         } else if !newer_sha.is_empty()
             && ep.ends_with(&format!("/commits/{newer_sha}"))
             && s.join("newer_commit.json").exists()
         {
             s.join("newer_commit.json")
-        } else if ep.contains("/commits/") {
-            s.join("commit.json")
+        } else if let Some((_, c_sha)) = ep.rsplit_once("/commits/") {
+            let per_sha_commit = s.join(format!("commit_{c_sha}.json"));
+            if per_sha_commit.exists() {
+                per_sha_commit
+            } else {
+                s.join("commit.json")
+            }
         } else {
             return ExitCode::from(1);
         };

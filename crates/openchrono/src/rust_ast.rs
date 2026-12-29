@@ -946,7 +946,15 @@ fn with_function_body_imports(
     merged
 }
 
-// verus-boundary 81cdcdddc40f38ca111c0b27582675ccbad8ce14aa732ef5a9587e26575c1889 mechanical: strips leading `crate::`, `self::`, and `super::` relative module prefixes from a normalized Rust path.
+// verus-boundary 3afcf3c34a0fb2bbc22b6ce8caa8a1884dd27a2a4ab764878dc86760c44fe5b2 mechanical: checks whether a normalized Rust path begins with a crate- or module-anchored prefix (`crate::`, `self::`, `super::`, or `::`).
+fn has_rel_crate_prefix(path: &str) -> bool {
+    path.starts_with("crate::")
+        || path.starts_with("self::")
+        || path.starts_with("super::")
+        || path.starts_with("::")
+}
+
+// verus-boundary 63542326527e21f3c1c9b114e500a324c5b5b36d960aaecbc6b344b6ad70551c mechanical: strips leading `crate::`, `self::`, `super::`, and `::` prefixes from a normalized Rust path.
 fn strip_rel_crate_prefixes(mut path: &str) -> &str {
     loop {
         if let Some(rest) = path.strip_prefix("crate::") {
@@ -954,6 +962,8 @@ fn strip_rel_crate_prefixes(mut path: &str) -> &str {
         } else if let Some(rest) = path.strip_prefix("self::") {
             path = rest;
         } else if let Some(rest) = path.strip_prefix("super::") {
+            path = rest;
+        } else if let Some(rest) = path.strip_prefix("::") {
             path = rest;
         } else {
             return path;
@@ -969,7 +979,7 @@ fn path_ends_with_segments(full_path: &str, suffix: &str) -> bool {
             && full_path[..full_path.len() - suffix.len()].ends_with("::"))
 }
 
-// verus-boundary 6b38df525a96d9bf0deb9be6483669caccb41ef495e48408a4b5a7a50944e895 mechanical: resolves a raw reason or callee path in the current lexical scope by stripping generic turbofish arguments, substituting `Self` inside `impl` blocks, expanding chained `use` aliases/imports, and normalizing relative `crate::`/`self::`/`super::` prefixes.
+// verus-boundary 82eae57ab0501fd6959c6f15e8840690ad0491334df886c7bceff79795f641d7 mechanical: normalizes and resolves a raw reason or callee path in the current lexical scope by stripping generic turbofish arguments, substituting `Self` inside `impl` blocks, keeping `crate::`/`self::`/`super::` paths and import targets unexpanded across local aliases, and iterating over unanchored `use` aliases/imports.
 fn resolve_path_in_scope(
     raw_path: &str,
     self_type: Option<&str>,
@@ -983,43 +993,58 @@ fn resolve_path_in_scope(
             norm = format!("{st}::{rest}");
         }
     }
-    let mut current = BTreeSet::new();
-    current.insert(strip_rel_crate_prefixes(&norm).to_owned());
+    let initial_anchored = has_rel_crate_prefix(&norm);
+    let mut current: BTreeSet<(String, bool)> = BTreeSet::new();
+    current.insert((strip_rel_crate_prefixes(&norm).to_owned(), initial_anchored));
     for _ in 0..4 {
-        let mut next = BTreeSet::new();
+        let mut next: BTreeSet<(String, bool)> = BTreeSet::new();
         let mut changed = false;
-        for item in &current {
+        for (item, anchored) in &current {
+            if *anchored {
+                next.insert((item.clone(), true));
+                continue;
+            }
             if let Some((first_seg, rest)) = item.split_once("::") {
                 if let Some(targets) = import_ctx.short_to_paths.get(first_seg) {
                     let self_prefix = format!("{first_seg}::");
                     for target_prefix in targets {
                         let norm_target = normalize_callee_path(target_prefix);
+                        let target_anchored = has_rel_crate_prefix(&norm_target);
                         let clean_target = strip_rel_crate_prefixes(&norm_target);
-                        if clean_target == first_seg || clean_target.starts_with(&self_prefix) {
-                            next.insert(item.clone());
+                        if !target_anchored
+                            && (clean_target == first_seg || clean_target.starts_with(&self_prefix))
+                        {
+                            next.insert((item.clone(), true));
                         } else {
                             let joined = normalize_callee_path(&format!("{clean_target}::{rest}"));
                             let stripped = strip_rel_crate_prefixes(&joined).to_owned();
-                            if &stripped != item {
+                            let next_pair = (stripped, target_anchored);
+                            if next_pair.0 != *item || next_pair.1 != *anchored {
                                 changed = true;
                             }
-                            next.insert(stripped);
+                            next.insert(next_pair);
                         }
                     }
                 } else {
-                    next.insert(item.clone());
+                    next.insert((item.clone(), true));
                 }
             } else if let Some(targets) = import_ctx.short_to_paths.get(item) {
                 for imp in targets {
                     let cleaned = normalize_callee_path(imp);
+                    let target_anchored = has_rel_crate_prefix(&cleaned);
                     let stripped = strip_rel_crate_prefixes(&cleaned).to_owned();
-                    if &stripped != item {
-                        changed = true;
+                    if !target_anchored && stripped == *item {
+                        next.insert((item.clone(), true));
+                    } else {
+                        let next_pair = (stripped, target_anchored);
+                        if next_pair.0 != *item || next_pair.1 != *anchored {
+                            changed = true;
+                        }
+                        next.insert(next_pair);
                     }
-                    next.insert(stripped);
                 }
             } else {
-                next.insert(item.clone());
+                next.insert((item.clone(), true));
             }
         }
         current = next;
@@ -1027,7 +1052,7 @@ fn resolve_path_in_scope(
             break;
         }
     }
-    current
+    current.into_iter().map(|(p, _)| p).collect()
 }
 
 // verus-boundary 22402285618d20af4a1a47d1ed336fb15e360a6391f241d6665c28b7bd19f764 mechanical: extracts and normalizes the implementing type path from an `impl_item` node (stripping references, `mut`/`dyn` keywords, lifetimes, and generic `<...>` parameters).

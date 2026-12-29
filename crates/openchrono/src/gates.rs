@@ -1212,9 +1212,9 @@ fn test_name_matches_expected(actual_name: &str, expect_test: &str) -> bool {
     is_expected_test_name_match(actual_name.trim(), expect_test.trim())
 }
 
-// verus-boundary a1bf2da48804922742b4df36f54813bbc7303907063f492c2a27122dc6449935 mechanical: tokenizes a custom test-runner line into complete Unicode Rust path tokens (`alphanumeric`, `_`, and paired `::`, terminating tokens at any single `:`) and checks whether any token matches `expect_test`.
-fn custom_line_mentions_test_name(line: &str, expect_test: &str) -> bool {
-    let bytes = line.as_bytes();
+// verus-boundary d1784c5344b0c63f718909e7d977535c39b3eda2ce1c90ce3242eec9d9bba03a mechanical: tokenizes a custom test-runner line segment up to its first single `:` (preserving paired `::` Rust path separators) and checks whether any token before that colon matches `expect_test`.
+fn segment_mentions_test_name_before_colon(segment: &str, expect_test: &str) -> (bool, bool) {
+    let bytes = segment.as_bytes();
     let mut idx = 0usize;
     let mut tok_start: Option<usize> = None;
     while idx < bytes.len() {
@@ -1227,34 +1227,51 @@ fn custom_line_mentions_test_name(line: &str, expect_test: &str) -> bool {
                 continue;
             }
             if let Some(s) = tok_start.take() {
-                let tok = line[s..idx].trim_matches(':');
+                let tok = segment[s..idx].trim_matches(':');
                 if !tok.is_empty() && test_name_matches_expected(tok, expect_test) {
-                    return true;
+                    return (true, true);
                 }
             }
-            idx += 1;
-            continue;
+            return (false, true);
         }
-        let ch = line[idx..].chars().next().unwrap_or('\0');
+        let ch = segment[idx..].chars().next().unwrap_or('\0');
         if ch.is_alphanumeric() || ch == '_' {
             if tok_start.is_none() {
                 tok_start = Some(idx);
             }
         } else if let Some(s) = tok_start.take() {
-            let tok = line[s..idx].trim_matches(':');
+            let tok = segment[s..idx].trim_matches(':');
             if !tok.is_empty() && test_name_matches_expected(tok, expect_test) {
-                return true;
+                return (true, false);
             }
         }
         idx += ch.len_utf8().max(1);
     }
     if let Some(s) = tok_start {
-        let tok = line[s..].trim_matches(':');
+        let tok = segment[s..].trim_matches(':');
         if !tok.is_empty() && test_name_matches_expected(tok, expect_test) {
-            return true;
+            return (true, false);
         }
     }
-    false
+    (false, false)
+}
+
+// verus-boundary e81c84f97a2f016eb41d698d06c9a593059fff0817dc2374e17c27e80b935979 mechanical: splits a custom test-runner failure line around `pattern` and checks only the portion before the first single `:` outside `pattern` for a complete Rust path token matching `expect_test`.
+fn custom_line_mentions_test_name(line: &str, pattern: &str, expect_test: &str) -> bool {
+    let Some(pat_idx) = line.find(pattern) else {
+        return false;
+    };
+    let (before_matched, before_saw_colon) =
+        segment_mentions_test_name_before_colon(&line[..pat_idx], expect_test);
+    if before_matched {
+        return true;
+    }
+    if before_saw_colon {
+        return false;
+    }
+    let after = &line[pat_idx + pattern.len()..];
+    let (after_matched, _) = segment_mentions_test_name_before_colon(after, expect_test);
+    after_matched
 }
 
 #[derive(Default)]
@@ -1733,7 +1750,7 @@ fn inspect_baseline_named_test_passed(
     }
 }
 
-// verus-boundary 198eb7525c3a728ddf6a5eda1af0eadfc1260faf7a23dc25a5b35b501fec987a mechanical: inspects Cargo or custom test-runner output to reject compiler errors, detect whether the exact named `expect_test` timed out, and check whether the exact named `expect_test` failed assertions.
+// verus-boundary 12d873624278074ef822ab9eb53156e44f5aa6c1aa4662681ab284fcc69a8dc5 mechanical: inspects Cargo or custom test-runner output to reject compiler errors, detect whether the exact named `expect_test` timed out, and check whether the exact named `expect_test` failed assertions.
 fn inspect_mutant_test_output(
     is_cargo_runner: bool,
     custom_failure_pattern: Option<&str>,
@@ -1768,7 +1785,7 @@ fn inspect_mutant_test_output(
         let runner_confirmed = combined.lines().any(|line| line.contains(pattern));
         let named_failed = runner_confirmed
             && combined.lines().any(|line| {
-                line.contains(pattern) && custom_line_mentions_test_name(line, expect_test)
+                line.contains(pattern) && custom_line_mentions_test_name(line, pattern, expect_test)
             });
         (false, runner_confirmed, named_failed)
     } else {

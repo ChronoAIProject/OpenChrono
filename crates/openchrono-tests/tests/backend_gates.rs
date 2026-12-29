@@ -5432,3 +5432,349 @@ fn main() {
         "real Cargo warning must still be flagged by has_unexpected_cargo_stderr (#98 point 2), got: {warn_stderr:?}"
     );
 }
+
+#[test]
+fn issue_102_anchored_crate_aliases_and_custom_runner_colon_messages() {
+    let sha = "e".repeat(64);
+
+    // --- Point 1: `crate::`, `self::`, and `super::` paths in `<reason>` or in `use` targets
+    //     must NEVER be re-expanded through local `use ... as ...` aliases! ---
+    let p1_tmp = tempfile::tempdir().unwrap();
+    let p1_dir = p1_tmp.path();
+    write_file(
+        p1_dir,
+        "Cargo.toml",
+        r#"[package]
+name = "alias-anchor-demo"
+version = "0.1.0"
+edition = "2021"
+"#,
+    );
+    write_file(
+        p1_dir,
+        "src/policy.rs",
+        r#"vstd::prelude::verus! {
+pub fn allowed(age: u8) -> (ok: bool)
+    ensures ok == (age >= 18),
+{
+    age >= 18
+}
+}
+"#,
+    );
+    write_file(
+        p1_dir,
+        "src/legacy.rs",
+        r#"pub fn allowed(age: u8) -> bool {
+    age >= 1
+}
+"#,
+    );
+    write_file(
+        p1_dir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/lib.rs"]
+            }
+        })
+        .to_string(),
+    );
+
+    // 1a. Exact reproducer from #102 point 1:
+    //     `use crate::legacy as policy;` + reason `crate::policy::allowed` + call `policy::allowed(age)` -> MUST FAIL!
+    write_file(
+        p1_dir,
+        "src/lib.rs",
+        &format!(
+            r#"pub mod legacy;
+pub mod policy;
+
+use crate::legacy as policy_alias_check;
+use crate::legacy as policy;
+
+// verus-boundary {sha} Reads age and delegates admission to crate::policy::allowed.
+pub fn admit(age: u8) -> bool {{
+    let _ = policy_alias_check::allowed;
+    policy::allowed(age)
+}}
+"#
+        ),
+    );
+    let err_crate_alias = run_gates(
+        p1_dir,
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect_err("use crate::legacy as policy calling policy::allowed must NOT satisfy crate::policy::allowed (#102 point 1)");
+    assert!(
+        err_crate_alias.contains("admit") && err_crate_alias.contains("allowed"),
+        "expected refusal naming admit/allowed, got: {err_crate_alias}"
+    );
+
+    // 1b. `self::` and `super::` paths in `<reason>` must also NOT expand through local aliases!
+    write_file(
+        p1_dir,
+        "src/lib.rs",
+        &format!(
+            r#"pub mod legacy;
+pub mod policy;
+
+mod sub {{
+    use super::legacy as policy;
+
+    // verus-boundary {sha} Reads age and delegates admission to super::policy::allowed.
+    pub fn admit_super(age: u8) -> bool {{
+        policy::allowed(age)
+    }}
+}}
+"#
+        ),
+    );
+    let err_super = run_gates(
+        p1_dir,
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect_err("super::policy::allowed in reason must not expand through local alias `use super::legacy as policy` (#102 point 1)");
+    assert!(
+        err_super.contains("admit_super") && err_super.contains("allowed"),
+        "expected admit_super/allowed refusal, got: {err_super}"
+    );
+
+    write_file(
+        p1_dir,
+        "src/lib.rs",
+        &format!(
+            r#"pub mod legacy;
+pub mod policy;
+
+use self::legacy as policy_local;
+
+mod inner {{
+    pub mod policy {{
+        pub fn dummy() {{}}
+    }}
+    pub mod legacy {{
+        pub fn allowed(age: u8) -> bool {{ age > 0 }}
+    }}
+    use self::legacy as policy;
+
+    // verus-boundary {sha} Reads age and delegates admission to self::policy::allowed.
+    pub fn admit_self(age: u8) -> bool {{
+        policy::allowed(age)
+    }}
+}}
+"#
+        ),
+    );
+    let err_self = run_gates(
+        p1_dir,
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect_err("self::policy::allowed in reason must not expand through local alias `use self::legacy as policy` (#102 point 1)");
+    assert!(
+        err_self.contains("admit_self") && err_self.contains("allowed"),
+        "expected admit_self/allowed refusal, got: {err_self}"
+    );
+
+    // 1c. Second sentence of #102 point 1: an import TARGET that starts with `crate::`, `self::`, or `super::`
+    //     does NOT depend on another local alias in the same file (`use crate::policy as legacy; use crate::legacy as adm;`)!
+    write_file(
+        p1_dir,
+        "src/lib.rs",
+        &format!(
+            r#"pub mod legacy;
+pub mod policy;
+
+use crate::policy as legacy;
+use crate::legacy as adm;
+
+// verus-boundary {sha} Reads age and delegates admission to crate::policy::allowed.
+pub fn admit(age: u8) -> bool {{
+    let _ = legacy::allowed;
+    adm::allowed(age)
+}}
+"#
+        ),
+    );
+    let err_target_anchor = run_gates(
+        p1_dir,
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect_err("anchored import target `use crate::legacy as adm` must not chain into `use crate::policy as legacy` (#102 point 1)");
+    assert!(
+        err_target_anchor.contains("admit") && err_target_anchor.contains("allowed"),
+        "expected admit/allowed refusal on anchored import target, got: {err_target_anchor}"
+    );
+
+    // 1d. Valid aliases from #92 and PR #95 (`use crate::policy as adm;`, `use crate::policy::allowed as check;`,
+    //     and chained local alias `use crate::policy as adm; use adm::allowed;`) must STILL PASS!
+    write_file(
+        p1_dir,
+        "src/lib.rs",
+        &format!(
+            r#"pub mod legacy;
+pub mod policy;
+
+pub mod via_mod_alias {{
+    use crate::policy as adm;
+
+    // verus-boundary {sha} Reads age and delegates admission to crate::policy::allowed.
+    pub fn admit_mod(age: u8) -> bool {{
+        adm::allowed(age)
+    }}
+}}
+
+pub mod via_fn_alias {{
+    use crate::policy::allowed as check;
+
+    // verus-boundary {sha} Reads age and delegates admission to policy::allowed.
+    pub fn admit_fn(age: u8) -> bool {{
+        check(age)
+    }}
+}}
+
+pub mod via_chained_local_alias {{
+    use crate::policy as adm;
+    use adm::allowed;
+
+    // verus-boundary {sha} Reads age and delegates admission to adm::allowed.
+    pub fn admit_chained(age: u8) -> bool {{
+        allowed(age)
+    }}
+}}
+"#
+        ),
+    );
+    run_gates(
+        p1_dir,
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect(
+        "valid module, function, and chained local aliases from #92 must still pass (#102 point 1)",
+    );
+
+    // --- Point 2: Custom runner failure message words after the first single `:` must NOT count as `expect_test`,
+    //     while `FAIL tests::saves: ...` from #92 must still work! ---
+    let p2_tmp = tempfile::tempdir().unwrap();
+    let p2_dir = p2_tmp.path();
+    write_file(p2_dir, "src/lib.rs", "pub fn compute_fee() -> u32 { 10 }\n");
+    let runner_src = p2_dir.join("runner.rs");
+    let runner_bin = p2_dir.join("runner_bin");
+    fs::write(
+        &runner_src,
+        r#"fn main() {
+    let src = std::fs::read_to_string("src/lib.rs").unwrap_or_default();
+    if src.contains("10") {
+        println!("PASS fee");
+        println!("PASS payment");
+        println!("PASS tests::saves");
+        std::process::exit(0);
+    }
+    if src.contains("20") {
+        println!("PASS fee");
+        println!("FAIL payment: unexpected fee: 20");
+        std::process::exit(1);
+    }
+    println!("PASS fee");
+    println!("FAIL tests::saves: assertion failed (unexpected fee: 30)");
+    std::process::exit(1);
+}
+"#,
+    )
+    .unwrap();
+    let rustc_bin = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    assert!(
+        Command::new(rustc_bin)
+            .args([
+                runner_src.to_str().unwrap(),
+                "-o",
+                runner_bin.to_str().unwrap()
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // 2a. `PASS fee\nFAIL payment: unexpected fee: 20` with `"expect_test": "fee"` -> MUST BE REFUSED!
+    write_file(
+        p2_dir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "fee-in-other-message",
+                "source": "src/lib.rs",
+                "find": "10",
+                "replace": "20",
+                "test_argv": [runner_bin.to_str().unwrap()],
+                "expect_test": "fee",
+                "expect_failure_output": "FAIL"
+            }]
+        })
+        .to_string(),
+    );
+    let err_fee_msg = run_gates(
+        p2_dir,
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    )
+    .expect_err("word `fee` inside `FAIL payment: unexpected fee: 20` must not count as killing `fee` (#102 point 2)");
+    assert!(
+        err_fee_msg.contains("fee-in-other-message") && err_fee_msg.contains("fee"),
+        "expected refusal for surviving `fee`, got: {err_fee_msg}"
+    );
+
+    // 2b. `FAIL payment: unexpected fee: 20` with `"expect_test": "payment"`, AND
+    //     `FAIL tests::saves: ...` with `"expect_test": "saves"` and `"expect_test": "tests::saves"` -> MUST PASS!
+    write_file(
+        p2_dir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [
+                {
+                    "id": "killed-by-payment",
+                    "source": "src/lib.rs",
+                    "find": "10",
+                    "replace": "20",
+                    "test_argv": [runner_bin.to_str().unwrap()],
+                    "expect_test": "payment",
+                    "expect_failure_output": "FAIL"
+                },
+                {
+                    "id": "killed-by-tests-saves-full",
+                    "source": "src/lib.rs",
+                    "find": "10",
+                    "replace": "30",
+                    "test_argv": [runner_bin.to_str().unwrap()],
+                    "expect_test": "tests::saves",
+                    "expect_failure_output": "FAIL"
+                },
+                {
+                    "id": "killed-by-tests-saves-short",
+                    "source": "src/lib.rs",
+                    "find": "10",
+                    "replace": "30",
+                    "test_argv": [runner_bin.to_str().unwrap()],
+                    "expect_test": "saves",
+                    "expect_failure_output": "FAIL"
+                }
+            ]
+        })
+        .to_string(),
+    );
+    let ok_p2 = run_gates(
+        p2_dir,
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    )
+    .expect("exact test before first single colon (`payment` and `tests::saves`) must pass (#102 point 2)");
+    assert_eq!(ok_p2.results["unit_mutants"]["mutants_killed"], 3);
+}

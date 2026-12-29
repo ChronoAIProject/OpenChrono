@@ -12,7 +12,11 @@
       "path": "LICENSE"
     },
     {
-      "path": "plugin.json"
+      "path": "plugin.json",
+      "thaw": {
+        "reason": "Bump Agent Plugins manifest version to 0.5.2 for the single v0.5.2 release",
+        "impact": "Allows plugin.json version to advance to 0.5.2 alongside crates/openchrono 0.5.2"
+      }
     },
     {
       "path": "plugins/marketplace.json"

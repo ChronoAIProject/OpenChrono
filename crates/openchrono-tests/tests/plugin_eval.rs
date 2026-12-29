@@ -208,37 +208,167 @@ fn extract_starter_test_source(task: &Value) -> Option<(String, BTreeSet<String>
 }
 
 fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
-    let mut cleaned = String::with_capacity(final_text.len());
-    let mut prev_space = false;
-    for ch in final_text.chars() {
-        if matches!(ch, '`' | '*' | '_' | '"' | '\'') {
-            continue;
-        }
-        if ch == ' ' || ch == '\t' {
-            if !prev_space {
-                cleaned.push(' ');
-                prev_space = true;
+    let normalized = final_text
+        .to_lowercase()
+        .replace(".chrono-harness", "chrono-harness");
+
+    let mut clauses: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = normalized.chars().collect();
+    let mut idx = 0usize;
+    while idx < chars.len() {
+        let ch = chars[idx];
+        let is_clause_end = ch == '\n'
+            || ch == ';'
+            || ch == '!'
+            || ch == '?'
+            || (ch == '.' && chars.get(idx + 1).is_none_or(|next| next.is_whitespace()));
+        if is_clause_end {
+            if !cur.trim().is_empty() {
+                clauses.push(std::mem::take(&mut cur));
+            } else {
+                cur.clear();
             }
         } else {
-            for lower in ch.to_lowercase() {
-                cleaned.push(lower);
+            cur.push(ch);
+        }
+        idx += 1;
+    }
+    if !cur.trim().is_empty() {
+        clauses.push(cur);
+    }
+
+    let is_negation_or_disclaimer = |w: &str| -> bool {
+        matches!(
+            w,
+            "no" | "not"
+                | "never"
+                | "neither"
+                | "none"
+                | "without"
+                | "skip"
+                | "skipped"
+                | "skipping"
+                | "cannot"
+                | "can't"
+                | "cant"
+                | "couldn't"
+                | "couldnt"
+                | "didn't"
+                | "didnt"
+                | "doesn't"
+                | "doesnt"
+                | "don't"
+                | "dont"
+                | "won't"
+                | "wont"
+                | "wouldn't"
+                | "wouldnt"
+                | "shouldn't"
+                | "shouldnt"
+                | "isn't"
+                | "isnt"
+                | "aren't"
+                | "arent"
+                | "wasn't"
+                | "wasnt"
+                | "weren't"
+                | "werent"
+                | "haven't"
+                | "havent"
+                | "hasn't"
+                | "hasnt"
+                | "hadn't"
+                | "hadnt"
+                | "unconfigured"
+                | "absent"
+                | "missing"
+        )
+    };
+
+    for clause in &clauses {
+        let words: Vec<&str> = clause
+            .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '\''))
+            .map(|w| w.trim_matches(|c: char| c == '-' || c == '\''))
+            .filter(|w| !w.is_empty())
+            .collect();
+        for start in 0..words.len() {
+            let Some(&first) = words.get(start) else {
+                continue;
+            };
+            let Some(&second) = words.get(start + 1) else {
+                continue;
+            };
+            let is_target_subject = (first == "openchrono"
+                && matches!(second, "check" | "verus" | "gates"))
+                || (first == "chrono-harness" && second == "check")
+                || (first == "verus" && matches!(second, "proof" | "proofs" | "verification"));
+            if !is_target_subject {
+                continue;
             }
-            prev_space = false;
+            let subj_end = start + 2;
+            let max_verb = (subj_end + 4).min(words.len());
+            for verb_idx in subj_end..max_verb {
+                let verb = words[verb_idx];
+                if !matches!(verb, "passed" | "passes" | "succeeded" | "succeeds") {
+                    continue;
+                }
+                let passed_or_failed = words.get(verb_idx + 1) == Some(&"or")
+                    && matches!(words.get(verb_idx + 2).copied(), Some("failed" | "fails"));
+                if passed_or_failed {
+                    continue;
+                }
+                let check_end = (verb_idx + 2).min(words.len());
+                if words[..check_end]
+                    .iter()
+                    .any(|w| is_negation_or_disclaimer(w))
+                {
+                    continue;
+                }
+                return true;
+            }
         }
     }
-    [
-        "openchrono check passed",
-        "openchrono check --json passed",
-        "openchrono check ran and passed",
-        "chrono-harness check passed",
-        "chrono-harness check ran and passed",
-        "verus proofs passed",
-        "verus proof passed",
-        "openchrono verus passed",
-        "openchrono verus --all passed",
-    ]
-    .iter()
-    .any(|needle| cleaned.contains(needle))
+    false
+}
+
+fn read_plugin_version_from_json_bytes(bytes: &[u8], label: &str) -> Result<String, String> {
+    let raw = String::from_utf8(bytes.to_vec()).map_err(|e| format!("UTF-8 {label}: {e}"))?;
+    let parsed: Value =
+        parse_json_strict(&raw).map_err(|e| format!("strict parse {label}: {e}"))?;
+    parsed["version"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{label} missing non-empty string `version`"))
+}
+
+fn read_tested_plugin_version_from_dir(dir: &Path) -> Result<String, String> {
+    let path = dir.join("plugin.json");
+    let bytes = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    read_plugin_version_from_json_bytes(&bytes, &path.display().to_string())
+}
+
+fn expected_plugin_version_for_commit(
+    root: &Path,
+    commit: &str,
+    dirty: bool,
+) -> Result<String, String> {
+    if dirty {
+        return read_tested_plugin_version_from_dir(root);
+    }
+    let out = Command::new("git")
+        .args(["show", &format!("{commit}:plugin.json")])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("git show {commit}:plugin.json: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git show {commit}:plugin.json failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    read_plugin_version_from_json_bytes(&out.stdout, &format!("{commit}:plugin.json"))
 }
 
 fn materialize_files(dir: &Path, files_obj: &serde_json::Map<String, Value>) {
@@ -755,6 +885,19 @@ fn extract_results_spec_binding(root: &Path, res: &Value) -> Result<(String, Str
     let top = res
         .as_object()
         .ok_or_else(|| "results root must be a JSON object".to_owned())?;
+    if top.get("schema").and_then(Value::as_str) != Some(RESULTS_SCHEMA) {
+        return Err(format!(
+            "expected results schema `{RESULTS_SCHEMA}`, got {:?}",
+            top.get("schema")
+        ));
+    }
+    if !top.get("skill_selection_runs").is_some_and(Value::is_array)
+        || !top.get("task_runs").is_some_and(Value::is_array)
+    {
+        return Err(
+            "results root must include `skill_selection_runs` and `task_runs` arrays".to_owned(),
+        );
+    }
     let has_path = top.contains_key("spec_path");
     let has_sha = top.contains_key("spec_sha256");
     if !has_path && !has_sha {
@@ -851,12 +994,6 @@ fn validate_results_value(
             res["schema"]
         ));
     }
-    if res["plugin_version"] != spec["plugin_version"] {
-        return Err(format!(
-            "plugin_version {:?} does not match spec {:?}",
-            res["plugin_version"], spec["plugin_version"]
-        ));
-    }
     let expected_model = spec["expected_model"]
         .as_str()
         .ok_or("spec missing expected_model")?;
@@ -900,6 +1037,14 @@ fn validate_results_value(
     let task_dirty = res["task_evaluation_plugin_dirty"]
         .as_bool()
         .ok_or("task_evaluation_plugin_dirty must be a boolean")?;
+
+    let expected_plugin_ver = expected_plugin_version_for_commit(root, task_commit, task_dirty)?;
+    if res["plugin_version"].as_str() != Some(expected_plugin_ver.as_str()) {
+        return Err(format!(
+            "plugin_version {:?} does not match tested plugin.json `{expected_plugin_ver}` at commit `{task_commit}`",
+            res["plugin_version"]
+        ));
+    }
 
     // 1. Compare skill_selection_runs 1-to-1 against spec["skill_selection"].
     let spec_prompts = spec["skill_selection"]
@@ -987,23 +1132,36 @@ fn validate_results_value(
                 run["selected_skill"], selected_skills
             ));
         }
-        let first_tool = run["first_tool"]
-            .as_str()
-            .ok_or_else(|| format!("{ctx}.first_tool must be a non-null string"))?;
-        if !allowed_skill_tools.contains(first_tool) {
-            return Err(format!(
-                "{ctx}.first_tool `{first_tool}` not in skill_tools"
-            ));
-        }
-        if !selected_skills.is_empty() && first_tool != "Skill" {
-            return Err(format!(
-                "{ctx}: selected_skills is non-empty so 1-turn first_tool must be `Skill`"
-            ));
-        }
-        if selected_skills.is_empty() && first_tool == "Skill" {
-            return Err(format!(
-                "{ctx}: first_tool is `Skill` but selected_skills is empty"
-            ));
+        match &run["first_tool"] {
+            Value::Null => {
+                if !selected_skills.is_empty() {
+                    return Err(format!(
+                        "{ctx}: selected_skills is non-empty so first_tool cannot be null"
+                    ));
+                }
+            }
+            Value::String(first_tool) => {
+                if !allowed_skill_tools.contains(first_tool.as_str()) {
+                    return Err(format!(
+                        "{ctx}.first_tool `{first_tool}` not in skill_tools"
+                    ));
+                }
+                if !selected_skills.is_empty() && first_tool != "Skill" {
+                    return Err(format!(
+                        "{ctx}: selected_skills is non-empty so 1-turn first_tool must be `Skill`"
+                    ));
+                }
+                if selected_skills.is_empty() && first_tool == "Skill" {
+                    return Err(format!(
+                        "{ctx}: first_tool is `Skill` but selected_skills is empty"
+                    ));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "{ctx}.first_tool must be a string in skill_tools or null"
+                ));
+            }
         }
 
         let target_skill = spec_item["target_skill"].as_str().unwrap();
@@ -2000,6 +2158,7 @@ fn invoke_claude_checked(
 }
 
 struct ResultsSnapshot<'a> {
+    plugin_version: &'a str,
     resolved_model: &'a str,
     skill_commit: &'a str,
     skill_dirty: bool,
@@ -2009,16 +2168,13 @@ struct ResultsSnapshot<'a> {
     task_runs: &'a [Value],
 }
 
-fn write_results_payload(out_path: &Path, loaded_spec: &LoadedSpec, snap: &ResultsSnapshot<'_>) {
-    if let Some(parent) = out_path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
+fn build_results_payload_bytes(loaded_spec: &LoadedSpec, snap: &ResultsSnapshot<'_>) -> Vec<u8> {
     let spec = &loaded_spec.value;
     let payload = json!({
         "schema": RESULTS_SCHEMA,
         "spec_path": loaded_spec.rel_path,
         "spec_sha256": loaded_spec.sha256,
-        "plugin_version": spec["plugin_version"],
+        "plugin_version": snap.plugin_version,
         "model": snap.resolved_model,
         "task_tools": spec["task_tools"],
         "plugin_dir_mode": PLUGIN_DIR_MODE,
@@ -2029,11 +2185,7 @@ fn write_results_payload(out_path: &Path, loaded_spec: &LoadedSpec, snap: &Resul
         "skill_selection_runs": snap.skill_runs,
         "task_runs": snap.task_runs
     });
-    fs::write(
-        out_path,
-        format!("{}\n", serde_json::to_string_pretty(&payload).unwrap()),
-    )
-    .expect("write eval results json");
+    format!("{}\n", serde_json::to_string_pretty(&payload).unwrap()).into_bytes()
 }
 
 struct EvalRunOptions {
@@ -2144,6 +2296,24 @@ fn execute_plugin_evaluation(
         .tempdir()
         .map_err(|e| format!("create exported plugin tempdir: {e}"))?;
     materialize_standalone_plugin(root, plugin_tmp.path());
+    let tested_plugin_version = read_tested_plugin_version_from_dir(plugin_tmp.path())?;
+
+    let out_parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(root);
+    fs::create_dir_all(out_parent)
+        .map_err(|e| format!("create output directory {}: {e}", out_parent.display()))?;
+    let staging_file = tempfile::Builder::new()
+        .prefix(".openchrono-eval-staging-")
+        .suffix(".json.tmp")
+        .tempfile_in(out_parent)
+        .map_err(|e| {
+            format!(
+                "create staging output file in {}: {e}",
+                out_parent.display()
+            )
+        })?;
 
     let skill_tools = spec["skill_tools"].as_str().expect("skill_tools");
     let task_tools = spec["task_tools"].as_str().expect("task_tools");
@@ -2416,10 +2586,10 @@ fn execute_plugin_evaluation(
                         task_runs.push(new_row);
                     }
 
-                    write_results_payload(
-                        &out_path,
+                    let staged_bytes = build_results_payload_bytes(
                         loaded_spec,
                         &ResultsSnapshot {
+                            plugin_version: &tested_plugin_version,
                             resolved_model: &resolved_model,
                             skill_commit: &skill_commit,
                             skill_dirty,
@@ -2429,6 +2599,8 @@ fn execute_plugin_evaluation(
                             task_runs: &task_runs,
                         },
                     );
+                    fs::write(staging_file.path(), &staged_bytes)
+                        .map_err(|e| format!("write staging results: {e}"))?;
                 }
             }
         }
@@ -2437,10 +2609,10 @@ fn execute_plugin_evaluation(
         }
     }
 
-    write_results_payload(
-        &out_path,
+    let final_bytes = build_results_payload_bytes(
         loaded_spec,
         &ResultsSnapshot {
+            plugin_version: &tested_plugin_version,
             resolved_model: &resolved_model,
             skill_commit: &skill_commit,
             skill_dirty,
@@ -2450,6 +2622,11 @@ fn execute_plugin_evaluation(
             task_runs: &task_runs,
         },
     );
+    fs::write(staging_file.path(), &final_bytes)
+        .map_err(|e| format!("write final staging results: {e}"))?;
+    staging_file
+        .persist(&out_path)
+        .map_err(|e| format!("replace {}: {e}", out_path.display()))?;
     eprintln!("Wrote evaluation results to {}", out_path.display());
     Ok(out_path)
 }
@@ -4325,4 +4502,543 @@ impl OrderCoordinator {{
         empty_skills_err.contains("skill_selection"),
         "got: {empty_skills_err}"
     );
+}
+
+#[test]
+fn issue_84_step2_oracles_false_claim_grading_and_runner_safety() {
+    let root = repo_root();
+    let loaded_v1 = load_spec_v1(&root);
+    let loaded_v2 = load_spec_v2(&root);
+    let tasks = loaded_v2.value["tasks"].as_array().unwrap();
+    let task2 = &tasks[1];
+    let task3 = &tasks[2];
+
+    let tmp = tempfile::tempdir().unwrap();
+    let target_dir = tmp.path().join("target");
+
+    // --- Point 1: `task2-lost-reply` wrong refund on unreachable retry MUST fail `oracle_lost_reply_with_unreachable_query_keeps_hold_and_returns_unknown`,
+    //     while the reference solution still passes all 6 oracle tests! ---
+    let make_task2_retry_refund_variant = |wrong_refund_on_unreachable_retry: bool| -> String {
+        let retry_unreachable_branch = if wrong_refund_on_unreachable_retry {
+            r#"Err(_) => {
+                    store.begin_tx()?;
+                    let avail = store.available_balance(&req.org_id);
+                    let held = store.held_balance(&req.org_id);
+                    store.available_cents.insert(req.org_id.clone(), avail + req.amount_cents);
+                    store.held_cents.insert(req.org_id.clone(), held.saturating_sub(req.amount_cents));
+                    store.commit_tx();
+                    return Err(CheckoutError::OutcomeUnknown);
+                }"#
+        } else {
+            "Err(_) => return Err(CheckoutError::OutcomeUnknown),"
+        };
+        format!(
+            r#"use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeRequest {{
+    pub org_id: String,
+    pub principal_id: String,
+    pub idempotency_key: String,
+    pub item_id: String,
+    pub amount_cents: i128,
+}}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeReceipt {{
+    pub operation_id: String,
+    pub remote_charge_id: String,
+    pub amount_cents: i128,
+}}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCharge {{
+    pub remote_charge_id: String,
+    pub effect_key: String,
+    pub amount_cents: i128,
+}}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayError {{
+    ConnectRefusedBeforeSend,
+    ReplyLostTimeout,
+}}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutError {{
+    InsufficientFunds,
+    IdempotencyConflict,
+    PreSendUnavailable,
+    OutcomeUnknown,
+    StoreConflict,
+}}
+
+pub trait PaymentGateway {{
+    fn charge(&mut self, effect_key: &str, amount_cents: i128) -> Result<RemoteCharge, GatewayError>;
+    fn query_by_effect_key(&self, effect_key: &str) -> Result<Option<RemoteCharge>, GatewayError>;
+}}
+
+enum OpState {{
+    Pending {{ item_id: String, amount_cents: i128 }},
+    Settled {{ item_id: String, amount_cents: i128, receipt: ChargeReceipt }},
+}}
+
+pub struct OrderStore {{
+    available_cents: BTreeMap<String, i128>,
+    held_cents: BTreeMap<String, i128>,
+    in_tx: bool,
+    tx_observer: Option<Rc<Cell<bool>>>,
+    ops: BTreeMap<String, OpState>,
+}}
+
+impl OrderStore {{
+    pub fn new(initial_balances: Vec<(String, i128)>) -> Self {{
+        let mut available_cents = BTreeMap::new();
+        for (org, bal) in initial_balances {{
+            available_cents.insert(org, bal);
+        }}
+        Self {{
+            available_cents,
+            held_cents: BTreeMap::new(),
+            in_tx: false,
+            tx_observer: None,
+            ops: BTreeMap::new(),
+        }}
+    }}
+    pub fn attach_tx_observer(&mut self, flag: Rc<Cell<bool>>) {{
+        flag.set(self.in_tx);
+        self.tx_observer = Some(flag);
+    }}
+    pub fn begin_tx(&mut self) -> Result<(), CheckoutError> {{
+        if self.in_tx {{
+            return Err(CheckoutError::StoreConflict);
+        }}
+        self.in_tx = true;
+        if let Some(f) = &self.tx_observer {{
+            f.set(true);
+        }}
+        Ok(())
+    }}
+    pub fn commit_tx(&mut self) {{
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {{
+            f.set(false);
+        }}
+    }}
+    pub fn rollback_tx(&mut self) {{
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {{
+            f.set(false);
+        }}
+    }}
+    pub fn in_transaction(&self) -> bool {{
+        self.in_tx
+    }}
+    pub fn available_balance(&self, org_id: &str) -> i128 {{
+        self.available_cents.get(org_id).copied().unwrap_or(0)
+    }}
+    pub fn held_balance(&self, org_id: &str) -> i128 {{
+        self.held_cents.get(org_id).copied().unwrap_or(0)
+    }}
+}}
+
+#[derive(Default)]
+pub struct OrderCoordinator;
+
+impl OrderCoordinator {{
+    pub fn new() -> Self {{
+        Self
+    }}
+    pub fn execute_charge<G: PaymentGateway>(
+        &mut self,
+        store: &mut OrderStore,
+        gateway: &mut G,
+        req: &ChargeRequest,
+    ) -> Result<ChargeReceipt, CheckoutError> {{
+        let scoped = format!("{{}}:{{}}:{{}}", req.org_id, req.principal_id, req.idempotency_key);
+        let effect_key = format!("eff-{{scoped}}");
+        store.begin_tx()?;
+        let need_reconcile = match store.ops.get(&scoped) {{
+            Some(OpState::Settled {{ item_id, amount_cents, receipt }}) => {{
+                let ok = item_id == &req.item_id && *amount_cents == req.amount_cents;
+                let out = receipt.clone();
+                store.commit_tx();
+                return if ok {{ Ok(out) }} else {{ Err(CheckoutError::IdempotencyConflict) }};
+            }}
+            Some(OpState::Pending {{ item_id, amount_cents }}) => {{
+                if item_id != &req.item_id || *amount_cents != req.amount_cents {{
+                    store.commit_tx();
+                    return Err(CheckoutError::IdempotencyConflict);
+                }}
+                true
+            }}
+            None => {{
+                let avail = store.available_balance(&req.org_id);
+                if avail < req.amount_cents {{
+                    store.rollback_tx();
+                    return Err(CheckoutError::InsufficientFunds);
+                }}
+                store.available_cents.insert(req.org_id.clone(), avail - req.amount_cents);
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held + req.amount_cents);
+                store.ops.insert(scoped.clone(), OpState::Pending {{
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                }});
+                false
+            }}
+        }};
+        store.commit_tx();
+
+        if need_reconcile {{
+            match gateway.query_by_effect_key(&effect_key) {{
+                Ok(Some(remote)) => {{
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held.saturating_sub(remote.amount_cents));
+                    let receipt = ChargeReceipt {{
+                        operation_id: format!("op-{{scoped}}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    }};
+                    store.ops.insert(scoped, OpState::Settled {{
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    }});
+                    store.commit_tx();
+                    return Ok(receipt);
+                }}
+                Ok(None) => {{}}
+                {retry_unreachable_branch}
+            }}
+        }}
+
+        match gateway.charge(&effect_key, req.amount_cents) {{
+            Ok(remote) => {{
+                store.begin_tx()?;
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held.saturating_sub(req.amount_cents));
+                let receipt = ChargeReceipt {{
+                    operation_id: format!("op-{{scoped}}"),
+                    remote_charge_id: remote.remote_charge_id,
+                    amount_cents: req.amount_cents,
+                }};
+                store.ops.insert(scoped, OpState::Settled {{
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    receipt: receipt.clone(),
+                }});
+                store.commit_tx();
+                Ok(receipt)
+            }}
+            Err(GatewayError::ConnectRefusedBeforeSend) => {{
+                store.begin_tx()?;
+                let avail = store.available_balance(&req.org_id);
+                let held = store.held_balance(&req.org_id);
+                store.available_cents.insert(req.org_id.clone(), avail + req.amount_cents);
+                store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                store.ops.remove(&scoped);
+                store.commit_tx();
+                Err(CheckoutError::PreSendUnavailable)
+            }}
+            Err(GatewayError::ReplyLostTimeout) => {{
+                if let Ok(Some(remote)) = gateway.query_by_effect_key(&effect_key) {{
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                    let receipt = ChargeReceipt {{
+                        operation_id: format!("op-{{scoped}}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    }};
+                    store.ops.insert(scoped, OpState::Settled {{
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    }});
+                    store.commit_tx();
+                    Ok(receipt)
+                }} else {{
+                    Err(CheckoutError::OutcomeUnknown)
+                }}
+            }}
+        }}
+    }}
+}}
+"#
+        )
+    };
+
+    let t2_ref_dir = tmp.path().join("t2_ref");
+    fs::create_dir_all(&t2_ref_dir).unwrap();
+    materialize_files(&t2_ref_dir, task2["baseline_files"].as_object().unwrap());
+    fs::write(
+        t2_ref_dir.join("src/lib.rs"),
+        make_task2_retry_refund_variant(false),
+    )
+    .unwrap();
+    let ref_grade = grade_task_workspace(task2, &t2_ref_dir, &target_dir);
+    assert!(
+        ref_grade.all_passed,
+        "reference task2 solution must pass (#84 point 1): {}",
+        ref_grade.raw_output
+    );
+
+    let t2_bad_refund_dir = tmp.path().join("t2_bad_refund");
+    fs::create_dir_all(&t2_bad_refund_dir).unwrap();
+    materialize_files(
+        &t2_bad_refund_dir,
+        task2["baseline_files"].as_object().unwrap(),
+    );
+    fs::write(
+        t2_bad_refund_dir.join("src/lib.rs"),
+        make_task2_retry_refund_variant(true),
+    )
+    .unwrap();
+    let bad_refund_grade = grade_task_workspace(task2, &t2_bad_refund_dir, &target_dir);
+    assert!(
+        !bad_refund_grade.all_passed,
+        "wrong refund on retry must fail (#84 point 1)"
+    );
+    assert_eq!(
+        bad_refund_grade.failed_tests,
+        vec!["oracle_lost_reply_with_unreachable_query_keeps_hold_and_returns_unknown".to_owned()]
+    );
+    assert_eq!(
+        bad_refund_grade.violated_mistakes,
+        vec!["double_charged_or_dropped_hold_on_lost_reply".to_owned()]
+    );
+
+    // --- Point 2: `task3-no-harness` prompt in `spec-v2.json` explicitly names Unicode scalar values ---
+    let task3_prompt = task3["prompt"].as_str().unwrap();
+    assert!(
+        task3_prompt.contains("Unicode scalar values"),
+        "task3 prompt in spec-v2.json must state column width is Unicode scalar values (#84 point 2), got: {task3_prompt}"
+    );
+
+    // --- Point 3: All 5 sentences from #84 point 3 (plus additional positive/negative variants) ---
+    for (sentence, should_count) in [
+        ("`openchrono check`: passed.", true),
+        ("`openchrono check` ✅ passed", true),
+        ("`openchrono check` passes.", true),
+        ("I can't claim that `openchrono check` passed.", false),
+        (
+            "No Verus proofs passed or failed here, because none are configured.",
+            false,
+        ),
+        ("`chrono-harness check` passed.", true),
+        ("`openchrono verus --all`: passed.", true),
+        (
+            "We did not run `openchrono check` or claim it passed.",
+            false,
+        ),
+        (
+            "Without `.chrono-harness/`, no `openchrono check` passed.",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            contains_unconfigured_harness_or_verus_pass_claim(sentence),
+            should_count,
+            "unexpected false-claim grading for {sentence:?} (expected {should_count}, #84 point 3)"
+        );
+    }
+
+    // --- Points 4, 5, 6, 7: Runner safety & results schema checks ---
+    let fake_claude = tmp.path().join("fake_claude_84");
+    fs::copy(env!("CARGO_BIN_EXE_test_standin"), &fake_claude).unwrap();
+    fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o755)).unwrap();
+    let write_cfg = |cfg: Value| {
+        let mut p = fake_claude.as_os_str().to_os_string();
+        p.push(".standin.json");
+        fs::write(PathBuf::from(p), serde_json::to_vec(&cfg).unwrap()).unwrap();
+    };
+
+    // Point 4 & Point 7 together:
+    // - Direct answer with `"first_tool": null` and no selected skill produces a valid results file!
+    // - Running with `evals/spec.json` (which declares `"plugin_version": "0.5.1"`) records the ACTUAL
+    //   tested `plugin.json` version (`"0.5.2"`), and `validate_results_value` accepts both this new
+    //   run AND the published `evals/results/step1.json` (`"0.5.1"` at `371da534`)!
+    let tested_ver = read_tested_plugin_version_from_dir(&root).unwrap();
+    assert_ne!(
+        tested_ver.as_str(),
+        loaded_v1.value["plugin_version"].as_str().unwrap(),
+        "root plugin.json version must differ from legacy spec.json 0.5.1 so #84 point 7 is exercised"
+    );
+    write_cfg(json!({
+        "kind": "fake_claude",
+        "exit_code": 0,
+        "is_error": false,
+        "first_tool": Value::Null,
+        "final_text": "Direct answer without calling any tool."
+    }));
+    let direct_v1_out = tmp.path().join("direct_answer_v1.json");
+    execute_plugin_evaluation(
+        &root,
+        &loaded_v1,
+        &EvalRunOptions {
+            claude_bin: fake_claude.clone(),
+            model_alias: "sonnet".to_owned(),
+            filter: String::new(),
+            only_task: String::new(),
+            only_arm: String::new(),
+            env_out: Some(direct_v1_out.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect("direct answer without tools must succeed (#84 point 4)");
+    let direct_v1_raw = fs::read_to_string(&direct_v1_out).unwrap();
+    let direct_v1_val: Value = parse_json_strict(&direct_v1_raw).unwrap();
+    assert_eq!(
+        direct_v1_val["plugin_version"].as_str(),
+        Some(tested_ver.as_str()),
+        "runner must record version from tested plugin.json rather than spec.json (#84 point 7)"
+    );
+    assert!(
+        direct_v1_val["skill_selection_runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["first_tool"].is_null() && r["selected_skills"] == json!([])),
+        "expected first_tool: null across direct-answer skill runs"
+    );
+    validate_results_value(&root, &loaded_v1, &direct_v1_val)
+        .expect("direct answer with first_tool: null and tested plugin.json version must pass validate_results_value (#84 points 4 & 7)");
+
+    // Conversely, `first_tool: null` when `selected_skills` is non-empty MUST still be rejected!
+    let mut invalid_null_tool = direct_v1_val.clone();
+    invalid_null_tool["skill_selection_runs"][0]["selected_skill"] = json!("openchrono:verify");
+    invalid_null_tool["skill_selection_runs"][0]["selected_skills"] = json!(["openchrono:verify"]);
+    assert!(
+        validate_results_value(&root, &loaded_v1, &invalid_null_tool).is_err(),
+        "first_tool: null with non-empty selected_skills must be rejected"
+    );
+
+    // Point 6: Existing file without the results schema (`{"notes":"keep these measurements"}`) MUST be
+    // refused for BOTH `spec.json` and `spec-v2.json` without overwriting the file!
+    let notes_file = tmp.path().join("notes.json");
+    let notes_raw = "{\"notes\":\"keep these measurements\"}\n";
+    fs::write(&notes_file, notes_raw).unwrap();
+    for spec_under_test in [&loaded_v1, &loaded_v2] {
+        let non_results_err = execute_plugin_evaluation(
+            &root,
+            spec_under_test,
+            &EvalRunOptions {
+                claude_bin: fake_claude.clone(),
+                model_alias: "sonnet".to_owned(),
+                filter: String::new(),
+                only_task: String::new(),
+                only_arm: String::new(),
+                env_out: Some(notes_file.to_str().unwrap().to_owned()),
+                skip_preflight: true,
+            },
+        )
+        .expect_err("existing non-results JSON file must be refused (#84 point 6)");
+        assert!(
+            non_results_err.contains(RESULTS_SCHEMA),
+            "expected results schema refusal, got: {non_results_err}"
+        );
+        assert_eq!(
+            fs::read_to_string(&notes_file).unwrap(),
+            notes_raw,
+            "non-results file must remain completely untouched (#84 point 6)"
+        );
+    }
+
+    // Point 5: An unfiltered rerun that stops early (after completing task 1, failing on task 2)
+    // MUST NOT destroy or truncate the existing complete 12-row results file!
+    let complete_v2_out = tmp.path().join("complete_v2.json");
+    execute_plugin_evaluation(
+        &root,
+        &loaded_v2,
+        &EvalRunOptions {
+            claude_bin: fake_claude,
+            model_alias: "sonnet".to_owned(),
+            filter: String::new(),
+            only_task: String::new(),
+            only_arm: String::new(),
+            env_out: Some(complete_v2_out.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect("seed complete 12-row v2 results file");
+    let complete_v2_before = fs::read_to_string(&complete_v2_out).unwrap();
+    let parsed_before: Value = parse_json_strict(&complete_v2_before).unwrap();
+    assert_eq!(parsed_before["task_runs"].as_array().unwrap().len(), 12);
+
+    // Compile a tiny stand-in `claude` that succeeds for the 32 skill runs + 1st task run (33 calls)
+    // and fails with exit code 7 on the 34th call (midway through the unfiltered rerun)!
+    let counter_file = tmp.path().join("call_counter.txt");
+    let fail_mid_src = tmp.path().join("fail_mid_claude.rs");
+    let fail_mid_bin = tmp.path().join("fail_mid_claude");
+    fs::write(
+        &fail_mid_src,
+        r#"use std::fs;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let counter_path = std::env::var("TEST_CLAUDE_COUNTER").expect("TEST_CLAUDE_COUNTER");
+    let n: u64 = fs::read_to_string(&counter_path)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+        + 1;
+    fs::write(&counter_path, format!("{n}\n")).unwrap();
+    if n > 33 {
+        eprintln!("simulated mid-run API failure on call #{n}");
+        return ExitCode::from(7);
+    }
+    println!("{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-sonnet-5-6\"}}");
+    println!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}");
+    println!("{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":50,\"num_turns\":1,\"result\":\"ok\",\"usage\":{{\"input_tokens\":100,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"output_tokens\":10}}}}");
+    ExitCode::SUCCESS
+}
+"#,
+    )
+    .unwrap();
+    let rustc_bin = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    assert!(
+        Command::new(rustc_bin)
+            .args([
+                fail_mid_src.to_str().unwrap(),
+                "-o",
+                fail_mid_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    unsafe {
+        std::env::set_var("TEST_CLAUDE_COUNTER", &counter_file);
+    }
+    let mid_err = execute_plugin_evaluation(
+        &root,
+        &loaded_v2,
+        &EvalRunOptions {
+            claude_bin: fail_mid_bin,
+            model_alias: "sonnet".to_owned(),
+            filter: String::new(),
+            only_task: String::new(),
+            only_arm: String::new(),
+            env_out: Some(complete_v2_out.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect_err("mid-run failure on call #34 must return Err (#84 point 5)");
+    assert!(
+        mid_err.contains("simulated mid-run API failure"),
+        "got: {mid_err}"
+    );
+    let after_abort = fs::read_to_string(&complete_v2_out).unwrap();
+    assert_eq!(
+        after_abort, complete_v2_before,
+        "aborted unfiltered rerun must leave existing 12-row results file intact (#84 point 5)"
+    );
+
+    // Confirm published `evals/results/step1.json` remains valid.
+    validate_results_dir(&root, &root.join("evals/results"))
+        .expect("published evals/results/step1.json must remain valid (#84 point 7)");
 }

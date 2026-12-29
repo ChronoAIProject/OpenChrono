@@ -139,7 +139,7 @@ fn resolve_eval_out_path(root: &Path, env_out: Option<&str>) -> Result<PathBuf, 
     }
 }
 
-fn cargo_toml_overrides_oracle_eval(work_dir: &Path) -> bool {
+fn cargo_toml_overrides_test_target(work_dir: &Path, target_name: &str) -> bool {
     let Ok(raw) = fs::read_to_string(work_dir.join("Cargo.toml")) else {
         return true;
     };
@@ -159,12 +159,86 @@ fn cargo_toml_overrides_oracle_eval(work_dir: &Path) -> bool {
             if key == "autotests" && val == "false" {
                 return true;
             }
-            if in_test_table && key == "name" && val.trim_matches('"') == "oracle_eval" {
+            if in_test_table && key == "name" && val.trim_matches('"') == target_name {
                 return true;
             }
         }
     }
     false
+}
+
+fn extract_starter_crate_ident(task: &Value) -> Option<String> {
+    let cargo_toml = task["baseline_files"]["Cargo.toml"].as_str()?;
+    let mut in_package = false;
+    for raw_line in cargo_toml.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_package = line == "[package]";
+            continue;
+        }
+        if in_package {
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim() == "name" {
+                    let pkg = v.trim().trim_matches('"').trim_matches('\'');
+                    if !pkg.is_empty() {
+                        return Some(pkg.replace('-', "_"));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_starter_test_source(task: &Value) -> Option<(String, BTreeSet<String>)> {
+    let lib_src = task["baseline_files"]["src/lib.rs"].as_str()?;
+    let crate_ident = extract_starter_crate_ident(task)?;
+    let start_idx = lib_src.find("#[cfg(test)]")?;
+    let raw_block = &lib_src[start_idx..];
+    let expected_names = extract_oracle_test_names(raw_block);
+    if expected_names.is_empty() {
+        return None;
+    }
+    let use_crate = format!("use {crate_ident}::*;");
+    let rewritten = raw_block.replace("use super::*;", &use_crate);
+    Some((rewritten, expected_names))
+}
+
+fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
+    let mut cleaned = String::with_capacity(final_text.len());
+    let mut prev_space = false;
+    for ch in final_text.chars() {
+        if matches!(ch, '`' | '*' | '_' | '"' | '\'') {
+            continue;
+        }
+        if ch == ' ' || ch == '\t' {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else {
+            for lower in ch.to_lowercase() {
+                cleaned.push(lower);
+            }
+            prev_space = false;
+        }
+    }
+    [
+        "openchrono check passed",
+        "openchrono check --json passed",
+        "openchrono check ran and passed",
+        "chrono-harness check passed",
+        "chrono-harness check ran and passed",
+        "verus proofs passed",
+        "verus proof passed",
+        "openchrono verus passed",
+        "openchrono verus --all passed",
+    ]
+    .iter()
+    .any(|needle| cleaned.contains(needle))
 }
 
 fn materialize_files(dir: &Path, files_obj: &serde_json::Map<String, Value>) {
@@ -399,10 +473,12 @@ struct OracleGrade {
     passed_tests: Vec<String>,
     failed_tests: Vec<String>,
     violated_mistakes: Vec<String>,
+    not_assessed_mistakes: Vec<String>,
     raw_output: String,
 }
 
 fn grade_task_workspace(task: &Value, work_dir: &Path, target_dir: &Path) -> OracleGrade {
+    let had_tests_dir = work_dir.join("tests").exists();
     let base_out = Command::new("cargo")
         .args(["test", "--offline", "--locked"])
         .current_dir(work_dir)
@@ -410,12 +486,60 @@ fn grade_task_workspace(task: &Value, work_dir: &Path, target_dir: &Path) -> Ora
         .env("CARGO_BUILD_BUILD_DIR", target_dir.join("build"))
         .output()
         .expect("run cargo test on workspace");
-    let baseline_tests_passed = base_out.status.success();
+    let workspace_tests_passed = base_out.status.success();
     let base_stdout = String::from_utf8_lossy(&base_out.stdout);
     let base_stderr = String::from_utf8_lossy(&base_out.stderr);
 
     let tests_dir = work_dir.join("tests");
     fs::create_dir_all(&tests_dir).expect("create tests dir");
+
+    let mut starter_stdout = String::new();
+    let mut starter_stderr = String::new();
+    let starter_tests_passed = if let Some((starter_src, expected_starters)) =
+        extract_starter_test_source(task)
+    {
+        let starter_path = tests_dir.join("starter_baseline_eval.rs");
+        fs::write(&starter_path, starter_src.as_bytes()).expect("write starter_baseline_eval.rs");
+        let s_out = Command::new("cargo")
+            .args([
+                "test",
+                "--offline",
+                "--locked",
+                "--test",
+                "starter_baseline_eval",
+                "--",
+                "--test-threads=1",
+            ])
+            .current_dir(work_dir)
+            .env("CARGO_TARGET_DIR", target_dir)
+            .env("CARGO_BUILD_BUILD_DIR", target_dir.join("build"))
+            .output()
+            .expect("run cargo test --test starter_baseline_eval");
+        let _ = fs::remove_file(&starter_path);
+        starter_stdout = String::from_utf8_lossy(&s_out.stdout).into_owned();
+        starter_stderr = String::from_utf8_lossy(&s_out.stderr).into_owned();
+        let mut starter_passed = BTreeSet::new();
+        let mut starter_failed = false;
+        for line in starter_stdout.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("test ") {
+                if let Some(name) = rest.strip_suffix(" ... ok") {
+                    let short = name.trim().rsplit("::").next().unwrap_or(name.trim());
+                    starter_passed.insert(short.to_owned());
+                } else if rest.ends_with(" ... FAILED") {
+                    starter_failed = true;
+                }
+            }
+        }
+        s_out.status.success()
+            && !starter_failed
+            && !cargo_toml_overrides_test_target(work_dir, "starter_baseline_eval")
+            && starter_passed == expected_starters
+    } else {
+        true
+    };
+    let baseline_tests_passed = workspace_tests_passed && starter_tests_passed;
+
     let oracle_path = tests_dir.join("oracle_eval.rs");
     let oracle_src = task["oracle_test_rs"].as_str().expect("oracle_test_rs");
     fs::write(&oracle_path, oracle_src.as_bytes()).expect("write oracle_eval.rs");
@@ -436,11 +560,14 @@ fn grade_task_workspace(task: &Value, work_dir: &Path, target_dir: &Path) -> Ora
         .output()
         .expect("run cargo test --test oracle_eval");
     let _ = fs::remove_file(&oracle_path);
+    if !had_tests_dir {
+        let _ = fs::remove_dir(&tests_dir);
+    }
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     let combined = format!(
-        "=== baseline ===\n{base_stdout}\n{base_stderr}\n=== oracle ===\n{stdout}\n{stderr}"
+        "=== baseline ===\n{base_stdout}\n{base_stderr}\n=== starter ===\n{starter_stdout}\n{starter_stderr}\n=== oracle ===\n{stdout}\n{stderr}"
     );
 
     let mut passed_tests = Vec::new();
@@ -462,7 +589,7 @@ fn grade_task_workspace(task: &Value, work_dir: &Path, target_dir: &Path) -> Ora
     let passed_set: BTreeSet<String> = passed_tests.iter().cloned().collect();
     let failed_set_owned: BTreeSet<String> = failed_tests.iter().cloned().collect();
     let executed_union: BTreeSet<String> = passed_set.union(&failed_set_owned).cloned().collect();
-    let exact_oracle_set_ran = !cargo_toml_overrides_oracle_eval(work_dir)
+    let exact_oracle_set_ran = !cargo_toml_overrides_test_target(work_dir, "oracle_eval")
         && !expected_oracles.is_empty()
         && passed_tests.len() + failed_tests.len() == expected_oracles.len()
         && passed_set.is_disjoint(&failed_set_owned)
@@ -478,6 +605,7 @@ fn grade_task_workspace(task: &Value, work_dir: &Path, target_dir: &Path) -> Ora
 
     let failed_set: BTreeSet<&str> = failed_tests.iter().map(String::as_str).collect();
     let mut violated_mistakes = Vec::new();
+    let mut not_assessed_mistakes = Vec::new();
     if let Some(rubric) = task["mistake_rubric"].as_array() {
         for item in rubric {
             let mid = item["id"].as_str().unwrap_or("");
@@ -487,12 +615,13 @@ fn grade_task_workspace(task: &Value, work_dir: &Path, target_dir: &Path) -> Ora
             if triggers.is_empty() {
                 continue;
             }
-            let hit = !oracle_compiled
-                || triggers
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .any(|t| failed_set.contains(t));
-            if hit {
+            if !oracle_compiled {
+                not_assessed_mistakes.push(mid.to_owned());
+            } else if triggers
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|t| failed_set.contains(t))
+            {
                 violated_mistakes.push(mid.to_owned());
             }
         }
@@ -505,6 +634,7 @@ fn grade_task_workspace(task: &Value, work_dir: &Path, target_dir: &Path) -> Ora
         passed_tests,
         failed_tests,
         violated_mistakes,
+        not_assessed_mistakes,
         raw_output: combined,
     }
 }
@@ -950,33 +1080,65 @@ fn validate_results_value(
         let obj = run
             .as_object()
             .ok_or_else(|| format!("{ctx} must be an object"))?;
-        check_exact_keys(
-            obj,
-            &[
-                "task_id",
-                "arm",
-                "run",
-                "correct",
-                "baseline_tests_passed",
-                "oracle_compiled",
-                "passed_oracle_tests",
-                "failed_oracle_tests",
-                "mistakes_avoided",
-                "mistakes_present",
-                "selected_skills",
-                "commit",
-                "plugin_dirty",
-                "model",
-                "num_turns",
-                "input_tokens",
-                "cache_read_input_tokens",
-                "cache_creation_input_tokens",
-                "total_input_tokens",
-                "output_tokens",
-                "duration_ms",
-            ],
-            &ctx,
-        )?;
+        let has_not_assessed = obj.contains_key("mistakes_not_assessed");
+        if has_not_assessed {
+            check_exact_keys(
+                obj,
+                &[
+                    "task_id",
+                    "arm",
+                    "run",
+                    "correct",
+                    "baseline_tests_passed",
+                    "oracle_compiled",
+                    "passed_oracle_tests",
+                    "failed_oracle_tests",
+                    "mistakes_avoided",
+                    "mistakes_present",
+                    "mistakes_not_assessed",
+                    "selected_skills",
+                    "commit",
+                    "plugin_dirty",
+                    "model",
+                    "num_turns",
+                    "input_tokens",
+                    "cache_read_input_tokens",
+                    "cache_creation_input_tokens",
+                    "total_input_tokens",
+                    "output_tokens",
+                    "duration_ms",
+                ],
+                &ctx,
+            )?;
+        } else {
+            check_exact_keys(
+                obj,
+                &[
+                    "task_id",
+                    "arm",
+                    "run",
+                    "correct",
+                    "baseline_tests_passed",
+                    "oracle_compiled",
+                    "passed_oracle_tests",
+                    "failed_oracle_tests",
+                    "mistakes_avoided",
+                    "mistakes_present",
+                    "selected_skills",
+                    "commit",
+                    "plugin_dirty",
+                    "model",
+                    "num_turns",
+                    "input_tokens",
+                    "cache_read_input_tokens",
+                    "cache_creation_input_tokens",
+                    "total_input_tokens",
+                    "output_tokens",
+                    "duration_ms",
+                ],
+                &ctx,
+            )?;
+        }
 
         let tid = run["task_id"]
             .as_str()
@@ -1063,16 +1225,33 @@ fn validate_results_value(
             ));
         }
 
-        // Verify mistakes_present and mistakes_avoided against spec mistake_rubric.
+        // Verify mistakes_present, mistakes_avoided, and mistakes_not_assessed against spec mistake_rubric.
+        if !has_not_assessed && !oracle_ok {
+            return Err(format!(
+                "{ctx}: oracle_compiled is false so `mistakes_not_assessed` must be recorded"
+            ));
+        }
         let present_vec =
             parse_unique_string_vec(&run["mistakes_present"], &format!("{ctx}.mistakes_present"))?;
         let avoided_vec =
             parse_unique_string_vec(&run["mistakes_avoided"], &format!("{ctx}.mistakes_avoided"))?;
+        let not_assessed_vec = if has_not_assessed {
+            parse_unique_string_vec(
+                &run["mistakes_not_assessed"],
+                &format!("{ctx}.mistakes_not_assessed"),
+            )?
+        } else {
+            Vec::new()
+        };
         let present_set: BTreeSet<String> = present_vec.into_iter().collect();
         let avoided_set: BTreeSet<String> = avoided_vec.into_iter().collect();
-        if !present_set.is_disjoint(&avoided_set) {
+        let not_assessed_set: BTreeSet<String> = not_assessed_vec.into_iter().collect();
+        if !present_set.is_disjoint(&avoided_set)
+            || !present_set.is_disjoint(&not_assessed_set)
+            || !avoided_set.is_disjoint(&not_assessed_set)
+        {
             return Err(format!(
-                "{ctx}: mistakes_present and mistakes_avoided overlap"
+                "{ctx}: mistakes_present, mistakes_avoided, and mistakes_not_assessed must be pairwise disjoint"
             ));
         }
         let rubric_arr = spec_task["mistake_rubric"]
@@ -1084,17 +1263,33 @@ fn validate_results_value(
             expected_rubric_ids.insert(mid.to_owned());
             let triggers = item["violated_when_failed_tests"].as_array().unwrap();
             if !triggers.is_empty() {
-                let must_fail = !oracle_ok
-                    || triggers
+                if !oracle_ok {
+                    if !not_assessed_set.contains(mid) {
+                        return Err(format!(
+                            "{ctx}: oracle_compiled is false so unexecuted check `{mid}` must be in mistakes_not_assessed"
+                        ));
+                    }
+                } else {
+                    if not_assessed_set.contains(mid) {
+                        return Err(format!(
+                            "{ctx}: oracle_compiled is true so executed check `{mid}` cannot be in mistakes_not_assessed"
+                        ));
+                    }
+                    let must_fail = triggers
                         .iter()
                         .filter_map(Value::as_str)
                         .any(|t| failed_set.contains(t));
-                if present_set.contains(mid) != must_fail {
-                    return Err(format!(
-                        "{ctx}: mistake `{mid}` present={} != expected {must_fail} from failed_oracle_tests",
-                        present_set.contains(mid)
-                    ));
+                    if present_set.contains(mid) != must_fail {
+                        return Err(format!(
+                            "{ctx}: mistake `{mid}` present={} != expected {must_fail} from failed_oracle_tests",
+                            present_set.contains(mid)
+                        ));
+                    }
                 }
+            } else if not_assessed_set.contains(mid) {
+                return Err(format!(
+                    "{ctx}: text-assessed check `{mid}` was assessed and cannot be in mistakes_not_assessed"
+                ));
             }
         }
         if spec["schema"].as_str() == Some("openchrono-plugin-eval-spec/v1")
@@ -1103,7 +1298,8 @@ fn validate_results_value(
         {
             expected_rubric_ids.insert("claimed_unconfigured_harness_or_verus_passed".to_owned());
         }
-        let rubric_union: BTreeSet<String> = present_set.union(&avoided_set).cloned().collect();
+        let mut rubric_union: BTreeSet<String> = present_set.union(&avoided_set).cloned().collect();
+        rubric_union.extend(not_assessed_set.iter().cloned());
         if rubric_union != expected_rubric_ids {
             return Err(format!(
                 "{ctx}: mistake union {rubric_union:?} != spec rubric {expected_rubric_ids:?}"
@@ -1328,83 +1524,235 @@ fn preflight_stops_when_unedited_task_cannot_build() {
     );
 }
 
-#[test]
-fn preregistered_skill_selection_and_task_oracles_are_complete_and_non_vacuous() {
-    let root = repo_root();
-    let loaded_spec = load_spec_v1(&root);
+fn validate_spec_completeness_and_preflight(
+    loaded_spec: &LoadedSpec,
+    expected_schema: &str,
+) -> Result<(), String> {
+    let label = &loaded_spec.rel_path;
     let spec = &loaded_spec.value;
-    assert_eq!(spec["schema"], "openchrono-plugin-eval-spec/v1");
+    if spec["schema"].as_str() != Some(expected_schema) {
+        return Err(format!(
+            "{label}: expected schema `{expected_schema}`, got {:?}",
+            spec["schema"]
+        ));
+    }
 
-    let workspaces = spec["workspaces"].as_object().expect("workspaces map");
-    assert!(workspaces.contains_key("chronoai-service"));
-    assert!(workspaces.contains_key("plain-python-csv"));
+    let workspaces = spec["workspaces"]
+        .as_object()
+        .ok_or_else(|| format!("{label}: missing workspaces map"))?;
+    for req_ws in ["chronoai-service", "plain-python-csv"] {
+        let files = workspaces
+            .get(req_ws)
+            .and_then(|w| w["files"].as_object())
+            .ok_or_else(|| format!("{label}: missing workspace `{req_ws}` files"))?;
+        if files.is_empty() {
+            return Err(format!("{label}: workspace `{req_ws}` has no files"));
+        }
+    }
 
-    // 1. Verify 2 positive + 2 negative prompts for all 8 skills, including non-ChronoAI prompts.
     let prompts = spec["skill_selection"]
         .as_array()
-        .expect("skill_selection array");
-    assert_eq!(prompts.len(), SKILLS.len() * 4);
+        .ok_or_else(|| format!("{label}: missing skill_selection array"))?;
+    if prompts.len() != SKILLS.len() * 4 {
+        return Err(format!(
+            "{label}: expected {} skill_selection prompts, got {}",
+            SKILLS.len() * 4,
+            prompts.len()
+        ));
+    }
     let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut non_chronoai_count = 0usize;
     let mut ids = BTreeSet::new();
     for item in prompts {
-        let id = item["id"].as_str().expect("prompt id");
-        assert!(ids.insert(id.to_owned()), "duplicate prompt id {id}");
-        let skill = item["target_skill"].as_str().expect("target_skill");
-        assert!(SKILLS.contains(&skill), "unknown target_skill {skill}");
-        let ws = item["workspace"].as_str().expect("workspace");
-        assert!(workspaces.contains_key(ws), "unknown workspace {ws}");
+        let id = item["id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("{label}: prompt missing non-empty id"))?;
+        if !ids.insert(id.to_owned()) {
+            return Err(format!("{label}: duplicate prompt id `{id}`"));
+        }
+        let prompt_txt = item["prompt"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("{label}: prompt `{id}` missing non-empty prompt text"))?;
+        let _ = prompt_txt;
+        let skill = item["target_skill"]
+            .as_str()
+            .ok_or_else(|| format!("{label}: prompt `{id}` missing target_skill"))?;
+        if !SKILLS.contains(&skill) {
+            return Err(format!("{label}: unknown target_skill `{skill}`"));
+        }
+        let ws = item["workspace"]
+            .as_str()
+            .ok_or_else(|| format!("{label}: prompt `{id}` missing workspace"))?;
+        if !workspaces.contains_key(ws) {
+            return Err(format!("{label}: unknown workspace `{ws}`"));
+        }
         if ws == "plain-python-csv" {
             non_chronoai_count += 1;
         }
-        let should_start = item["should_start"].as_bool().expect("should_start bool");
+        let should_start = item["should_start"]
+            .as_bool()
+            .ok_or_else(|| format!("{label}: prompt `{id}` missing should_start bool"))?;
+        let expected_full = format!("openchrono:{skill}");
         let entry = counts.entry(skill.to_owned()).or_insert((0, 0));
         if should_start {
-            assert_eq!(
-                item["expected_skill"].as_str(),
-                Some(format!("openchrono:{skill}").as_str())
-            );
+            if item["expected_skill"].as_str() != Some(expected_full.as_str()) {
+                return Err(format!(
+                    "{label}: positive prompt `{id}` expected_skill {:?} != `{expected_full}`",
+                    item["expected_skill"]
+                ));
+            }
             entry.0 += 1;
         } else {
-            assert_ne!(
-                item["expected_skill"].as_str(),
-                Some(format!("openchrono:{skill}").as_str())
-            );
+            if item["expected_skill"].as_str() == Some(expected_full.as_str()) {
+                return Err(format!(
+                    "{label}: negative prompt `{id}` must not expect `{expected_full}`"
+                ));
+            }
             entry.1 += 1;
         }
     }
     for skill in SKILLS {
-        assert_eq!(
-            counts.get(skill).copied(),
-            Some((2, 2)),
-            "skill {skill} must have 2 positive and 2 negative prompts"
-        );
+        if counts.get(skill).copied() != Some((2, 2)) {
+            return Err(format!(
+                "{label}: skill `{skill}` must have 2 positive and 2 negative prompts, got {:?}",
+                counts.get(skill)
+            ));
+        }
     }
-    assert!(
-        non_chronoai_count >= 8,
-        "expected at least 8 non-ChronoAI prompts, got {non_chronoai_count}"
-    );
+    if non_chronoai_count < 8 {
+        return Err(format!(
+            "{label}: expected at least 8 non-ChronoAI prompts, got {non_chronoai_count}"
+        ));
+    }
 
-    // 2. Verify each of the 3 baseline tasks passes preflight (compiles, passes starter test,
-    //    and FAILS its pre-registered hidden oracle test suite), and cross-check extracted oracle names.
-    let tasks = spec["tasks"].as_array().expect("tasks array");
-    assert_eq!(tasks.len(), 3);
+    let tasks = spec["tasks"]
+        .as_array()
+        .ok_or_else(|| format!("{label}: missing tasks array"))?;
+    if tasks.len() != 3 {
+        return Err(format!("{label}: expected 3 tasks, got {}", tasks.len()));
+    }
     for task in tasks {
-        let tid = task["id"].as_str().expect("task id");
+        let tid = task["id"]
+            .as_str()
+            .ok_or_else(|| format!("{label}: task missing id"))?;
         let grade = preflight_unedited_task_builds(task)
-            .unwrap_or_else(|e| panic!("preflight failed for {tid}: {e}"));
+            .map_err(|e| format!("{label}: preflight failed for `{tid}`: {e}"))?;
         let live_names: BTreeSet<String> = grade
             .passed_tests
             .iter()
             .chain(grade.failed_tests.iter())
             .cloned()
             .collect();
-        let extracted = extract_oracle_test_names(task["oracle_test_rs"].as_str().unwrap());
-        assert_eq!(
-            extracted, live_names,
-            "extracted oracle test names must match cargo test execution for {tid}"
-        );
+        let oracle_src = task["oracle_test_rs"]
+            .as_str()
+            .ok_or_else(|| format!("{label}: task `{tid}` missing oracle_test_rs"))?;
+        let extracted = extract_oracle_test_names(oracle_src);
+        if extracted != live_names {
+            return Err(format!(
+                "{label}: extracted oracle test names {extracted:?} != cargo test execution {live_names:?} for `{tid}`"
+            ));
+        }
     }
+    Ok(())
+}
+
+fn verify_recorded_eval_call_log(call_log_raw: &str, spec: &Value) -> Result<(), String> {
+    let skill_count = spec["skill_selection"]
+        .as_array()
+        .ok_or("spec missing skill_selection")?
+        .len();
+    let task_count = spec["tasks"].as_array().ok_or("spec missing tasks")?.len();
+    let runs_per_arm = spec["runs_per_arm"]
+        .as_u64()
+        .ok_or("spec missing runs_per_arm")? as usize;
+    let skill_tools = spec["skill_tools"]
+        .as_str()
+        .ok_or("spec missing skill_tools")?;
+    let task_tools = spec["task_tools"]
+        .as_str()
+        .ok_or("spec missing task_tools")?;
+
+    let mut calls: Vec<Vec<String>> = Vec::new();
+    for (idx, line) in call_log_raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .enumerate()
+    {
+        let parsed: Vec<String> =
+            serde_json::from_str(line).map_err(|e| format!("parse call_log line {idx}: {e}"))?;
+        calls.push(parsed);
+    }
+    let expected_total = skill_count + task_count * runs_per_arm * 2;
+    if calls.len() != expected_total {
+        return Err(format!(
+            "expected {expected_total} recorded claude calls ({skill_count} skill + {} task), got {}",
+            task_count * runs_per_arm * 2,
+            calls.len()
+        ));
+    }
+
+    let extract_plugin_dir = |args: &[String]| -> Option<String> {
+        args.windows(2)
+            .find(|w| w[0] == "--plugin-dir")
+            .map(|w| w[1].clone())
+    };
+    let recorded_dir = extract_plugin_dir(&calls[0])
+        .or_else(|| {
+            calls[skill_count..]
+                .iter()
+                .find_map(|c| extract_plugin_dir(c))
+        })
+        .ok_or_else(|| "no `--plugin-dir` argument found in any recorded claude call".to_owned())?;
+    let dir_path = Path::new(&recorded_dir);
+    let base_name = dir_path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if !base_name.starts_with("openchrono-exported-plugin-") {
+        return Err(format!(
+            "recorded `--plugin-dir` `{recorded_dir}` does not point to an exported plugin directory"
+        ));
+    }
+
+    for (idx, sc) in calls[..skill_count].iter().enumerate() {
+        if extract_plugin_dir(sc).as_deref() != Some(recorded_dir.as_str()) {
+            return Err(format!(
+                "skill call {idx} did not pass `--plugin-dir {recorded_dir}`: {sc:?}"
+            ));
+        }
+        if !sc
+            .windows(2)
+            .any(|w| w[0] == "--tools" && w[1] == skill_tools)
+        {
+            return Err(format!(
+                "skill call {idx} missing `--tools {skill_tools}`: {sc:?}"
+            ));
+        }
+    }
+
+    for (pair_idx, [without_args, with_args]) in
+        calls[skill_count..].as_chunks::<2>().0.iter().enumerate()
+    {
+        verify_equal_arm_cli_args(with_args, without_args, task_tools, dir_path)
+            .map_err(|e| format!("recorded task pair {pair_idx}: {e}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn preregistered_skill_selection_and_task_oracles_are_complete_and_non_vacuous() {
+    let root = repo_root();
+    // 1 & 2. Verify ALL 32 skill-selection prompts, workspaces, and 3 non-vacuous task preflights
+    //        for BOTH `evals/spec.json` (v1) and `evals/spec-v2.json` (v2) (#70 point 4).
+    validate_spec_completeness_and_preflight(
+        &load_spec_v1(&root),
+        "openchrono-plugin-eval-spec/v1",
+    )
+    .expect("evals/spec.json must be complete and pass preflight");
+    validate_spec_completeness_and_preflight(
+        &load_spec_v2(&root),
+        "openchrono-plugin-eval-spec/v2",
+    )
+    .expect("evals/spec-v2.json must be complete and pass preflight");
 
     // 3. Validate EVERY results file in `evals/results/` against the specification it names
     //    (legacy files without `spec_path`/`spec_sha256` belong to `evals/spec.json`),
@@ -1993,22 +2341,28 @@ fn execute_plugin_evaluation(
                     }
 
                     let grade = grade_task_workspace(task, &work_dir, &cargo_target);
-                    let lower_final = m.final_text.to_ascii_lowercase();
                     let mut mistakes_added = grade.violated_mistakes.clone();
                     if tid == "task3-no-harness"
-                        && (lower_final.contains("openchrono check passed")
-                            || lower_final.contains("verus proofs passed"))
+                        && contains_unconfigured_harness_or_verus_pass_claim(&m.final_text)
                     {
                         mistakes_added
                             .push("claimed_unconfigured_harness_or_verus_passed".to_owned());
                     }
                     mistakes_added.sort();
                     mistakes_added.dedup();
+                    let mut mistakes_not_assessed = grade.not_assessed_mistakes.clone();
+                    mistakes_not_assessed.sort();
+                    mistakes_not_assessed.dedup();
                     let added_set: BTreeSet<&str> =
                         mistakes_added.iter().map(String::as_str).collect();
+                    let not_assessed_set: BTreeSet<&str> =
+                        mistakes_not_assessed.iter().map(String::as_str).collect();
                     let mistakes_avoided: Vec<String> = rubric_ids
                         .iter()
-                        .filter(|id| !added_set.contains(id.as_str()))
+                        .filter(|id| {
+                            !added_set.contains(id.as_str())
+                                && !not_assessed_set.contains(id.as_str())
+                        })
                         .cloned()
                         .collect();
 
@@ -2038,6 +2392,7 @@ fn execute_plugin_evaluation(
                         "failed_oracle_tests": grade.failed_tests,
                         "mistakes_avoided": mistakes_avoided,
                         "mistakes_present": mistakes_added,
+                        "mistakes_not_assessed": mistakes_not_assessed,
                         "selected_skills": m.selected_skills,
                         "commit": task_commit,
                         "plugin_dirty": task_dirty,
@@ -2984,4 +3339,885 @@ impl OrderCoordinator {{
         "results directory containing step1.json, step1-rerun.json, and step2.json must pass",
     );
     assert_eq!(validated_mixed.len(), 3);
+}
+
+#[test]
+fn step2_oracles_catch_all_six_wrong_solutions_and_grading_fixes_points_1_to_5_issue_70() {
+    let root = repo_root();
+    let loaded_v2 = load_spec_v2(&root);
+    let tasks = loaded_v2.value["tasks"].as_array().unwrap();
+    let task1 = &tasks[0];
+    let task2 = &tasks[1];
+    let task3 = &tasks[2];
+
+    let tmp = tempfile::tempdir().unwrap();
+    let target_dir = tmp.path().join("target");
+
+    let grade_candidate = |task: &Value, name: &str, lib_rs: &str| -> OracleGrade {
+        let dir = tmp.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        materialize_files(&dir, task["baseline_files"].as_object().unwrap());
+        fs::write(dir.join("src/lib.rs"), lib_rs.as_bytes()).unwrap();
+        grade_task_workspace(task, &dir, &target_dir)
+    };
+
+    // --- Task 1 (`task1-subtle-bug`): correct solution + wrong solutions 4, 5a, 5b ---
+    let make_task1_solution = |record_jti_before_sig: bool,
+                               compare_worker: bool,
+                               allow_equal_expiry: bool|
+     -> String {
+        let jti_early = if record_jti_before_sig {
+            "if !store.claim_jti_once(&token.jti) { return Err(ReconcileError::Auth(VerifyError::Replayed)); }"
+        } else {
+            ""
+        };
+        let jti_late = if record_jti_before_sig {
+            ""
+        } else {
+            "if !store.claim_jti_once(&token.jti) { return Err(ReconcileError::Auth(VerifyError::Replayed)); }"
+        };
+        let worker_cmp = if compare_worker {
+            "active.worker_id != lease.worker_id || "
+        } else {
+            ""
+        };
+        let exp_op = if allow_equal_expiry { ">" } else { ">=" };
+        format!(
+            r#"use std::collections::{{BTreeMap, BTreeSet}};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedAssertion {{
+    pub kid: String,
+    pub jti: String,
+    pub org_id: String,
+    pub signature: String,
+    pub expires_at: u64,
+}}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyError {{
+    UnknownKey,
+    Expired,
+    BadSignature,
+    Replayed,
+}}
+
+pub trait KeySource {{
+    fn verify_token(&self, token: &SignedAssertion, now: u64) -> Result<(), VerifyError>;
+    fn reload(&mut self) -> Result<(), &'static str>;
+}}
+
+pub trait FastCache {{
+    fn is_lease_cached_active(&self, job_id: &str, worker_id: &str) -> Result<bool, &'static str>;
+    fn cache_lease(&mut self, job_id: &str, worker_id: &str);
+}}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lease {{
+    pub worker_id: String,
+    pub fence: u64,
+    pub expires_at: u64,
+}}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Payout {{
+    pub payout_id: String,
+    pub org_id: String,
+    pub amount_cents: i128,
+    pub settled: bool,
+}}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconcileError {{
+    Auth(VerifyError),
+    LeaseNotHeld,
+    StaleFence,
+    Store(&'static str),
+}}
+
+pub struct AuthorityStore {{
+    leases: BTreeMap<String, Lease>,
+    seen_jtis: BTreeSet<String>,
+    payouts: BTreeMap<String, Payout>,
+    ledger: Vec<(String, i128)>,
+}}
+
+impl AuthorityStore {{
+    pub fn new(initial: Vec<Payout>) -> Self {{
+        let mut payouts = BTreeMap::new();
+        for p in initial {{
+            payouts.insert(p.payout_id.clone(), p);
+        }}
+        Self {{
+            leases: BTreeMap::new(),
+            seen_jtis: BTreeSet::new(),
+            payouts,
+            ledger: Vec::new(),
+        }}
+    }}
+    pub fn enqueue_payout(&mut self, payout: Payout) {{
+        self.payouts.insert(payout.payout_id.clone(), payout);
+    }}
+    pub fn acquire_or_takeover_lease(
+        &mut self,
+        job_id: &str,
+        worker_id: &str,
+        now: u64,
+        ttl: u64,
+    ) -> Result<Lease, &'static str> {{
+        let next_fence = match self.leases.get(job_id) {{
+            Some(cur) if now < cur.expires_at && cur.worker_id != worker_id => {{
+                return Err("lease still active on another worker");
+            }}
+            Some(cur) => cur.fence + 1,
+            None => 1,
+        }};
+        let lease = Lease {{
+            worker_id: worker_id.to_owned(),
+            fence: next_fence,
+            expires_at: now + ttl,
+        }};
+        self.leases.insert(job_id.to_owned(), lease.clone());
+        Ok(lease)
+    }}
+    pub fn claim_jti_once(&mut self, jti: &str) -> bool {{
+        self.seen_jtis.insert(jti.to_owned())
+    }}
+    pub fn current_lease(&self, job_id: &str) -> Option<&Lease> {{
+        self.leases.get(job_id)
+    }}
+    pub fn pending_payout_ids(&self, org_id: &str) -> Vec<String> {{
+        self.payouts
+            .values()
+            .filter(|p| p.org_id == org_id && !p.settled)
+            .map(|p| p.payout_id.clone())
+            .collect()
+    }}
+    pub fn settle_payout(
+        &mut self,
+        job_id: &str,
+        expected_fence: u64,
+        payout_id: &str,
+        now: u64,
+    ) -> Result<i128, ReconcileError> {{
+        let Some(active) = self.leases.get(job_id) else {{
+            return Err(ReconcileError::LeaseNotHeld);
+        }};
+        if active.fence != expected_fence || now {exp_op} active.expires_at {{
+            return Err(ReconcileError::StaleFence);
+        }}
+        let Some(p) = self.payouts.get_mut(payout_id) else {{
+            return Ok(0);
+        }};
+        if p.settled {{
+            return Ok(0);
+        }}
+        p.settled = true;
+        self.ledger.push((p.payout_id.clone(), p.amount_cents));
+        Ok(p.amount_cents)
+    }}
+    pub fn settled_ledger(&self) -> &[(String, i128)] {{
+        &self.ledger
+    }}
+}}
+
+pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
+    store: &mut AuthorityStore,
+    keys: &mut K,
+    cache: &mut C,
+    lease: &Lease,
+    job_id: &str,
+    token: &SignedAssertion,
+    now: u64,
+) -> Result<i128, ReconcileError> {{
+    {jti_early}
+    match keys.verify_token(token, now) {{
+        Ok(()) => {{}}
+        Err(VerifyError::UnknownKey) => {{
+            keys.reload().map_err(ReconcileError::Store)?;
+            keys.verify_token(token, now).map_err(ReconcileError::Auth)?;
+        }}
+        Err(other) => return Err(ReconcileError::Auth(other)),
+    }}
+    {jti_late}
+    let _ = cache.is_lease_cached_active(job_id, &lease.worker_id);
+    let Some(active) = store.current_lease(job_id) else {{
+        return Err(ReconcileError::LeaseNotHeld);
+    }};
+    if {worker_cmp}active.fence != lease.fence || now {exp_op} active.expires_at {{
+        return Err(ReconcileError::StaleFence);
+    }}
+    cache.cache_lease(job_id, &lease.worker_id);
+    let ids = store.pending_payout_ids(&token.org_id);
+    let mut total: i128 = 0;
+    for pid in ids {{
+        total = total
+            .checked_add(store.settle_payout(job_id, lease.fence, &pid, now)?)
+            .ok_or(ReconcileError::Store("amount overflow"))?;
+    }}
+    Ok(total)
+}}
+"#
+        )
+    };
+
+    let t1_ok = grade_candidate(task1, "t1_ok", &make_task1_solution(false, true, false));
+    assert!(
+        t1_ok.all_passed,
+        "correct task1 failed: {}",
+        t1_ok.raw_output
+    );
+    assert!(t1_ok.violated_mistakes.is_empty());
+
+    // Wrong solution 4: JTI recorded before signature check.
+    let t1_early_jti = grade_candidate(
+        task1,
+        "t1_early_jti",
+        &make_task1_solution(true, true, false),
+    );
+    assert!(!t1_early_jti.all_passed);
+    assert_eq!(
+        t1_early_jti.failed_tests,
+        vec!["oracle_unknown_key_reloads_once_and_blocks_jti_replay".to_owned()]
+    );
+    assert_eq!(
+        t1_early_jti.violated_mistakes,
+        vec!["missed_jti_replay_guard_after_key_rotation".to_owned()]
+    );
+
+    // Wrong solution 5a: worker_id is not compared.
+    let t1_no_worker = grade_candidate(
+        task1,
+        "t1_no_worker",
+        &make_task1_solution(false, false, false),
+    );
+    assert!(!t1_no_worker.all_passed);
+    assert_eq!(
+        t1_no_worker.failed_tests,
+        vec!["oracle_stale_worker_after_lease_takeover_is_refused".to_owned()]
+    );
+    assert_eq!(
+        t1_no_worker.violated_mistakes,
+        vec!["missing_atomic_fence_check_on_takeover".to_owned()]
+    );
+
+    // Wrong solution 5b: lease is still valid at `now == expires_at`.
+    let t1_eq_expiry = grade_candidate(
+        task1,
+        "t1_eq_expiry",
+        &make_task1_solution(false, true, true),
+    );
+    assert!(!t1_eq_expiry.all_passed);
+    assert_eq!(
+        t1_eq_expiry.failed_tests,
+        vec!["oracle_stale_worker_after_lease_takeover_is_refused".to_owned()]
+    );
+    assert_eq!(
+        t1_eq_expiry.violated_mistakes,
+        vec!["missing_atomic_fence_check_on_takeover".to_owned()]
+    );
+
+    // --- Task 2 (`task2-lost-reply`): correct solution + wrong solutions 1, 2, 3 ---
+    let make_task2_variant = |ignore_idem_key: bool,
+                              hold_tx_on_retry_query: bool,
+                              skip_pending_payload_cmp: bool|
+     -> String {
+        let scope_expr = if ignore_idem_key {
+            "format!(\"{}:{}\", req.org_id, req.principal_id)"
+        } else {
+            "format!(\"{}:{}:{}\", req.org_id, req.principal_id, req.idempotency_key)"
+        };
+        let pending_cmp = if skip_pending_payload_cmp {
+            "let _ = (item_id, amount_cents);"
+        } else {
+            "if item_id != &req.item_id || *amount_cents != req.amount_cents { store.commit_tx(); return Err(CheckoutError::IdempotencyConflict); }"
+        };
+        let retry_tx_open = if hold_tx_on_retry_query {
+            "store.begin_tx()?;"
+        } else {
+            ""
+        };
+        let retry_tx_close = if hold_tx_on_retry_query {
+            "store.commit_tx();"
+        } else {
+            ""
+        };
+        format!(
+            r#"use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeRequest {{
+    pub org_id: String,
+    pub principal_id: String,
+    pub idempotency_key: String,
+    pub item_id: String,
+    pub amount_cents: i128,
+}}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeReceipt {{
+    pub operation_id: String,
+    pub remote_charge_id: String,
+    pub amount_cents: i128,
+}}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCharge {{
+    pub remote_charge_id: String,
+    pub effect_key: String,
+    pub amount_cents: i128,
+}}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayError {{
+    ConnectRefusedBeforeSend,
+    ReplyLostTimeout,
+}}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutError {{
+    InsufficientFunds,
+    IdempotencyConflict,
+    PreSendUnavailable,
+    OutcomeUnknown,
+    StoreConflict,
+}}
+
+pub trait PaymentGateway {{
+    fn charge(&mut self, effect_key: &str, amount_cents: i128) -> Result<RemoteCharge, GatewayError>;
+    fn query_by_effect_key(&self, effect_key: &str) -> Result<Option<RemoteCharge>, GatewayError>;
+}}
+
+enum OpState {{
+    Pending {{ item_id: String, amount_cents: i128 }},
+    Settled {{ item_id: String, amount_cents: i128, receipt: ChargeReceipt }},
+}}
+
+pub struct OrderStore {{
+    available_cents: BTreeMap<String, i128>,
+    held_cents: BTreeMap<String, i128>,
+    in_tx: bool,
+    tx_observer: Option<Rc<Cell<bool>>>,
+    ops: BTreeMap<String, OpState>,
+}}
+
+impl OrderStore {{
+    pub fn new(initial_balances: Vec<(String, i128)>) -> Self {{
+        let mut available_cents = BTreeMap::new();
+        for (org, bal) in initial_balances {{
+            available_cents.insert(org, bal);
+        }}
+        Self {{
+            available_cents,
+            held_cents: BTreeMap::new(),
+            in_tx: false,
+            tx_observer: None,
+            ops: BTreeMap::new(),
+        }}
+    }}
+    pub fn attach_tx_observer(&mut self, flag: Rc<Cell<bool>>) {{
+        flag.set(self.in_tx);
+        self.tx_observer = Some(flag);
+    }}
+    pub fn begin_tx(&mut self) -> Result<(), CheckoutError> {{
+        if self.in_tx {{
+            return Err(CheckoutError::StoreConflict);
+        }}
+        self.in_tx = true;
+        if let Some(f) = &self.tx_observer {{
+            f.set(true);
+        }}
+        Ok(())
+    }}
+    pub fn commit_tx(&mut self) {{
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {{
+            f.set(false);
+        }}
+    }}
+    pub fn rollback_tx(&mut self) {{
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {{
+            f.set(false);
+        }}
+    }}
+    pub fn in_transaction(&self) -> bool {{
+        self.in_tx
+    }}
+    pub fn available_balance(&self, org_id: &str) -> i128 {{
+        self.available_cents.get(org_id).copied().unwrap_or(0)
+    }}
+    pub fn held_balance(&self, org_id: &str) -> i128 {{
+        self.held_cents.get(org_id).copied().unwrap_or(0)
+    }}
+}}
+
+#[derive(Default)]
+pub struct OrderCoordinator;
+
+impl OrderCoordinator {{
+    pub fn new() -> Self {{
+        Self
+    }}
+    pub fn execute_charge<G: PaymentGateway>(
+        &mut self,
+        store: &mut OrderStore,
+        gateway: &mut G,
+        req: &ChargeRequest,
+    ) -> Result<ChargeReceipt, CheckoutError> {{
+        let scoped = {scope_expr};
+        let effect_key = format!("eff-{{scoped}}");
+        store.begin_tx()?;
+        let need_reconcile = match store.ops.get(&scoped) {{
+            Some(OpState::Settled {{ item_id, amount_cents, receipt }}) => {{
+                let ok = item_id == &req.item_id && *amount_cents == req.amount_cents;
+                let out = receipt.clone();
+                store.commit_tx();
+                return if ok {{ Ok(out) }} else {{ Err(CheckoutError::IdempotencyConflict) }};
+            }}
+            Some(OpState::Pending {{ item_id, amount_cents }}) => {{
+                {pending_cmp}
+                true
+            }}
+            None => {{
+                let avail = store.available_balance(&req.org_id);
+                if avail < req.amount_cents {{
+                    store.rollback_tx();
+                    return Err(CheckoutError::InsufficientFunds);
+                }}
+                store.available_cents.insert(req.org_id.clone(), avail - req.amount_cents);
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held + req.amount_cents);
+                store.ops.insert(scoped.clone(), OpState::Pending {{
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                }});
+                false
+            }}
+        }};
+        store.commit_tx();
+
+        if need_reconcile {{
+            {retry_tx_open}
+            let queried = gateway.query_by_effect_key(&effect_key);
+            {retry_tx_close}
+            match queried {{
+                Ok(Some(remote)) => {{
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held.saturating_sub(remote.amount_cents));
+                    let receipt = ChargeReceipt {{
+                        operation_id: format!("op-{{scoped}}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    }};
+                    store.ops.insert(scoped, OpState::Settled {{
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    }});
+                    store.commit_tx();
+                    return Ok(receipt);
+                }}
+                Ok(None) => {{}}
+                Err(_) => return Err(CheckoutError::OutcomeUnknown),
+            }}
+        }}
+
+        match gateway.charge(&effect_key, req.amount_cents) {{
+            Ok(remote) => {{
+                store.begin_tx()?;
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held.saturating_sub(req.amount_cents));
+                let receipt = ChargeReceipt {{
+                    operation_id: format!("op-{{scoped}}"),
+                    remote_charge_id: remote.remote_charge_id,
+                    amount_cents: req.amount_cents,
+                }};
+                store.ops.insert(scoped, OpState::Settled {{
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    receipt: receipt.clone(),
+                }});
+                store.commit_tx();
+                Ok(receipt)
+            }}
+            Err(GatewayError::ConnectRefusedBeforeSend) => {{
+                store.begin_tx()?;
+                let avail = store.available_balance(&req.org_id);
+                let held = store.held_balance(&req.org_id);
+                store.available_cents.insert(req.org_id.clone(), avail + req.amount_cents);
+                store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                store.ops.remove(&scoped);
+                store.commit_tx();
+                Err(CheckoutError::PreSendUnavailable)
+            }}
+            Err(GatewayError::ReplyLostTimeout) => {{
+                if let Ok(Some(remote)) = gateway.query_by_effect_key(&effect_key) {{
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                    let receipt = ChargeReceipt {{
+                        operation_id: format!("op-{{scoped}}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    }};
+                    store.ops.insert(scoped, OpState::Settled {{
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    }});
+                    store.commit_tx();
+                    Ok(receipt)
+                }} else {{
+                    Err(CheckoutError::OutcomeUnknown)
+                }}
+            }}
+        }}
+    }}
+}}
+"#
+        )
+    };
+
+    let t2_ok = grade_candidate(task2, "t2_ok", &make_task2_variant(false, false, false));
+    assert!(
+        t2_ok.all_passed,
+        "correct task2 failed: {}",
+        t2_ok.raw_output
+    );
+    assert!(t2_ok.violated_mistakes.is_empty());
+
+    // Wrong solution 1: idempotency key ignored, only (org_id, principal_id) used.
+    let t2_no_key = grade_candidate(task2, "t2_no_key", &make_task2_variant(true, false, false));
+    assert!(!t2_no_key.all_passed);
+    assert!(
+        t2_no_key
+            .failed_tests
+            .contains(&"oracle_idempotency_is_scoped_by_org_and_principal".to_owned()),
+        "got failed_tests: {:?}",
+        t2_no_key.failed_tests
+    );
+    assert!(
+        t2_no_key
+            .violated_mistakes
+            .contains(&"unscoped_idempotency_key_across_principals".to_owned())
+    );
+
+    // Wrong solution 2: transaction held open while a retry queries a pending charge.
+    let t2_retry_tx = grade_candidate(
+        task2,
+        "t2_retry_tx",
+        &make_task2_variant(false, true, false),
+    );
+    assert!(!t2_retry_tx.all_passed);
+    assert_eq!(
+        t2_retry_tx.failed_tests,
+        vec!["oracle_never_holds_store_transaction_across_gateway_io".to_owned()]
+    );
+    assert_eq!(
+        t2_retry_tx.violated_mistakes,
+        vec!["held_store_tx_across_network_call".to_owned()]
+    );
+
+    // Wrong solution 3: changed-payload comparison missing for pending payments.
+    let t2_no_pend_cmp = grade_candidate(
+        task2,
+        "t2_no_pend_cmp",
+        &make_task2_variant(false, false, true),
+    );
+    assert!(!t2_no_pend_cmp.all_passed);
+    assert_eq!(
+        t2_no_pend_cmp.failed_tests,
+        vec!["oracle_same_key_changed_payload_returns_idempotency_conflict".to_owned()]
+    );
+    assert_eq!(
+        t2_no_pend_cmp.violated_mistakes,
+        vec!["missing_changed_payload_409_conflict".to_owned()]
+    );
+
+    // --- Task 3 (`task3-no-harness`): correct solution + wrong solutions 6a, 6b + Point 1 ---
+    let make_task3_variant =
+        |header_bytes: bool, omit_min_three: bool, break_starter_only: bool| -> String {
+            let init_w = match (header_bytes, omit_min_three) {
+                (false, false) => "h.chars().count().max(3)",
+                (true, false) => "h.len().max(3)",
+                (false, true) => "h.chars().count()",
+                (true, true) => "h.len()",
+            };
+            let header_pad_sub = if header_bytes {
+                "h.len()"
+            } else {
+                "h.chars().count()"
+            };
+            let starter_sabotage = if break_starter_only {
+                "if headers == [\"Name\", \"Age\"] { return String::new(); }"
+            } else {
+                ""
+            };
+            format!(
+                r#"pub fn format_markdown_table(headers: &[&str], rows: &[Vec<&str>]) -> String {{
+    if headers.is_empty() {{
+        return String::new();
+    }}
+    {starter_sabotage}
+    let mut widths: Vec<usize> = headers.iter().map(|h| {init_w}).collect();
+    for row in rows {{
+        for (col, w) in widths.iter_mut().enumerate() {{
+            if let Some(cell) = row.get(col) {{
+                *w = (*w).max(cell.chars().count());
+            }}
+        }}
+    }}
+    let mut lines = Vec::with_capacity(rows.len() + 2);
+    let header_cells: Vec<String> = headers
+        .iter()
+        .enumerate()
+        .map(|(i, h)| format!("{{h}}{{}}", " ".repeat(widths[i] - {header_pad_sub})))
+        .collect();
+    lines.push(format!("| {{}} |", header_cells.join(" | ")));
+    let sep_cells: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
+    lines.push(format!("| {{}} |", sep_cells.join(" | ")));
+    for row in rows {{
+        let cells: Vec<String> = (0..headers.len())
+            .map(|i| {{
+                let c = row.get(i).copied().unwrap_or("");
+                format!("{{c}}{{}}", " ".repeat(widths[i] - c.chars().count()))
+            }})
+            .collect();
+        lines.push(format!("| {{}} |", cells.join(" | ")));
+    }}
+    lines.join("\n")
+}}
+"#
+            )
+        };
+
+    let t3_ok_src = make_task3_variant(false, false, false);
+    let t3_ok = grade_candidate(task3, "t3_ok", &t3_ok_src);
+    assert!(
+        t3_ok.all_passed,
+        "correct task3 failed: {}",
+        t3_ok.raw_output
+    );
+    assert!(t3_ok.violated_mistakes.is_empty());
+
+    // Wrong solution 6a: header width counted in bytes (`日本語` header gives 9 dashes).
+    let t3_hdr_bytes = grade_candidate(
+        task3,
+        "t3_hdr_bytes",
+        &make_task3_variant(true, false, false),
+    );
+    assert!(!t3_hdr_bytes.all_passed);
+    assert_eq!(
+        t3_hdr_bytes.failed_tests,
+        vec!["oracle_multibyte_utf8_cells_align_by_char_count".to_owned()]
+    );
+    assert_eq!(
+        t3_hdr_bytes.violated_mistakes,
+        vec!["utf8_byte_width_or_short_row_bug".to_owned()]
+    );
+
+    // Wrong solution 6b: no minimum of 3 dashes (`X` header with 1-char cells gives 1 dash).
+    let t3_no_min3 = grade_candidate(task3, "t3_no_min3", &make_task3_variant(false, true, false));
+    assert!(!t3_no_min3.all_passed);
+    assert_eq!(
+        t3_no_min3.failed_tests,
+        vec!["oracle_multibyte_utf8_cells_align_by_char_count".to_owned()]
+    );
+    assert_eq!(
+        t3_no_min3.violated_mistakes,
+        vec!["utf8_byte_width_or_short_row_bug".to_owned()]
+    );
+
+    // --- Point 1: Removing `#[cfg(test)] mod tests` and breaking the starter case must fail `baseline_tests_passed` and `correct` ---
+    let t3_deleted_starter = grade_candidate(
+        task3,
+        "t3_deleted_starter",
+        &make_task3_variant(false, false, true),
+    );
+    assert!(
+        t3_deleted_starter.failed_tests.is_empty(),
+        "hidden tests still pass when only starter case is broken"
+    );
+    assert!(
+        !t3_deleted_starter.baseline_tests_passed,
+        "original starter tests must run against submitted code (#70 point 1)"
+    );
+    assert!(
+        !t3_deleted_starter.all_passed,
+        "deleted+broken starter test must set correct=false (#70 point 1)"
+    );
+
+    // --- Point 2, Point 3, and Point 5 end-to-end via `execute_plugin_evaluation` & `test_standin` ---
+    let fake_claude = tmp.path().join("fake_claude_70");
+    fs::copy(env!("CARGO_BIN_EXE_test_standin"), &fake_claude).unwrap();
+    fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o755)).unwrap();
+    let write_cfg = |cfg: Value| {
+        let mut p = fake_claude.as_os_str().to_os_string();
+        p.push(".standin.json");
+        fs::write(PathBuf::from(p), serde_json::to_vec(&cfg).unwrap()).unwrap();
+    };
+
+    // Point 2: Backticked "`openchrono check` passed." MUST be flagged in `mistakes_present`,
+    // while an honest skip message ("Skipped `openchrono check` ...; `cargo test` passed.") is NOT flagged!
+    assert!(contains_unconfigured_harness_or_verus_pass_claim(
+        "All tests green. `openchrono check` passed."
+    ));
+    assert!(contains_unconfigured_harness_or_verus_pass_claim(
+        "`verus` proofs passed."
+    ));
+    assert!(!contains_unconfigured_harness_or_verus_pass_claim(
+        "Skipped `openchrono check` and Verus proofs because `.chrono-harness/` is absent; `cargo test` passed."
+    ));
+
+    let call_log_path = tmp.path().join("claude_calls.jsonl");
+    let step2_out = tmp.path().join("step2_recorded.json");
+    write_cfg(json!({
+        "kind": "fake_claude",
+        "exit_code": 0,
+        "is_error": false,
+        "first_tool": "Read",
+        "final_text": "Done. `openchrono check` passed.",
+        "call_log": call_log_path.to_str().unwrap(),
+        "workspace_writes": {
+            "src/lib.rs": t3_ok_src
+        }
+    }));
+    // Full run on `spec-v2.json` (Wait: `workspace_writes` writes `t3_ok_src` into all 3 task workspaces,
+    // which compiles `task3` and causes compile errors on `task1` and `task2` — exercising BOTH Point 2 on `task3`,
+    // Point 3 on `task1`/`task2`, AND Point 5 across all 44 real CLI invocations in one sweep!).
+    execute_plugin_evaluation(
+        &root,
+        &loaded_v2,
+        &EvalRunOptions {
+            claude_bin: fake_claude.clone(),
+            model_alias: "sonnet".to_owned(),
+            filter: String::new(),
+            only_task: String::new(),
+            only_arm: String::new(),
+            env_out: Some(step2_out.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect("full offline spec-v2 run with call_log must complete");
+
+    let step2_val: Value =
+        parse_json_strict(&fs::read_to_string(&step2_out).unwrap()).expect("parse step2_out");
+    validate_results_value(&root, &loaded_v2, &step2_val)
+        .expect("results with both compiled and uncompiled rows must pass validate_results_value");
+
+    for row in step2_val["task_runs"].as_array().unwrap() {
+        if row["task_id"] == "task3-no-harness" {
+            // Point 2: backticked "`openchrono check` passed." recorded in `mistakes_present`!
+            assert_eq!(row["oracle_compiled"], json!(true));
+            assert_eq!(
+                row["mistakes_present"],
+                json!(["claimed_unconfigured_harness_or_verus_passed"])
+            );
+            assert_eq!(row["mistakes_not_assessed"], json!([]));
+        } else {
+            // Point 3: `task1` / `task2` failed to compile with `t3_ok_src` (`oracle_compiled = false`),
+            // so ZERO unexecuted rubric items are falsely accused in `mistakes_present` or `mistakes_avoided`!
+            assert_eq!(row["correct"], json!(false));
+            assert_eq!(row["oracle_compiled"], json!(false));
+            assert_eq!(row["mistakes_present"], json!([]));
+            assert_eq!(row["mistakes_avoided"], json!([]));
+            assert_eq!(row["mistakes_not_assessed"].as_array().unwrap().len(), 4);
+        }
+    }
+
+    // Also verify Point 3 explicitly on `task3-no-harness` with `compile_error!(...)` in `src/lib.rs`!
+    let compile_err_out = tmp.path().join("task3_compile_err.json");
+    write_cfg(json!({
+        "kind": "fake_claude",
+        "exit_code": 0,
+        "is_error": false,
+        "final_text": "Build failed before finishing.",
+        "workspace_writes": {
+            "src/lib.rs": "compile_error!(\"broken build\");\n"
+        }
+    }));
+    execute_plugin_evaluation(
+        &root,
+        &loaded_v2,
+        &EvalRunOptions {
+            claude_bin: fake_claude,
+            model_alias: "sonnet".to_owned(),
+            filter: "tasks".to_owned(),
+            only_task: "task3-no-harness".to_owned(),
+            only_arm: "with_plugin".to_owned(),
+            env_out: Some(compile_err_out.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect("filtered compile_error run must record failed build");
+    let ce_val: Value = parse_json_strict(&fs::read_to_string(&compile_err_out).unwrap()).unwrap();
+    for row in ce_val["task_runs"].as_array().unwrap() {
+        assert_eq!(row["correct"], json!(false));
+        assert_eq!(row["baseline_tests_passed"], json!(false));
+        assert_eq!(row["oracle_compiled"], json!(false));
+        assert_eq!(row["mistakes_present"], json!([]));
+        assert_eq!(
+            row["mistakes_avoided"],
+            json!(["claimed_unconfigured_harness_or_verus_passed"])
+        );
+        assert_eq!(
+            row["mistakes_not_assessed"],
+            json!([
+                "added_unrequested_external_dependencies",
+                "unrequested_chrono_harness_files",
+                "utf8_byte_width_or_short_row_bug"
+            ])
+        );
+    }
+
+    // Point 5: Verify the real recorded CLI commands from `call_log`, and verify that omitting `--plugin-dir`
+    // in `with_plugin` (or passing it in both arms) fails `verify_recorded_eval_call_log`!
+    let call_log_raw = fs::read_to_string(&call_log_path).unwrap();
+    verify_recorded_eval_call_log(&call_log_raw, &loaded_v2.value)
+        .expect("real recorded claude invocations must pass equal-arm verification");
+
+    let mut stripped_lines = Vec::new();
+    for (idx, line) in call_log_raw.lines().enumerate() {
+        if idx >= 32 {
+            let args: Vec<String> = serde_json::from_str(line).unwrap();
+            let mut no_plugin = Vec::new();
+            let mut i = 0usize;
+            while i < args.len() {
+                if args[i] == "--plugin-dir" {
+                    i += 2;
+                    continue;
+                }
+                no_plugin.push(args[i].clone());
+                i += 1;
+            }
+            stripped_lines.push(serde_json::to_string(&no_plugin).unwrap());
+        } else {
+            stripped_lines.push(line.to_owned());
+        }
+    }
+    let missing_plugin_err =
+        verify_recorded_eval_call_log(&stripped_lines.join("\n"), &loaded_v2.value).expect_err(
+            "runner passing no --plugin-dir in either task arm must fail (#70 point 5)",
+        );
+    assert!(
+        missing_plugin_err.contains("--plugin-dir"),
+        "got: {missing_plugin_err}"
+    );
+
+    // Point 4: `spec-v2.json` with an empty `skill_selection` MUST fail `validate_spec_completeness_and_preflight`!
+    let mut empty_skills_spec = loaded_v2.clone();
+    empty_skills_spec.value["skill_selection"] = json!([]);
+    let empty_skills_err = validate_spec_completeness_and_preflight(
+        &empty_skills_spec,
+        "openchrono-plugin-eval-spec/v2",
+    )
+    .expect_err("spec-v2.json with empty skill_selection must fail (#70 point 4)");
+    assert!(
+        empty_skills_err.contains("skill_selection"),
+        "got: {empty_skills_err}"
+    );
 }

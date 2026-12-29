@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "openchrono",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "ChronoAI engineering methodology, infrastructure workflows and Chrono Harness CI plugin for Codex, Claude Code, Antigravity and compatible agent harnesses.",
   "license": "Apache-2.0",
   "author": {

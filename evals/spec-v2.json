@@ -3,7 +3,7 @@
   "preregistered_for_issue": 57,
   "baseline_commit": "c4136a4e36463087e813d6574812ee5a451b895b",
   "min_commit": "c4136a4e36463087e813d6574812ee5a451b895b",
-  "plugin_version": "0.5.1",
+  "plugin_version": "0.5.2",
   "expected_model": "claude-sonnet-5-6",
   "arms": [
     "without_plugin",

@@ -823,6 +823,94 @@ fn run_harness_runner(cfg: &Value) -> ExitCode {
     ExitCode::from(code)
 }
 
+fn run_fake_claude(cfg: &Value, args: &[String]) -> ExitCode {
+    if let Some(log_path) = cfg["call_log"].as_str()
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path)
+    {
+        let _ = writeln!(f, "{}", serde_json::to_string(args).unwrap_or_default());
+    }
+    if let Some(writes) = cfg["workspace_writes"].as_object() {
+        for (rel, content_val) in writes {
+            if let Some(txt) = content_val.as_str() {
+                let p = Path::new(rel);
+                if let Some(parent) = p.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    let _ = fs::create_dir_all(parent);
+                }
+                fs::write(p, txt.as_bytes()).unwrap();
+            }
+        }
+    }
+    let model = cfg["model"].as_str().unwrap_or("claude-sonnet-5-6");
+    println!(
+        "{}",
+        json!({
+            "type": "system",
+            "subtype": "init",
+            "model": model
+        })
+    );
+
+    let mut content = Vec::new();
+    if let Some(ft) = cfg["first_tool"].as_str()
+        && ft != "Skill"
+    {
+        content.push(json!({
+            "type": "tool_use",
+            "name": ft,
+            "input": {}
+        }));
+    }
+    if let Some(skills) = cfg["selected_skills"].as_array() {
+        for sk in skills.iter().filter_map(Value::as_str) {
+            content.push(json!({
+                "type": "tool_use",
+                "name": "Skill",
+                "input": { "skill": sk }
+            }));
+        }
+    }
+    let final_text = cfg["final_text"].as_str().unwrap_or("completed");
+    content.push(json!({
+        "type": "text",
+        "text": final_text
+    }));
+    println!(
+        "{}",
+        json!({
+            "type": "assistant",
+            "message": { "content": content }
+        })
+    );
+
+    if !cfg["omit_result"].as_bool().unwrap_or(false) {
+        let is_error = cfg["is_error"].as_bool().unwrap_or(false);
+        println!(
+            "{}",
+            json!({
+                "type": "result",
+                "subtype": if is_error { "error_during_execution" } else { "success" },
+                "is_error": is_error,
+                "duration_ms": cfg["duration_ms"].as_u64().unwrap_or(120),
+                "num_turns": cfg["num_turns"].as_u64().unwrap_or(2),
+                "result": final_text,
+                "usage": {
+                    "input_tokens": cfg["input_tokens"].as_u64().unwrap_or(1000),
+                    "cache_read_input_tokens": cfg["cache_read_input_tokens"].as_u64().unwrap_or(250),
+                    "cache_creation_input_tokens": cfg["cache_creation_input_tokens"].as_u64().unwrap_or(50),
+                    "output_tokens": cfg["output_tokens"].as_u64().unwrap_or(80)
+                }
+            })
+        );
+    }
+    if let Some(err_txt) = cfg["stderr"].as_str() {
+        eprintln!("{err_txt}");
+    }
+    let code = cfg["exit_code"].as_i64().unwrap_or(0) as u8;
+    ExitCode::from(code)
+}
+
 fn main() -> ExitCode {
     let _ = (openchrono::VERSION, tempfile::tempdir as fn() -> _);
     let all_args: Vec<String> = std::env::args().collect();
@@ -859,6 +947,7 @@ fn main() -> ExitCode {
         Some("ci_gh") => run_ci_gh(&cfg, args),
         Some("verify_passthrough") => run_verify_passthrough(&cfg, args),
         Some("harness_runner") => run_harness_runner(&cfg),
+        Some("fake_claude") => run_fake_claude(&cfg, args),
         _ => ExitCode::SUCCESS,
     }
 }

@@ -11,6 +11,10 @@ openchrono = { version = "=0.5.1", path = "../openchrono" }
 serde_json = "1"
 tempfile = "3"
 
+[[bin]]
+name = "test_standin"
+path = "src/bin/test_standin.rs"
+
 [[test]]
 name = "verified_proofs"
 path = "tests/verified_proofs.rs"

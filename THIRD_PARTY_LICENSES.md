@@ -1,8 +1,8 @@
 # Third-Party Licenses
 
-Verified by `openchrono kit licenses` and `cargo-deny --locked --config deny.toml check licenses bans sources` against the locked dependency graphs in `crates/openchrono/Cargo.lock` and `crates/openchrono-tests/Cargo.lock` for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`.
+Verified by `openchrono kit licenses`, `cargo-deny --locked --config deny.toml --manifest-path crates/openchrono/Cargo.toml check licenses bans sources` and `cargo-deny --locked --config deny.toml --manifest-path crates/openchrono-tests/Cargo.toml check licenses bans sources` against the locked dependency graphs in `crates/openchrono/Cargo.lock` and `crates/openchrono-tests/Cargo.lock` for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`.
 
-> **Vulnerability advisories scope**: `chrono-harness check` runs `cargo-deny check licenses bans sources` offline against committed lockfiles so fixed-commit CI receipts never flip on a time-varying external advisory database fetch. Security advisories for `crates/openchrono` and `crates/openchrono-tests` are covered continuously by GitHub Dependabot security alerts and daily `cargo` updates in `.github/dependabot.yml`.
+> **Vulnerability advisories scope**: `chrono-harness check` runs `cargo-deny --locked --config deny.toml --manifest-path <crate>/Cargo.toml check licenses bans sources` offline against both committed lockfiles so fixed-commit CI receipts never flip on a time-varying external advisory database fetch. Security advisories for `crates/openchrono` and `crates/openchrono-tests` are covered continuously by GitHub Dependabot security alerts and daily `cargo` updates in `.github/dependabot.yml`.
 
 | Crate | Version | License(s) |
 | --- | --- | --- |

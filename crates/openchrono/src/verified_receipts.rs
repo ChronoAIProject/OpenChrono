@@ -2481,4 +2481,14 @@ pub fn decide_landed_check_dispatch(f: &LandedCheckFacts) -> (verdict: LandedChe
     }
 }
 
+pub fn admit_documented_proven_functions(
+    proven_inventory_nonempty: bool,
+    missing_documented_functions: usize,
+) -> (ok: bool)
+    ensures
+        ok == (proven_inventory_nonempty && missing_documented_functions == 0),
+{
+    proven_inventory_nonempty && missing_documented_functions == 0
+}
+
 } // verus!

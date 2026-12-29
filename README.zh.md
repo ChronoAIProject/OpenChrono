@@ -13,7 +13,7 @@
 
 1. **安装插件后立即可用（零仓库改动）：**
    - Agent 立即获得 4 份共享[工程规范](#共享工程规范guidelines)与 8 个[生命周期技能](#8-个核心生命周期技能skills)。
-   - 在**尚未接入 `.chrono-harness/`** 的仓库中，`openchrono plan` 与 `openchrono check` 会返回 `[INPUT-MISSING]` 并停止；各技能直接在现有检出、分支与仓库原生 `--locked` 构建/测试命令上工作，如实列出未执行的 Chrono Harness 与 Verus 门禁，**绝不会**在用户未要求时擅自启动仓库接入。
+   - 在**仅配有旧版 `.agents/skills/verify/verify`** 的仓库中，`openchrono plan` 与 `openchrono check` 会直接透传调用该校验器并返回其结果；在**既无 `.chrono-harness/` 也无 `.agents/skills/verify/verify`** 的仓库中，`openchrono plan` 与 `openchrono check` 会返回 `[INPUT-MISSING]` 并停止。各技能直接在现有检出、分支与仓库原生 `--locked` 构建/测试命令上工作，如实列出未执行的 Chrono Harness 与 Verus 门禁，**绝不会**在用户未要求时擅自启动仓库接入。
 2. **显式通过 [project-setup](skills/project-setup/SKILL.md) 完成仓库接入后启用：**
    - **Chrono Harness 本地与 GitHub 同源 CI**（[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)）：提交 `.chrono-harness/` 下的 `FILEMAP.json` 与 `projects.json` 依赖图选测、SHA-256 进程回执核验（`openchrono check`）、干净快照门禁、`contract_freeze` 两步解冻、Rust 生产函数契约盘点（`rust-contracts`）、严格 Verus 形式化证明（`openchrono verus`）、`chrono-worktree` 隔离与 `chrono-pr` 交付。
    - **ChronoAI 后端扩展门禁**（[样板工程](skills/verify/examples/chrono-harness-backend/README.md) · [后端门禁规范](guidelines/chrono-harness-ci.md#complete-backend-ci-gate-suite)）：通过经过严格 Verus 证明的 `openchrono gates`（`crates/openchrono`）执行 Crate 内外部依赖边界检查（`boundaries`；`cargo-deny` 与 `cargo-semver-checks` 通过 `external_checks` 按需选装）、基于 `tree-sitter-verus` 语法树的 `verus-boundary` 控制流检查（`boundary-flow`）、绑定目标函数的证明改错门禁（`proof-controls`）以及指定单测名称的变异门禁（`unit-mutants`）。

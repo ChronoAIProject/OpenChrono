@@ -22,10 +22,11 @@ use openchrono::verified_receipts::{
     LandedCheckFacts, LandedCheckVerdict, LandedPollStep, LicenseInventoryFacts,
     OperationReceiptFacts, PluginManifestFacts, PluginReleasePinFacts, ReleasePublishFacts,
     ReleasePublishVerdict, ReleaseTagFacts, ReleaseTagVerdict, TerminalExecutionFacts,
-    admit_auto_merge_inputs, admit_harness_report, admit_license_inventory, admit_plugin_manifests,
-    admit_plugin_release_pins, admit_post_check_stability, decide_harness_preflight,
-    decide_landed_check_dispatch, decide_landed_poll_step, decide_release_publish,
-    decide_release_tag, is_admitted_profile_rel_path, is_clean_ls_files_v_tag, is_git_commit_oid,
+    admit_auto_merge_inputs, admit_documented_proven_functions, admit_harness_report,
+    admit_license_inventory, admit_plugin_manifests, admit_plugin_release_pins,
+    admit_post_check_stability, decide_harness_preflight, decide_landed_check_dispatch,
+    decide_landed_poll_step, decide_release_publish, decide_release_tag,
+    is_admitted_profile_rel_path, is_clean_ls_files_v_tag, is_git_commit_oid,
     is_loopback_host_port, is_operation_result_path, is_process_receipt_passing,
     is_untracked_artifact_allowed, is_valid_ghcr_digest_image, is_valid_official_mongo_image,
     is_verus_run_verified, parse_release_tag,
@@ -561,6 +562,10 @@ fn local_check_receipt_adjudication_distinguishes_passed_unverified_and_failed()
     assert_eq!(parse_release_tag("v0.5"), (false, false));
     assert_eq!(parse_release_tag("v0.5.0-"), (false, false));
     assert_eq!(parse_release_tag("v0.5.0-rc/1"), (false, false));
+
+    assert!(admit_documented_proven_functions(true, 0));
+    assert!(!admit_documented_proven_functions(false, 0));
+    assert!(!admit_documented_proven_functions(true, 1));
 
     let valid_manifests = PluginManifestFacts {
         root_has_agent_plugins_schema: true,

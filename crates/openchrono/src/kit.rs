@@ -3,11 +3,12 @@
 
 use crate::json_strict::parse_json_strict;
 use crate::process_runner::run_bounded_process;
+use crate::rust_ast::{collect_proven_functions_and_boundary_presence, parse_verus_source};
 use crate::verified_receipts::{
     LicenseInventoryFacts, PluginManifestFacts, PluginReleasePinFacts, PluginSkillFacts,
-    admit_license_inventory, admit_markdown_links, admit_plugin_manifests,
-    admit_plugin_release_pins, admit_plugin_skills, admit_skill_roster, is_git_commit_oid,
-    is_valid_backtick_cell, parse_release_tag,
+    admit_documented_proven_functions, admit_license_inventory, admit_markdown_links,
+    admit_plugin_manifests, admit_plugin_release_pins, admit_plugin_skills, admit_skill_roster,
+    is_git_commit_oid, is_valid_backtick_cell, parse_release_tag,
 };
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
@@ -346,6 +347,250 @@ fn check_links(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
     }
     if !admit_markdown_links(broken_files, broken_anchors) {
         return Err(first_err.unwrap_or_else(|| "Broken Markdown link in plugin bundle".to_owned()));
+    }
+    Ok(())
+}
+
+// verus-boundary 390c9d9c52c2994731ee1b860363402a7c38650fed6f254e349f81b0d4c74544 mechanical: scans stripped Markdown prose after each "Verus-proved" phrase to extract backticked Rust function identifiers (`raw_token`, `short_fn_name`).
+pub fn extract_documented_proven_functions(stripped_markdown: &str) -> Vec<(String, String)> {
+    let parse_fn_candidate = |raw: &str| -> Option<String> {
+        let trimmed = raw.strip_suffix("()").unwrap_or(raw);
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut last_seg = "";
+        for seg in trimmed.split("::") {
+            let mut bytes = seg.bytes();
+            let first = bytes.next()?;
+            if !(first.is_ascii_alphabetic() || first == b'_') {
+                return None;
+            }
+            if !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                return None;
+            }
+            last_seg = seg;
+        }
+        let mut short_bytes = last_seg.bytes();
+        let first = short_bytes.next()?;
+        if !(first.is_ascii_lowercase() || first == b'_') {
+            return None;
+        }
+        if !short_bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            return None;
+        }
+        if matches!(
+            last_seg,
+            "as" | "async"
+                | "await"
+                | "bool"
+                | "const"
+                | "crate"
+                | "dyn"
+                | "else"
+                | "enum"
+                | "extern"
+                | "false"
+                | "fn"
+                | "for"
+                | "if"
+                | "impl"
+                | "in"
+                | "let"
+                | "loop"
+                | "match"
+                | "mod"
+                | "move"
+                | "mut"
+                | "pub"
+                | "ref"
+                | "return"
+                | "self"
+                | "static"
+                | "struct"
+                | "super"
+                | "trait"
+                | "true"
+                | "type"
+                | "unsafe"
+                | "use"
+                | "where"
+                | "while"
+        ) {
+            return None;
+        }
+        Some(last_seg.to_owned())
+    };
+
+    let mut extracted = Vec::new();
+    let mut rest = stripped_markdown;
+    while let Some(pos) = rest.find("Verus-proved") {
+        let mut cur = &rest[pos + "Verus-proved".len()..];
+        rest = cur;
+        loop {
+            cur = cur.trim_start_matches([' ', '\t']);
+            if let Some(nl) = cur.strip_prefix('\n') {
+                if nl.starts_with('\n') {
+                    cur = "";
+                    break;
+                }
+                cur = nl.trim_start_matches([' ', '\t']);
+            }
+            let word_len = cur
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+                .count();
+            if word_len == 0 {
+                break;
+            }
+            let lower = cur[..word_len].to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "across"
+                    | "and"
+                    | "are"
+                    | "as"
+                    | "at"
+                    | "always"
+                    | "by"
+                    | "cannot"
+                    | "for"
+                    | "from"
+                    | "if"
+                    | "in"
+                    | "inside"
+                    | "into"
+                    | "is"
+                    | "must"
+                    | "never"
+                    | "on"
+                    | "only"
+                    | "or"
+                    | "that"
+                    | "through"
+                    | "under"
+                    | "via"
+                    | "when"
+                    | "where"
+                    | "which"
+                    | "with"
+                    | "without"
+            ) {
+                cur = "";
+                break;
+            }
+            cur = &cur[word_len..];
+        }
+        let cur = cur.trim_start_matches([' ', '\t']);
+        if let Some(after_paren) = cur.strip_prefix('(') {
+            if after_paren.trim_start_matches([' ', '\t']).starts_with('`') {
+                let close_end = after_paren.find(')').unwrap_or(after_paren.len());
+                let mut group = &after_paren[..close_end];
+                while let Some(b1) = group.find('`') {
+                    let after_b1 = &group[b1 + 1..];
+                    let Some(b2) = after_b1.find('`') else {
+                        break;
+                    };
+                    let tok = &after_b1[..b2];
+                    if let Some(short) = parse_fn_candidate(tok) {
+                        extracted.push((tok.to_owned(), short));
+                    }
+                    group = &after_b1[b2 + 1..];
+                }
+            }
+        } else {
+            let mut list_cur = cur
+                .strip_prefix(':')
+                .unwrap_or(cur)
+                .trim_start_matches([' ', '\t']);
+            while let Some(after_b1) = list_cur.strip_prefix('`') {
+                let Some(b2) = after_b1.find('`') else {
+                    break;
+                };
+                let tok = &after_b1[..b2];
+                let Some(short) = parse_fn_candidate(tok) else {
+                    break;
+                };
+                extracted.push((tok.to_owned(), short));
+                let mut sep = after_b1[b2 + 1..].trim_start_matches([' ', '\t']);
+                if let Some(s) = sep.strip_prefix(',') {
+                    sep = s.trim_start_matches([' ', '\t']);
+                }
+                if let Some(s) = sep.strip_prefix("and ") {
+                    sep = s.trim_start_matches([' ', '\t']);
+                } else if let Some(s) = sep.strip_prefix("or ") {
+                    sep = s.trim_start_matches([' ', '\t']);
+                } else if let Some(s) = sep.strip_prefix('/') {
+                    sep = s.trim_start_matches([' ', '\t']);
+                }
+                list_cur = sep;
+            }
+        }
+    }
+    extracted
+}
+
+// verus-boundary 8b4fa57be1f17bbaaa53a9d0fad425e0dc9085e8896eda473788c817b295e60d mechanical: parses every Rust source file in `src_dir` and collects executable functions carrying Verus `ensures` postconditions.
+fn collect_crate_proven_functions(src_dir: &Path) -> Result<BTreeSet<String>, String> {
+    let mut rs_paths = Vec::new();
+    let entries = fs::read_dir(src_dir)
+        .map_err(|e| format!("Cannot read source directory {}: {e}", src_dir.display()))?;
+    for ent in entries {
+        let ent = ent.map_err(|e| format!("Cannot read entry in {}: {e}", src_dir.display()))?;
+        let p = ent.path();
+        if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("rs") {
+            rs_paths.push(p);
+        }
+    }
+    rs_paths.sort();
+    let mut proven = BTreeSet::new();
+    for p in rs_paths {
+        let label = p.display().to_string();
+        let src = fs::read_to_string(&p).map_err(|e| format!("Cannot read {label}: {e}"))?;
+        let tree = parse_verus_source(&src, &label)?;
+        collect_proven_functions_and_boundary_presence(&src, tree.root_node(), &mut proven);
+    }
+    Ok(proven)
+}
+
+// verus-boundary 79ab48ba9e98180ef3cec5b555007b52d32b5ab4c1a5e51b2e8ca8263fb5c0c7 Checks that every backticked function name after "Verus-proved" in plugin Markdown exists among `crates/openchrono/src` proved functions and delegates admission to verified_receipts::admit_documented_proven_functions.
+fn check_documented_proven_functions(
+    files: &BTreeMap<String, Vec<u8>>,
+    checkout_root: &Path,
+) -> Result<(), String> {
+    let src_dir = checkout_root.join("crates/openchrono/src");
+    if !src_dir.is_dir() {
+        return Ok(());
+    }
+    let proven = collect_crate_proven_functions(&src_dir)?;
+    let mut missing_count = 0usize;
+    let mut first_err: Option<String> = None;
+
+    for (path, content) in files {
+        if !path.ends_with(".md") {
+            continue;
+        }
+        let text =
+            std::str::from_utf8(content).map_err(|_| format!("{path}: invalid UTF-8 Markdown"))?;
+        let stripped = strip_fenced_code_blocks(text);
+        for (raw_tok, short_fn) in extract_documented_proven_functions(&stripped) {
+            if !proven.contains(&short_fn) {
+                missing_count += 1;
+                if first_err.is_none() {
+                    first_err = Some(format!(
+                        "{path}: documented Verus-proved function `{raw_tok}` does not exist in crates/openchrono/src"
+                    ));
+                }
+            }
+        }
+    }
+
+    if !admit_documented_proven_functions(!proven.is_empty(), missing_count) {
+        if proven.is_empty() {
+            return Err("No Verus-proved functions found in crates/openchrono/src".to_owned());
+        }
+        return Err(first_err.unwrap_or_else(|| {
+            "Documented Verus-proved function missing from crates/openchrono/src".to_owned()
+        }));
     }
     Ok(())
 }
@@ -945,7 +1190,7 @@ fn check_release_pins(
     Ok(())
 }
 
-// verus-boundary b7b0dbb738dc7cf6b44e0f0e550790cd79f6552f2ed7741c4c22f99dba0ed622 mechanical: loads and validates the complete OpenChrono plugin bundle from disk or a Git commit.
+// verus-boundary 30e8769b8eb96e14832af397f70365474d1030866cbb029d7fb839d697283fac mechanical: loads and validates the complete OpenChrono plugin bundle from disk or a Git commit.
 pub fn validate_plugin(
     root: &Path,
     rev: Option<&str>,
@@ -954,6 +1199,9 @@ pub fn validate_plugin(
     check_manifests(&files)?;
     check_skills(&files)?;
     check_links(&files)?;
+    if rev.is_none() {
+        check_documented_proven_functions(&files, root)?;
+    }
     check_release_pins(&files, if rev.is_none() { Some(root) } else { None })?;
     Ok(files)
 }
@@ -1373,16 +1621,16 @@ pub fn resolve_locked_third_party_licenses(
     Ok(resolved)
 }
 
-// verus-boundary 0a6cc419fe3ea5b06879a06ae33bbcbd330426f6fb495e1cdcadb904c29e604a mechanical: formats the deterministic `THIRD_PARTY_LICENSES.md` document and sorted `(Crate, Version, License(s))` Markdown table from resolved lockfile packages.
+// verus-boundary 75794f0080bbfc81208cd29d374219e782e54e9816789630ecb7516cdb9b6a5f mechanical: formats the deterministic `THIRD_PARTY_LICENSES.md` document and sorted `(Crate, Version, License(s))` Markdown table from resolved lockfile packages.
 pub fn format_third_party_licenses_markdown(
     packages: &BTreeMap<(String, String), Option<String>>,
 ) -> Result<String, String> {
     let mut out = String::from(
         "# Third-Party Licenses\n\
 \n\
-Verified by `openchrono kit licenses` and `cargo-deny --locked --config deny.toml check licenses bans sources` against the locked dependency graphs in `crates/openchrono/Cargo.lock` and `crates/openchrono-tests/Cargo.lock` for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`.\n\
+Verified by `openchrono kit licenses`, `cargo-deny --locked --config deny.toml --manifest-path crates/openchrono/Cargo.toml check licenses bans sources` and `cargo-deny --locked --config deny.toml --manifest-path crates/openchrono-tests/Cargo.toml check licenses bans sources` against the locked dependency graphs in `crates/openchrono/Cargo.lock` and `crates/openchrono-tests/Cargo.lock` for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`.\n\
 \n\
-> **Vulnerability advisories scope**: `chrono-harness check` runs `cargo-deny check licenses bans sources` offline against committed lockfiles so fixed-commit CI receipts never flip on a time-varying external advisory database fetch. Security advisories for `crates/openchrono` and `crates/openchrono-tests` are covered continuously by GitHub Dependabot security alerts and daily `cargo` updates in `.github/dependabot.yml`.\n\
+> **Vulnerability advisories scope**: `chrono-harness check` runs `cargo-deny --locked --config deny.toml --manifest-path <crate>/Cargo.toml check licenses bans sources` offline against both committed lockfiles so fixed-commit CI receipts never flip on a time-varying external advisory database fetch. Security advisories for `crates/openchrono` and `crates/openchrono-tests` are covered continuously by GitHub Dependabot security alerts and daily `cargo` updates in `.github/dependabot.yml`.\n\
 \n\
 | Crate | Version | License(s) |\n\
 | --- | --- | --- |\n",

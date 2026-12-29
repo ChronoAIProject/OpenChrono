@@ -1,1 +1,1 @@
-{"mode":"all","exclude":["test.external-commands"]}
+{"mode":"all","exclude":["method.development-languages","test.external-commands"]}

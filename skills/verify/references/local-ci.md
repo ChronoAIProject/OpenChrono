@@ -39,7 +39,7 @@ Follow the [complete backend CI gate suite](../../../guidelines/chrono-harness-c
 
 ### Receipt verification and exit codes
 
-`openchrono check` verifies the candidate, base, entry, configuration, original report (`chrono-check-report/v1`), execution plan, terminal state and every `chrono-project-operation-result/v1` SHA-256 receipt through Verus-proved decision functions (`admit_harness_registration`, `is_untracked_artifact_allowed`, `is_process_receipt_passing`, `adjudicate_local_check`). Scoped runs, external streams (`chrono-check-reference/v1`, `chrono-check-report/v2`) and reused evidence remain unverified by the local wrapper and must be inspected with the host's own reader.
+`openchrono check` verifies the candidate, base, entry, configuration, original report (`chrono-check-report/v1`), execution plan, terminal state and every `chrono-project-operation-result/v1` SHA-256 receipt through Verus-proved decision functions (`admit_harness_registration`, `is_untracked_artifact_allowed`, `is_process_receipt_passing`, `admit_harness_report`). Scoped runs, external streams (`chrono-check-reference/v1`, `chrono-check-report/v2`) and reused evidence remain unverified by the local wrapper and must be inspected with the host's own reader.
 
 | Observation | Decision |
 | --- | --- |

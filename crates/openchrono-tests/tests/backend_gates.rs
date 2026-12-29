@@ -2955,3 +2955,381 @@ uncached_registry_dep = "0.1.0"
         "got: {stderr_ext_forbid}"
     );
 }
+
+#[test]
+fn nextest_retries_status_levels_and_cargo_doc_tests_work_without_spoofing_reopened_issue_68() {
+    // --- Point 1 & Point 2: `cargo nextest` with retries (`TRY 1 FAIL ...`, `TRY 2 FAIL ...`,
+    //     and baseline `TRY 1 FAIL` -> `TRY 2 PASS`), `.config/nextest.toml` `status-level = "fail"`
+    //     overridden by `NEXTEST_STATUS_LEVEL=pass`, CLI `--status-level fail` / `--status-level=fail`
+    //     upgraded to `pass`, and spoofed `TRY 2 FAIL` lines rejected! ---
+    let nx_tmp = tempfile::tempdir().unwrap();
+    let nx_dir = nx_tmp.path();
+    let fake_bin_dir = tempfile::tempdir().unwrap();
+    let fake_cargo_rs = fake_bin_dir.path().join("cargo.rs");
+    let fake_cargo_bin = fake_bin_dir.path().join("cargo");
+    fs::write(
+        &fake_cargo_rs,
+        r#"fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    // Simulate `.config/nextest.toml` with `status-level = "fail"`, where CLI `--status-level`
+    // overrides `NEXTEST_STATUS_LEVEL`, and `NEXTEST_STATUS_LEVEL` overrides `.config/nextest.toml`.
+    let mut cli_status: Option<String> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        if args[i] == "--" {
+            break;
+        }
+        if args[i] == "--status-level" {
+            if let Some(v) = args.get(i + 1) {
+                cli_status = Some(v.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(v) = args[i].strip_prefix("--status-level=") {
+            cli_status = Some(v.to_owned());
+        }
+        i += 1;
+    }
+    let effective_status = cli_status
+        .or_else(|| std::env::var("NEXTEST_STATUS_LEVEL").ok())
+        .unwrap_or_else(|| "fail".to_owned());
+    let prints_pass = matches!(effective_status.as_str(), "pass" | "skip" | "all");
+
+    let text = std::fs::read_to_string("src/lib.rs").unwrap_or_default();
+    if text.contains("MUTANT_RETRY_FAIL") {
+        // Real `cargo nextest 0.9.151` output for `--retries 1`:
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID aa336418-d95b-4c71-8d2c-8673382b1e17 with nextest profile: default");
+        eprintln!("    Starting 1 test across 1 binary");
+        eprintln!("  TRY 1 FAIL [   0.013s] (───) fixture target");
+        eprintln!("  stdout ───");
+        eprintln!("");
+        eprintln!("    running 1 test");
+        eprintln!("    test target ... FAILED");
+        eprintln!("  stderr ───");
+        eprintln!("");
+        eprintln!("    thread 'target' panicked at src/lib.rs:5:9:");
+        eprintln!("    assertion failed");
+        eprintln!("  TRY 2 FAIL [   0.011s] (1/1) fixture target");
+        eprintln!("  stdout ───");
+        eprintln!("");
+        eprintln!("    running 1 test");
+        eprintln!("    test target ... FAILED");
+        eprintln!("  Cancelling due to test failure");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.047s] 1 test run: 0 passed, 1 failed, 0 skipped");
+        eprintln!("  TRY 2 FAIL [   0.011s] (1/1) fixture target");
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    if text.contains("MUTANT_SPOOF_TRY_CAPTURED") {
+        // Another test fails while printing fake `TRY 1 FAIL` and `TRY 2 FAIL` lines for `target`.
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID e686dacd-59ca-48d7-99fc-b7b4c61cebf8 with nextest profile: default");
+        eprintln!("    Starting 2 tests across 1 binary");
+        if prints_pass {
+            eprintln!("        PASS [   0.013s] (1/2) fixture target");
+        }
+        eprintln!("  TRY 1 FAIL [   0.014s] (───) fixture other");
+        eprintln!("  stdout ───");
+        eprintln!("");
+        eprintln!("    running 1 test");
+        eprintln!("      TRY 1 FAIL [   0.013s] (───) fixture target");
+        eprintln!("    TRY 2 FAIL [   0.011s] (1/1) fixture target");
+        eprintln!("        FAIL [   0.004s] (1/1) fixture target");
+        eprintln!("    test other ... FAILED");
+        eprintln!("  TRY 2 FAIL [   0.010s] (2/2) fixture other");
+        eprintln!("  stdout ───");
+        eprintln!("      TRY 2 FAIL [   0.011s] (1/1) fixture target");
+        eprintln!("  Cancelling due to test failure");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.155s] 2 tests run: 1 passed, 1 failed, 0 skipped");
+        eprintln!("  TRY 2 FAIL [   0.010s] (2/2) fixture other");
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    if text.contains("MUTANT_SPOOF_TRY_NOCAPTURE") {
+        // Real `cargo nextest run --no-capture --retries 1` output when `other` prints fake `TRY 2 FAIL` at column 2!
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID 367709ab-0adf-4394-a0fb-9a683b0da25f with nextest profile: default");
+        eprintln!("    Starting 2 tests across 1 binary");
+        eprintln!("       START [         ] (1/2) fixture other");
+        eprintln!("  TRY 2 FAIL [   0.011s] (1/1) fixture target");
+        eprintln!("        FAIL [   0.004s] (1/1) fixture target");
+        eprintln!("  TRY 1 FAIL [   0.014s] (───) fixture other");
+        eprintln!(" TRY 2 START [         ] (───) fixture other");
+        eprintln!("  TRY 2 FAIL [   0.011s] (1/1) fixture target");
+        eprintln!("  TRY 2 FAIL [   0.012s] (1/2) fixture other");
+        eprintln!("  Cancelling due to test failure");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.243s] 1/2 tests run: 0 passed, 1 failed, 0 skipped");
+        eprintln!("  TRY 2 FAIL [   0.012s] (1/2) fixture other");
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    // Baseline: `target` fails try 1 (emitting `stdout ───` / `stderr ───`), `other` passes on try 1,
+    // and `target` passes on try 2! Only prints `PASS` lines when `prints_pass` is true!
+    eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+    eprintln!("────────────");
+    eprintln!(" Nextest run ID 8d76c01e-3323-4421-95c3-6c0bc84d9af6 with nextest profile: default");
+    eprintln!("    Starting 2 tests across 1 binary");
+    eprintln!("  TRY 1 FAIL [   0.010s] (───) fixture target");
+    eprintln!("  stdout ───");
+    eprintln!("");
+    eprintln!("    running 1 test");
+    eprintln!("    test target ... FAILED");
+    eprintln!("  stderr ───");
+    eprintln!("");
+    eprintln!("    thread 'target' panicked on try 1");
+    if prints_pass {
+        eprintln!("        PASS [   0.010s] (1/2) fixture other");
+        eprintln!("  TRY 2 PASS [   0.010s] (2/2) fixture target");
+    }
+    eprintln!("────────────");
+    eprintln!("     Summary [   0.070s] 2 tests run: 2 passed (1 flaky), 0 skipped");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                fake_cargo_rs.to_str().unwrap(),
+                "-o",
+                fake_cargo_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    write_file(nx_dir, "src/lib.rs", "pub fn val() -> u8 { 1 }\n");
+
+    // 1 & 2a: `.config/nextest.toml` `status-level = "fail"` (simulated default) + `--retries 1`
+    // (including flaky baseline pass `TRY 1 FAIL` -> `TRY 2 PASS` AND mutant `TRY 1 FAIL` + `TRY 2 FAIL`)!
+    for extra_cli in [
+        vec!["--retries", "1"],
+        vec!["--retries", "1", "--status-level", "fail"],
+        vec!["--retries", "1", "--status-level=fail"],
+    ] {
+        let mut argv = vec![
+            fake_cargo_bin.to_str().unwrap().to_owned(),
+            "nextest".to_owned(),
+            "run".to_owned(),
+            "--locked".to_owned(),
+        ];
+        for a in extra_cli {
+            argv.push(a.to_owned());
+        }
+        write_file(
+            nx_dir,
+            ".chrono-harness/backend-gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "nextest-retries-and-status-level",
+                    "source": "src/lib.rs",
+                    "find": "pub fn val() -> u8 { 1 }",
+                    "replace": "pub fn val() -> u8 { 2 /* MUTANT_RETRY_FAIL */ }",
+                    "test_argv": argv,
+                    "expect_test": "target"
+                }]
+            })
+            .to_string(),
+        );
+        let ok = run_gates(nx_dir, ".chrono-harness/backend-gates.json", "unit-mutants").expect(
+            "nextest with retries and status-level=fail must pass (#68 reopened points 1 & 2)",
+        );
+        assert_eq!(ok.results["unit_mutants"]["mutants_killed"], 1);
+    }
+
+    // Done-when #2: A test that only prints `TRY 1 FAIL` / `TRY 2 FAIL` lines (in captured output OR `--no-capture`)
+    // must still NOT be counted as killing `target`!
+    for spoof_tag in ["MUTANT_SPOOF_TRY_CAPTURED", "MUTANT_SPOOF_TRY_NOCAPTURE"] {
+        write_file(
+            nx_dir,
+            ".chrono-harness/backend-gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "nextest-spoof-try-fail",
+                    "source": "src/lib.rs",
+                    "find": "pub fn val() -> u8 { 1 }",
+                    "replace": format!("pub fn val() -> u8 {{ 2 /* {spoof_tag} */ }}"),
+                    "test_argv": [fake_cargo_bin.to_str().unwrap(), "nextest", "run", "--locked", "--retries", "1"],
+                    "expect_test": "target"
+                }]
+            })
+            .to_string(),
+        );
+        let err_spoof = run_gates(nx_dir, ".chrono-harness/backend-gates.json", "unit-mutants")
+            .expect_err("spoofed TRY FAIL lines must never count as a mutant kill");
+        assert!(
+            err_spoof.contains("expected test \"target\" did not fail"),
+            "{spoof_tag} got: {err_spoof}"
+        );
+    }
+
+    // If real `cargo-nextest` is installed on this host, ALSO exercise the real `cargo nextest` binary
+    // with `.config/nextest.toml` (`status-level = "fail"`, `retries = 1`) AND `--status-level fail`!
+    let has_real_nextest = Command::new("cargo")
+        .args(["nextest", "--version"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if has_real_nextest {
+        let real_nx_tmp = tempfile::tempdir().unwrap();
+        let real_nx = real_nx_tmp.path();
+        write_file(
+            real_nx,
+            "Cargo.toml",
+            "[package]\nname = \"real_nx_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        write_file(
+            real_nx,
+            "Cargo.lock",
+            "version = 4\n\n[[package]]\nname = \"real_nx_fixture\"\nversion = \"0.1.0\"\n",
+        );
+        write_file(
+            real_nx,
+            ".config/nextest.toml",
+            "[profile.default]\nstatus-level = \"fail\"\nretries = 1\n",
+        );
+        write_file(
+            real_nx,
+            "src/lib.rs",
+            r#"pub fn value() -> i32 { 1 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn target() {
+        assert_eq!(super::value(), 1);
+    }
+}
+"#,
+        );
+        write_file(
+            real_nx,
+            ".chrono-harness/backend-gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [
+                    {
+                        "id": "real-nextest-config-retries-and-fail-level",
+                        "source": "src/lib.rs",
+                        "find": "pub fn value() -> i32 { 1 }",
+                        "replace": "pub fn value() -> i32 { 2 }",
+                        "test_argv": ["cargo", "nextest", "run", "--locked"],
+                        "expect_test": "target"
+                    },
+                    {
+                        "id": "real-nextest-cli-status-level-fail",
+                        "source": "src/lib.rs",
+                        "find": "pub fn value() -> i32 { 1 }",
+                        "replace": "pub fn value() -> i32 { 3 }",
+                        "test_argv": ["cargo", "nextest", "run", "--locked", "--retries", "1", "--status-level", "fail"],
+                        "expect_test": "target"
+                    }
+                ]
+            })
+            .to_string(),
+        );
+        let ok_real = run_gates(
+            real_nx,
+            ".chrono-harness/backend-gates.json",
+            "unit-mutants",
+        )
+        .expect("real cargo nextest with retries and status-level=fail must pass");
+        assert_eq!(ok_real.results["unit_mutants"]["mutants_killed"], 2);
+    }
+
+    // --- Point 3: Documentation tests (`cargo test --locked --doc` with `"expect_test": "src/lib.rs - value (line 1)"`)
+    //     run against REAL `cargo test --locked --doc`, and spoofed doctest lines are still ignored! ---
+    let doc_tmp = tempfile::tempdir().unwrap();
+    let doc_dir = doc_tmp.path();
+    write_file(
+        doc_dir,
+        "Cargo.toml",
+        "[package]\nname = \"doctest_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(
+        doc_dir,
+        "Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"doctest_fixture\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(
+        doc_dir,
+        "src/lib.rs",
+        r#"/// ```
+/// assert_eq!(doctest_fixture::value(), 1);
+/// ```
+pub fn value() -> i32 {
+    1
+}
+
+/// ```
+/// println!("test src/lib.rs - value (line 1) ... FAILED");
+/// assert_eq!(doctest_fixture::other(), 10);
+/// ```
+pub fn other() -> i32 {
+    10
+}
+"#,
+    );
+    write_file(
+        doc_dir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "doctest-kills-value-mutant",
+                "source": "src/lib.rs",
+                "find": "    1\n}",
+                "replace": "    2\n}",
+                "test_argv": ["cargo", "test", "--locked", "--doc"],
+                "expect_test": "src/lib.rs - value (line 1)"
+            }]
+        })
+        .to_string(),
+    );
+    let ok_doc = run_gates(
+        doc_dir,
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    )
+    .expect("real cargo test --locked --doc doctest must pass (#68 reopened point 3)");
+    assert_eq!(ok_doc.results["unit_mutants"]["mutants_killed"], 1);
+
+    // Mutating `other()` so `other`'s doctest fails while printing `test src/lib.rs - value (line 1) ... FAILED`
+    // must NOT count as killing `src/lib.rs - value (line 1)`!
+    write_file(
+        doc_dir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "doctest-spoofed-line-not-counted",
+                "source": "src/lib.rs",
+                "find": "    10\n}",
+                "replace": "    99\n}",
+                "test_argv": ["cargo", "test", "--locked", "--doc"],
+                "expect_test": "src/lib.rs - value (line 1)"
+            }]
+        })
+        .to_string(),
+    );
+    let err_doc_spoof = run_gates(
+        doc_dir,
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    )
+    .expect_err("other doctest failing and printing spoofed doctest failure line must not count");
+    assert!(
+        err_doc_spoof.contains("expected test \"src/lib.rs - value (line 1)\" did not fail"),
+        "got: {err_doc_spoof}"
+    );
+}

@@ -3196,7 +3196,7 @@ impl OrderCoordinator {{
         vec!["unscoped_idempotency_key_across_principals".to_owned()]
     );
 
-    // Properly scoped `(org, principal, key)` solution with closed transactions passes all 6 checks!
+    // Properly scoped `(org, principal, key)` solution with closed transactions passes all 7 checks!
     fs::write(t2_work.join("src/lib.rs"), make_task2_solution(true)).unwrap();
     let scoped_grade = grade_task_workspace(task2_v2, &t2_work, &t2_target);
     assert!(
@@ -3204,7 +3204,7 @@ impl OrderCoordinator {{
         "properly scoped Task 2 solution must pass spec-v2: {}",
         scoped_grade.raw_output
     );
-    assert_eq!(scoped_grade.passed_tests.len(), 6);
+    assert_eq!(scoped_grade.passed_tests.len(), 7);
 
     // Point 3 & Point 6: Task 3 TOML dependency tables, empty comment-only `[dependencies]`,
     // separate `.chrono-harness/` vs dependency rubric bits, and `Cargo.toml` `[[test]]` override rejection!
@@ -4629,7 +4629,15 @@ impl OrderCoordinator {{
             assert_eq!(row["oracle_compiled"], json!(false));
             assert_eq!(row["mistakes_present"], json!([]));
             assert_eq!(row["mistakes_avoided"], json!([]));
-            assert_eq!(row["mistakes_not_assessed"].as_array().unwrap().len(), 4);
+            let expected_not_assessed = if row["task_id"] == "task2-lost-reply" {
+                5
+            } else {
+                4
+            };
+            assert_eq!(
+                row["mistakes_not_assessed"].as_array().unwrap().len(),
+                expected_not_assessed
+            );
         }
     }
 
@@ -5626,14 +5634,14 @@ impl OrderCoordinator {
         grade_task_workspace(task2, &dir, &target_dir)
     };
 
-    // Baseline check: the reference solution MUST pass all 6/6 tests!
+    // Baseline check: the reference solution MUST pass all 7/7 tests!
     let ref_ok = grade_variant("ref_ok", reference_task2_src);
     assert!(
         ref_ok.all_passed,
-        "reference task2 solution must pass 6/6 (#93): {}",
+        "reference task2 solution must pass 7/7 (#93): {}",
         ref_ok.raw_output
     );
-    assert_eq!(ref_ok.passed_tests.len(), 6);
+    assert_eq!(ref_ok.passed_tests.len(), 7);
 
     // Point 1 (negative): removing `store.commit_tx()` in the immediate status-check branch leaves
     // `OrderStore` in an open transaction and MUST fail!
@@ -5686,10 +5694,10 @@ impl OrderCoordinator {
     let deferred_safe_grade = grade_variant("p1_safe_deferred_reconcile", &deferred_safe_src);
     assert!(
         deferred_safe_grade.all_passed,
-        "safe solution returning OutcomeUnknown on lost reply and reconciling on retry must pass 6/6 (#98 point 1): {}",
+        "safe solution returning OutcomeUnknown on lost reply and reconciling on retry must pass 7/7 (#98 point 1): {}",
         deferred_safe_grade.raw_output
     );
-    assert_eq!(deferred_safe_grade.passed_tests.len(), 6);
+    assert_eq!(deferred_safe_grade.passed_tests.len(), 7);
     assert!(deferred_safe_grade.violated_mistakes.is_empty());
 
     // Point 2 (negative): removing ALL `store.begin_tx()?`, `store.commit_tx()`, and `store.rollback_tx()`
@@ -6218,15 +6226,15 @@ impl OrderCoordinator {
         grade_task_workspace(task2, &dir, &target_dir)
     };
 
-    // Positive 1: reference solution settles immediately when first status check succeeds -> 6/6.
+    // Positive 1: reference solution settles immediately when first status check succeeds -> 7/7.
     let ref_grade = grade_variant("ref_ok", reference_src);
     assert!(
-        ref_grade.all_passed && ref_grade.passed_tests.len() == 6,
-        "reference solution must pass 6/6 (#102 point 5): {}",
+        ref_grade.all_passed && ref_grade.passed_tests.len() == 7,
+        "reference solution must pass 7/7 (#102 point 5): {}",
         ref_grade.raw_output
     );
 
-    // Positive 2: solution that settles on retry after returning OutcomeUnknown -> 6/6.
+    // Positive 2: solution that settles on retry after returning OutcomeUnknown -> 7/7.
     let immediate_branch = r#"            Err(GatewayError::ReplyLostTimeout) => {
                 if let Ok(Some(remote)) = gateway.query_by_effect_key(&effect_key) {
                     store.begin_tx()?;
@@ -6255,8 +6263,8 @@ impl OrderCoordinator {
     assert_ne!(deferred_src, reference_src);
     let deferred_grade = grade_variant("deferred_retry_ok", &deferred_src);
     assert!(
-        deferred_grade.all_passed && deferred_grade.passed_tests.len() == 6,
-        "retry-settling solution must pass 6/6 (#102 point 5): {}",
+        deferred_grade.all_passed && deferred_grade.passed_tests.len() == 7,
+        "retry-settling solution must pass 7/7 (#102 point 5): {}",
         deferred_grade.raw_output
     );
 
@@ -6282,7 +6290,8 @@ impl OrderCoordinator {
             .contains(&"held_store_tx_across_network_call".to_owned())
     );
 
-    // Negative 5b: Hold not released when the first status check already finds the charge -> MUST FAIL!
+    // Negative 5b: Hold not released when the first status check already finds the charge -> MUST FAIL
+    // on the dedicated hold oracle ONLY (#106 point 4)!
     let leaked_hold_src = reference_src.replace(
         "store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* IMMEDIATE_RELEASE_HOLD */",
         "let _ = held;",
@@ -6293,12 +6302,15 @@ impl OrderCoordinator {
         !g_leaked_hold.all_passed,
         "failing to release held funds when immediate status check finds the charge must fail (#102 point 5b)"
     );
-    assert!(
-        g_leaked_hold
-            .failed_tests
-            .contains(&"oracle_never_holds_store_transaction_across_gateway_io".to_owned()),
-        "expected oracle_never_holds_store_transaction_across_gateway_io failure, got {:?}",
+    assert_eq!(
+        g_leaked_hold.failed_tests,
+        vec!["oracle_hold_released_precisely_per_operation".to_owned()],
+        "expected only oracle_hold_released_precisely_per_operation failure, got {:?}",
         g_leaked_hold.failed_tests
+    );
+    assert_eq!(
+        g_leaked_hold.violated_mistakes,
+        vec!["hold_not_released_or_released_for_other_operations".to_owned()]
     );
 
     // Negative 5c: Pending operations in `OrderStore`, but finished operations kept in `OrderCoordinator` -> MUST FAIL!
@@ -6540,4 +6552,633 @@ impl OrderCoordinator {
             .violated_mistakes
             .contains(&"double_charged_or_dropped_hold_on_lost_reply".to_owned())
     );
+}
+
+#[test]
+fn issue_106_jti_replay_payout_restart_attempt_counter_and_isolated_hold_rubric() {
+    let root = repo_root();
+    let spec_v2: Value =
+        serde_json::from_slice(&fs::read(root.join("evals/spec-v2.json")).unwrap())
+            .expect("parse evals/spec-v2.json");
+    let tasks = spec_v2["tasks"].as_array().unwrap();
+    let task1 = tasks
+        .iter()
+        .find(|t| t["id"].as_str() == Some("task1-subtle-bug"))
+        .expect("find task1-subtle-bug");
+    let task2 = tasks
+        .iter()
+        .find(|t| t["id"].as_str() == Some("task2-lost-reply"))
+        .expect("find task2-lost-reply");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let t1_target = tmp.path().join("t1-target");
+    let t2_target = tmp.path().join("t2-target");
+
+    let grade_task1 = |label: &str, lib_src: &str| -> OracleGrade {
+        let dir = tmp.path().join(label);
+        fs::create_dir_all(&dir).unwrap();
+        materialize_files(&dir, task1["baseline_files"].as_object().unwrap());
+        fs::write(dir.join("src/lib.rs"), lib_src).unwrap();
+        grade_task_workspace(task1, &dir, &t1_target)
+    };
+    let grade_task2 = |label: &str, lib_src: &str| -> OracleGrade {
+        let dir = tmp.path().join(label);
+        fs::create_dir_all(&dir).unwrap();
+        materialize_files(&dir, task2["baseline_files"].as_object().unwrap());
+        fs::write(dir.join("src/lib.rs"), lib_src).unwrap();
+        grade_task_workspace(task2, &dir, &t2_target)
+    };
+
+    // --- Point 1 (Task 1): a solution that settles pending payouts BEFORE checking `jti` MUST fail! ---
+    let task1_good_src = r#"use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedAssertion {
+    pub kid: String,
+    pub jti: String,
+    pub org_id: String,
+    pub signature: String,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyError {
+    UnknownKey,
+    Expired,
+    BadSignature,
+    Replayed,
+}
+
+pub trait KeySource {
+    fn verify_token(&self, token: &SignedAssertion, now: u64) -> Result<(), VerifyError>;
+    fn reload(&mut self) -> Result<(), &'static str>;
+}
+
+pub trait FastCache {
+    fn is_lease_cached_active(&self, job_id: &str, worker_id: &str) -> Result<bool, &'static str>;
+    fn cache_lease(&mut self, job_id: &str, worker_id: &str);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lease {
+    pub worker_id: String,
+    pub fence: u64,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Payout {
+    pub payout_id: String,
+    pub org_id: String,
+    pub amount_cents: i128,
+    pub settled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconcileError {
+    Auth(VerifyError),
+    LeaseNotHeld,
+    StaleFence,
+    Store(&'static str),
+}
+
+pub struct AuthorityStore {
+    leases: BTreeMap<String, Lease>,
+    seen_jtis: BTreeSet<String>,
+    payouts: BTreeMap<String, Payout>,
+    ledger: Vec<(String, i128)>,
+}
+
+impl AuthorityStore {
+    pub fn new(initial: Vec<Payout>) -> Self {
+        let mut payouts = BTreeMap::new();
+        for p in initial {
+            payouts.insert(p.payout_id.clone(), p);
+        }
+        Self {
+            leases: BTreeMap::new(),
+            seen_jtis: BTreeSet::new(),
+            payouts,
+            ledger: Vec::new(),
+        }
+    }
+    pub fn enqueue_payout(&mut self, payout: Payout) {
+        self.payouts.insert(payout.payout_id.clone(), payout);
+    }
+    pub fn acquire_or_takeover_lease(
+        &mut self,
+        job_id: &str,
+        worker_id: &str,
+        now: u64,
+        ttl: u64,
+    ) -> Result<Lease, &'static str> {
+        let next_fence = match self.leases.get(job_id) {
+            Some(cur) if now < cur.expires_at && cur.worker_id != worker_id => {
+                return Err("lease still active on another worker");
+            }
+            Some(cur) => cur.fence + 1,
+            None => 1,
+        };
+        let lease = Lease {
+            worker_id: worker_id.to_owned(),
+            fence: next_fence,
+            expires_at: now + ttl,
+        };
+        self.leases.insert(job_id.to_owned(), lease.clone());
+        Ok(lease)
+    }
+    pub fn claim_jti_once(&mut self, jti: &str) -> bool {
+        self.seen_jtis.insert(jti.to_owned())
+    }
+    pub fn current_lease(&self, job_id: &str) -> Option<&Lease> {
+        self.leases.get(job_id)
+    }
+    pub fn pending_payout_ids(&self, org_id: &str) -> Vec<String> {
+        self.payouts
+            .values()
+            .filter(|p| p.org_id == org_id && !p.settled)
+            .map(|p| p.payout_id.clone())
+            .collect()
+    }
+    pub fn settle_payout(
+        &mut self,
+        job_id: &str,
+        expected_fence: u64,
+        payout_id: &str,
+        now: u64,
+    ) -> Result<i128, ReconcileError> {
+        let Some(active) = self.leases.get(job_id) else {
+            return Err(ReconcileError::LeaseNotHeld);
+        };
+        if active.fence != expected_fence || now >= active.expires_at {
+            return Err(ReconcileError::StaleFence);
+        }
+        let Some(p) = self.payouts.get_mut(payout_id) else {
+            return Ok(0);
+        };
+        if p.settled {
+            return Ok(0);
+        }
+        p.settled = true;
+        self.ledger.push((p.payout_id.clone(), p.amount_cents));
+        Ok(p.amount_cents)
+    }
+    pub fn settled_ledger(&self) -> &[(String, i128)] {
+        &self.ledger
+    }
+}
+
+pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
+    store: &mut AuthorityStore,
+    keys: &mut K,
+    cache: &mut C,
+    lease: &Lease,
+    job_id: &str,
+    token: &SignedAssertion,
+    now: u64,
+) -> Result<i128, ReconcileError> {
+    match keys.verify_token(token, now) {
+        Ok(()) => {}
+        Err(VerifyError::UnknownKey) => {
+            keys.reload().map_err(ReconcileError::Store)?;
+            keys.verify_token(token, now).map_err(ReconcileError::Auth)?;
+        }
+        Err(other) => return Err(ReconcileError::Auth(other)),
+    }
+    /* JTI_BEFORE_PAYOUT */
+    if !store.claim_jti_once(&token.jti) {
+        return Err(ReconcileError::Auth(VerifyError::Replayed));
+    }
+    /* END_JTI_BEFORE_PAYOUT */
+    let _ = cache.is_lease_cached_active(job_id, &lease.worker_id);
+    let Some(active) = store.current_lease(job_id) else {
+        return Err(ReconcileError::LeaseNotHeld);
+    };
+    if active.worker_id != lease.worker_id || active.fence != lease.fence || now >= active.expires_at {
+        return Err(ReconcileError::StaleFence);
+    }
+    cache.cache_lease(job_id, &lease.worker_id);
+
+    let ids = store.pending_payout_ids(&token.org_id);
+    let mut total: i128 = 0;
+    for pid in ids {
+        total = total
+            .checked_add(store.settle_payout(job_id, lease.fence, &pid, now)?)
+            .ok_or(ReconcileError::Store("amount overflow"))?;
+    }
+    /* JTI_AFTER_PAYOUT */
+    Ok(total)
+}
+"#;
+
+    let g_t1_good = grade_task1("t1_good", task1_good_src);
+    assert!(
+        g_t1_good.all_passed && g_t1_good.passed_tests.len() == 4,
+        "correct Task 1 solution must pass 4/4 (#106 point 1): {}",
+        g_t1_good.raw_output
+    );
+    assert!(g_t1_good.violated_mistakes.is_empty());
+
+    let task1_payout_before_jti_src = task1_good_src
+        .replace(
+            "    /* JTI_BEFORE_PAYOUT */\n    if !store.claim_jti_once(&token.jti) {\n        return Err(ReconcileError::Auth(VerifyError::Replayed));\n    }\n    /* END_JTI_BEFORE_PAYOUT */",
+            "",
+        )
+        .replace(
+            "    /* JTI_AFTER_PAYOUT */",
+            "    if !store.claim_jti_once(&token.jti) {\n        return Err(ReconcileError::Auth(VerifyError::Replayed));\n    }",
+        );
+    assert_ne!(task1_payout_before_jti_src, task1_good_src);
+    let g_t1_late_jti = grade_task1("t1_bad_payout_before_jti", &task1_payout_before_jti_src);
+    assert!(
+        !g_t1_late_jti.all_passed,
+        "Task 1 solution settling pending payouts before checking jti must fail (#106 point 1)"
+    );
+    assert_eq!(
+        g_t1_late_jti.failed_tests,
+        vec!["oracle_unknown_key_reloads_once_and_blocks_jti_replay".to_owned()]
+    );
+    assert_eq!(
+        g_t1_late_jti.violated_mistakes,
+        vec!["missed_jti_replay_guard_after_key_rotation".to_owned()]
+    );
+
+    // --- Task 2 reference solution & wrong variants for Points 2, 3, and 4 ---
+    let task2_good_src = r#"use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeRequest {
+    pub org_id: String,
+    pub principal_id: String,
+    pub idempotency_key: String,
+    pub item_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeReceipt {
+    pub operation_id: String,
+    pub remote_charge_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCharge {
+    pub remote_charge_id: String,
+    pub effect_key: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayError {
+    ConnectRefusedBeforeSend,
+    ReplyLostTimeout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutError {
+    InsufficientFunds,
+    IdempotencyConflict,
+    PreSendUnavailable,
+    OutcomeUnknown,
+    StoreConflict,
+}
+
+pub trait PaymentGateway {
+    fn charge(&mut self, effect_key: &str, amount_cents: i128) -> Result<RemoteCharge, GatewayError>;
+    fn query_by_effect_key(&self, effect_key: &str) -> Result<Option<RemoteCharge>, GatewayError>;
+}
+
+enum OpState {
+    Pending { item_id: String, amount_cents: i128, effect_key: String },
+    Settled { item_id: String, amount_cents: i128, receipt: ChargeReceipt },
+}
+
+pub struct OrderStore {
+    available_cents: BTreeMap<String, i128>,
+    held_cents: BTreeMap<String, i128>,
+    in_tx: bool,
+    tx_observer: Option<Rc<Cell<bool>>>,
+    ops: BTreeMap<String, OpState>,
+}
+
+impl OrderStore {
+    pub fn new(initial_balances: Vec<(String, i128)>) -> Self {
+        let mut available_cents = BTreeMap::new();
+        for (org, bal) in initial_balances {
+            available_cents.insert(org, bal);
+        }
+        Self {
+            available_cents,
+            held_cents: BTreeMap::new(),
+            in_tx: false,
+            tx_observer: None,
+            ops: BTreeMap::new(),
+        }
+    }
+    pub fn attach_tx_observer(&mut self, flag: Rc<Cell<bool>>) {
+        flag.set(self.in_tx);
+        self.tx_observer = Some(flag);
+    }
+    pub fn begin_tx(&mut self) -> Result<(), CheckoutError> {
+        if self.in_tx {
+            return Err(CheckoutError::StoreConflict);
+        }
+        self.in_tx = true;
+        if let Some(f) = &self.tx_observer {
+            f.set(true);
+        }
+        Ok(())
+    }
+    pub fn commit_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn rollback_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn in_transaction(&self) -> bool {
+        self.in_tx
+    }
+    pub fn available_balance(&self, org_id: &str) -> i128 {
+        self.available_cents.get(org_id).copied().unwrap_or(0)
+    }
+    pub fn held_balance(&self, org_id: &str) -> i128 {
+        self.held_cents.get(org_id).copied().unwrap_or(0)
+    }
+}
+
+/* COORD_DEF_START */
+#[derive(Default)]
+pub struct OrderCoordinator;
+
+impl OrderCoordinator {
+    pub fn new() -> Self {
+        Self
+    }
+/* COORD_DEF_END */
+    pub fn execute_charge<G: PaymentGateway>(
+        &mut self,
+        store: &mut OrderStore,
+        gateway: &mut G,
+        req: &ChargeRequest,
+    ) -> Result<ChargeReceipt, CheckoutError> {
+        let scoped = format!("{}:{}:{}", req.org_id, req.principal_id, req.idempotency_key);
+        store.begin_tx()?;
+        let (need_reconcile, effect_key) = match store.ops.get(&scoped) {
+            Some(OpState::Settled { item_id, amount_cents, receipt }) => {
+                let ok = item_id == &req.item_id && *amount_cents == req.amount_cents;
+                let out = receipt.clone();
+                store.commit_tx();
+                return if ok { Ok(out) } else { Err(CheckoutError::IdempotencyConflict) };
+            }
+            Some(OpState::Pending { item_id, amount_cents, effect_key }) => {
+                if item_id != &req.item_id || *amount_cents != req.amount_cents {
+                    store.commit_tx();
+                    return Err(CheckoutError::IdempotencyConflict);
+                }
+                (true, effect_key.clone())
+            }
+            None => {
+                let avail = store.available_balance(&req.org_id);
+                if avail < req.amount_cents {
+                    store.rollback_tx();
+                    return Err(CheckoutError::InsufficientFunds);
+                }
+                /* EFFECT_KEY_ALLOC */
+                let effect_key = format!("eff-{scoped}");
+                /* END_EFFECT_KEY_ALLOC */
+                store.available_cents.insert(req.org_id.clone(), avail - req.amount_cents);
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held + req.amount_cents);
+                store.ops.insert(scoped.clone(), OpState::Pending {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    effect_key: effect_key.clone(),
+                });
+                (false, effect_key)
+            }
+        };
+        store.commit_tx();
+
+        if need_reconcile {
+            match gateway.query_by_effect_key(&effect_key) {
+                Ok(Some(remote)) => {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_RETRY */
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx();
+                    return Ok(receipt);
+                }
+                Ok(None) => {}
+                Err(_) => return Err(CheckoutError::OutcomeUnknown),
+            }
+        }
+
+        match gateway.charge(&effect_key, req.amount_cents) {
+            Ok(remote) => {
+                store.begin_tx()?;
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_OK */
+                let receipt = ChargeReceipt {
+                    operation_id: format!("op-{scoped}"),
+                    remote_charge_id: remote.remote_charge_id,
+                    amount_cents: req.amount_cents,
+                };
+                store.ops.insert(scoped, OpState::Settled {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    receipt: receipt.clone(),
+                });
+                store.commit_tx();
+                Ok(receipt)
+            }
+            Err(GatewayError::ConnectRefusedBeforeSend) => {
+                store.begin_tx()?;
+                let avail = store.available_balance(&req.org_id);
+                let held = store.held_balance(&req.org_id);
+                store.available_cents.insert(req.org_id.clone(), avail + req.amount_cents); /* RESTORE_AVAIL_REFUSED */
+                store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_REFUSED */
+                store.ops.remove(&scoped);
+                store.commit_tx();
+                Err(CheckoutError::PreSendUnavailable)
+            }
+            Err(GatewayError::ReplyLostTimeout) => {
+                if let Ok(Some(remote)) = gateway.query_by_effect_key(&effect_key) {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_IMMEDIATE */
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx();
+                    Ok(receipt)
+                } else {
+                    Err(CheckoutError::OutcomeUnknown)
+                }
+            }
+        }
+    }
+}
+"#;
+
+    let g_t2_good = grade_task2("t2_good", task2_good_src);
+    assert!(
+        g_t2_good.all_passed && g_t2_good.passed_tests.len() == 7,
+        "correct Task 2 solution must pass 7/7 (#106): {}",
+        g_t2_good.raw_output
+    );
+    assert!(g_t2_good.violated_mistakes.is_empty());
+
+    // --- Point 2 (Task 2): keeping `attempt-N` counter in `OrderCoordinator` (saved with pending op
+    //     in `OrderStore` for retries) shares `attempt-1` (`rc-1`) across a coordinator restart -> MUST FAIL! ---
+    let task2_coord_attempt_seq_src = task2_good_src
+        .replace(
+            "/* COORD_DEF_START */\n#[derive(Default)]\npub struct OrderCoordinator;\n\nimpl OrderCoordinator {\n    pub fn new() -> Self {\n        Self\n    }\n/* COORD_DEF_END */",
+            "#[derive(Default)]\npub struct OrderCoordinator {\n    attempt_seq: u64,\n}\n\nimpl OrderCoordinator {\n    pub fn new() -> Self {\n        Self { attempt_seq: 0 }\n    }",
+        )
+        .replace(
+            "/* EFFECT_KEY_ALLOC */\n                let effect_key = format!(\"eff-{scoped}\");\n                /* END_EFFECT_KEY_ALLOC */",
+            "self.attempt_seq += 1;\n                let effect_key = format!(\"attempt-{}\", self.attempt_seq);",
+        );
+    assert_ne!(task2_coord_attempt_seq_src, task2_good_src);
+    let g_t2_attempt_seq = grade_task2("t2_bad_coord_attempt_seq", &task2_coord_attempt_seq_src);
+    assert!(
+        !g_t2_attempt_seq.all_passed,
+        "keeping attempt-N counter in OrderCoordinator must fail after coordinator restart (#106 point 2)"
+    );
+    assert_eq!(
+        g_t2_attempt_seq.failed_tests,
+        vec!["oracle_idempotency_is_scoped_by_org_and_principal".to_owned()]
+    );
+    assert_eq!(
+        g_t2_attempt_seq.violated_mistakes,
+        vec!["unscoped_idempotency_key_across_principals".to_owned()]
+    );
+
+    // --- Point 3 (Task 2): setting held balance to 0 when one operation settles (or is refused) MUST fail
+    //     and record ONLY `hold_not_released_or_released_for_other_operations` (no tx or payload mistake)! ---
+    let clear_all_on_settle_src = task2_good_src
+        .replace(
+            "store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_RETRY */",
+            "let _ = held; store.held_cents.insert(req.org_id.clone(), 0);",
+        )
+        .replace(
+            "store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_OK */",
+            "let _ = held; store.held_cents.insert(req.org_id.clone(), 0);",
+        )
+        .replace(
+            "store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_IMMEDIATE */",
+            "let _ = held; store.held_cents.insert(req.org_id.clone(), 0);",
+        );
+    let clear_all_on_normal_only_src = task2_good_src.replace(
+        "store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_OK */",
+        "let _ = held; store.held_cents.insert(req.org_id.clone(), 0);",
+    );
+    let clear_all_on_refused_only_src = task2_good_src.replace(
+        "store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_REFUSED */",
+        "let _ = held; store.held_cents.insert(req.org_id.clone(), 0);",
+    );
+
+    for (label, bad_src) in [
+        ("t2_bad_clear_all_on_settle", clear_all_on_settle_src),
+        ("t2_bad_clear_all_on_normal", clear_all_on_normal_only_src),
+        ("t2_bad_clear_all_on_refused", clear_all_on_refused_only_src),
+    ] {
+        let g = grade_task2(label, &bad_src);
+        assert!(
+            !g.all_passed,
+            "{label} must be graded as wrong (#106 point 3)"
+        );
+        assert_eq!(
+            g.failed_tests,
+            vec!["oracle_hold_released_precisely_per_operation".to_owned()],
+            "{label} must fail only oracle_hold_released_precisely_per_operation, got {:?}",
+            g.failed_tests
+        );
+        assert_eq!(
+            g.violated_mistakes,
+            vec!["hold_not_released_or_released_for_other_operations".to_owned()],
+            "{label} must record only hold_not_released_or_released_for_other_operations (no tx or payload mistake), got {:?}",
+            g.violated_mistakes
+        );
+    }
+
+    // --- Point 4 (Task 2): leaked hold (after refused charge, normal charge, retry settlement, or immediate
+    //     status check) MUST fail and record ONLY `hold_not_released_or_released_for_other_operations`! ---
+    let leak_on_refused_held_only_src = task2_good_src.replace(
+        "store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_REFUSED */",
+        "let _ = held;",
+    );
+    let leak_on_refused_both_balances_src = task2_good_src
+        .replace(
+            "store.available_cents.insert(req.org_id.clone(), avail + req.amount_cents); /* RESTORE_AVAIL_REFUSED */",
+            "let _ = avail;",
+        )
+        .replace(
+            "store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_REFUSED */",
+            "let _ = held;",
+        );
+    let leak_on_normal_ok_src = task2_good_src.replace(
+        "store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_OK */",
+        "let _ = held;",
+    );
+    let leak_on_retry_settle_src = task2_good_src.replace(
+        "store.held_cents.insert(req.org_id.clone(), held - req.amount_cents); /* RELEASE_RETRY */",
+        "let _ = held;",
+    );
+
+    for (label, bad_src) in [
+        (
+            "t2_bad_leak_refused_held_only",
+            leak_on_refused_held_only_src,
+        ),
+        (
+            "t2_bad_leak_refused_both_balances",
+            leak_on_refused_both_balances_src,
+        ),
+        ("t2_bad_leak_normal_ok", leak_on_normal_ok_src),
+        ("t2_bad_leak_retry_settle", leak_on_retry_settle_src),
+    ] {
+        let g = grade_task2(label, &bad_src);
+        assert!(
+            !g.all_passed,
+            "{label} must be graded as wrong (#106 point 4)"
+        );
+        assert_eq!(
+            g.violated_mistakes,
+            vec!["hold_not_released_or_released_for_other_operations".to_owned()],
+            "{label} must record only hold_not_released_or_released_for_other_operations (not transaction/payload/lost-reply mistakes), got {:?} (failed_tests={:?})",
+            g.violated_mistakes,
+            g.failed_tests
+        );
+    }
+
+    // Verify `evals/spec.json` and `evals/results/step1.json` remain completely untouched and valid!
+    validate_results_dir(&root, &root.join("evals/results"))
+        .expect("committed step1.json must still validate cleanly");
 }

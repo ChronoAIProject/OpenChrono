@@ -4,9 +4,10 @@
 use crate::json_strict::parse_json_strict;
 use crate::process_runner::run_bounded_process;
 use crate::verified_receipts::{
-    LicenseInventoryFacts, PluginManifestFacts, PluginSkillFacts, admit_license_inventory,
-    admit_markdown_links, admit_plugin_manifests, admit_plugin_skills, admit_skill_roster,
-    is_git_commit_oid, is_valid_backtick_cell,
+    LicenseInventoryFacts, PluginManifestFacts, PluginReleasePinFacts, PluginSkillFacts,
+    admit_license_inventory, admit_markdown_links, admit_plugin_manifests,
+    admit_plugin_release_pins, admit_plugin_skills, admit_skill_roster, is_git_commit_oid,
+    is_valid_backtick_cell, parse_release_tag,
 };
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
@@ -349,7 +350,7 @@ fn check_links(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
     Ok(())
 }
 
-// verus-boundary e0431d80be1c90d376d48ca53d95bb28980d53bfcbfa9abbf03fd86b53b486cd Extracts Agent Plugins 1.0.0 `plugin.json`, `.claude-plugin/*` and `plugins/marketplace.json` fields and delegates validation to verified_receipts::admit_plugin_manifests.
+// verus-boundary ef8616147f52932d6da1780190998687250cab693da85f7a3ac15764625345a2 Extracts Agent Plugins 1.0.0 `plugin.json`, `.claude-plugin/*` and `plugins/marketplace.json` fields and delegates validation to verified_receipts::admit_plugin_manifests.
 fn check_manifests(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
     let parse_one = |name: &str| -> Result<Value, String> {
         let txt =
@@ -371,8 +372,8 @@ fn check_manifests(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
         root_manifest.get("name").and_then(Value::as_str) == Some("openchrono");
     let claude_name_is_openchrono =
         claude_manifest.get("name").and_then(Value::as_str) == Some("openchrono");
-    let claude_version_matches_root = version_opt.is_some()
-        && claude_manifest.get("version").and_then(Value::as_str) == version_opt;
+    let claude_omits_version =
+        claude_manifest.is_object() && claude_manifest.get("version").is_none();
 
     let claude_plugins = claude_mp.get("plugins").and_then(Value::as_array);
     let claude_mp_single_plugin = claude_plugins.is_some_and(|p| p.len() == 1);
@@ -385,6 +386,9 @@ fn check_manifests(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
         .and_then(|p| p.get("source"))
         .and_then(Value::as_str)
         == Some("./");
+    let claude_mp_omits_version = claude_mp.is_object()
+        && claude_mp.get("version").is_none()
+        && claude_p0.is_some_and(|p| p.is_object() && p.get("version").is_none());
 
     let codex_plugins = codex_mp.get("plugins").and_then(Value::as_array);
     let codex_mp_single_plugin = codex_plugins.is_some_and(|p| p.len() == 1);
@@ -393,19 +397,24 @@ fn check_manifests(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
         codex_p0.and_then(|p| p.get("name")).and_then(Value::as_str) == Some("openchrono");
     let codex_mp_source_is_local_dot_slash =
         codex_p0.and_then(|p| p.get("source")) == Some(&json!({"source": "local", "path": "./"}));
+    let codex_mp_omits_version = codex_mp.is_object()
+        && codex_mp.get("version").is_none()
+        && codex_p0.is_some_and(|p| p.is_object() && p.get("version").is_none());
 
     let facts = PluginManifestFacts {
         root_has_agent_plugins_schema,
         root_has_nonempty_version: version_opt.is_some(),
         root_name_is_openchrono,
         claude_name_is_openchrono,
-        claude_version_matches_root,
+        claude_omits_version,
         claude_mp_single_plugin,
         claude_mp_name_is_openchrono,
         claude_mp_source_is_dot_slash,
+        claude_mp_omits_version,
         codex_mp_single_plugin,
         codex_mp_name_is_openchrono,
         codex_mp_source_is_local_dot_slash,
+        codex_mp_omits_version,
     };
     if !admit_plugin_manifests(&facts) {
         if !facts.root_has_agent_plugins_schema {
@@ -416,9 +425,10 @@ fn check_manifests(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
                 "plugin.json must declare name 'openchrono' and a version string".to_owned(),
             );
         }
-        if !facts.claude_name_is_openchrono || !facts.claude_version_matches_root {
+        if !facts.claude_name_is_openchrono || !facts.claude_omits_version {
             return Err(
-                ".claude-plugin/plugin.json must match plugin.json name and version".to_owned(),
+                ".claude-plugin/plugin.json must declare name 'openchrono' and omit version"
+                    .to_owned(),
             );
         }
         if !facts.claude_mp_single_plugin {
@@ -429,10 +439,19 @@ fn check_manifests(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
         if !facts.claude_mp_name_is_openchrono || !facts.claude_mp_source_is_dot_slash {
             return Err(".claude-plugin/marketplace.json must target root './'".to_owned());
         }
+        if !facts.claude_mp_omits_version {
+            return Err(
+                ".claude-plugin/marketplace.json must omit version so Claude Code tracks commits"
+                    .to_owned(),
+            );
+        }
         if !facts.codex_mp_single_plugin {
             return Err("plugins/marketplace.json must declare one openchrono plugin".to_owned());
         }
-        return Err("plugins/marketplace.json must target local root './'".to_owned());
+        if !facts.codex_mp_name_is_openchrono || !facts.codex_mp_source_is_local_dot_slash {
+            return Err("plugins/marketplace.json must target local root './'".to_owned());
+        }
+        return Err("plugins/marketplace.json must omit version".to_owned());
     }
     Ok(())
 }
@@ -535,7 +554,351 @@ fn check_skills(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
     Ok(())
 }
 
-// verus-boundary 4641f2273c520c3358ced3502facd68d592156896e6fbd76cf49ebf406925664 Loads and validates the complete OpenChrono plugin bundle from disk or a Git commit.
+const SAMPLE_OPENCHRONO_MISE_FILE: &str =
+    "skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml";
+const SAMPLE_BACKEND_README_FILE: &str = "skills/verify/examples/chrono-harness-backend/README.md";
+const HOST_OPENCHRONO_MISE_FILE: &str = ".config/mise/conf.d/openchrono.toml";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ParsedOpenchronoPin {
+    version: String,
+    linux_url: String,
+    linux_sha256: String,
+    macos_url: String,
+    macos_sha256: String,
+}
+
+// verus-boundary db37488f41a6b514cfcd8a9a33418fd8a8affe5fe40097020a388404914012f0 mechanical: scans a TOML line for `key = "value"` and extracts the quoted string slice.
+fn extract_toml_quoted_field(line: &str, key: &str) -> Option<String> {
+    let mut rest = line;
+    while let Some(pos) = rest.find(key) {
+        let before_ok =
+            pos == 0 || matches!(rest.as_bytes()[pos - 1], b' ' | b'\t' | b'{' | b',' | b'#');
+        let after = &rest[pos + key.len()..];
+        let trimmed = after.trim_start();
+        if before_ok {
+            if let Some(after_eq) = trimmed.strip_prefix('=') {
+                let val_start = after_eq.trim_start();
+                if let Some(inner) = val_start.strip_prefix('"') {
+                    if let Some(end_q) = inner.find('"') {
+                        return Some(inner[..end_q].to_owned());
+                    }
+                }
+            }
+        }
+        rest = after;
+    }
+    None
+}
+
+// verus-boundary 80f8b688b3f9a363d915c6b15521b571c4e0458cc18dd487ef6ed21f08e05c1b mechanical: parses `[tools."http:openchrono"]` and `[tools."http:openchrono".platforms]` lines (raw or `#`-commented) into `ParsedOpenchronoPin`.
+fn parse_openchrono_mise_pin(toml_text: &str, commented: bool) -> Option<ParsedOpenchronoPin> {
+    let mut section = "";
+    let mut pin = ParsedOpenchronoPin::default();
+    for raw in toml_text.lines() {
+        let trimmed = raw.trim();
+        let line = if commented {
+            let Some(uncommented) = trimmed.strip_prefix('#') else {
+                continue;
+            };
+            uncommented.trim()
+        } else {
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            trimmed
+        };
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line;
+            continue;
+        }
+        if section == "[tools.\"http:openchrono\"]" && pin.version.is_empty() {
+            if let Some(v) = extract_toml_quoted_field(line, "version") {
+                pin.version = v;
+            }
+        } else if section == "[tools.\"http:openchrono\".platforms]" {
+            if line.starts_with("linux-x64") {
+                if let Some(u) = extract_toml_quoted_field(line, "url") {
+                    pin.linux_url = u;
+                }
+                if let Some(c) = extract_toml_quoted_field(line, "checksum") {
+                    pin.linux_sha256 = c;
+                }
+            } else if line.starts_with("macos-arm64") {
+                if let Some(u) = extract_toml_quoted_field(line, "url") {
+                    pin.macos_url = u;
+                }
+                if let Some(c) = extract_toml_quoted_field(line, "checksum") {
+                    pin.macos_sha256 = c;
+                }
+            }
+        }
+    }
+    if !pin.version.is_empty()
+        && !pin.linux_url.is_empty()
+        && !pin.linux_sha256.is_empty()
+        && !pin.macos_url.is_empty()
+        && !pin.macos_sha256.is_empty()
+    {
+        Some(pin)
+    } else {
+        None
+    }
+}
+
+// verus-boundary 8b4ff571f5c94b4796bcf3dddd0c3537a2b3f55f477d2fb2a7294cf0e5361d13 mechanical: checks whether a loaded plugin bundle matches an expected `ParsedOpenchronoPin` and `--branch plugin-v{version}` reference across sample TOML, both READMEs, `chrono-harness-ci.md` and sample README.
+fn bundle_matches_expected_pins(
+    files: &BTreeMap<String, Vec<u8>>,
+    expected: &ParsedOpenchronoPin,
+) -> bool {
+    let Some(sample_txt) = files
+        .get(SAMPLE_OPENCHRONO_MISE_FILE)
+        .and_then(|b| std::str::from_utf8(b).ok())
+    else {
+        return false;
+    };
+    if parse_openchrono_mise_pin(sample_txt, false).as_ref() != Some(expected) {
+        return false;
+    }
+    let Some(en) = files
+        .get("README.md")
+        .and_then(|b| std::str::from_utf8(b).ok())
+    else {
+        return false;
+    };
+    let Some(zh) = files
+        .get("README.zh.md")
+        .and_then(|b| std::str::from_utf8(b).ok())
+    else {
+        return false;
+    };
+    let Some(ci_md) = files
+        .get("guidelines/chrono-harness-ci.md")
+        .and_then(|b| std::str::from_utf8(b).ok())
+    else {
+        return false;
+    };
+    let Some(sample_md) = files
+        .get(SAMPLE_BACKEND_README_FILE)
+        .and_then(|b| std::str::from_utf8(b).ok())
+    else {
+        return false;
+    };
+    let ver_line = format!("version = \"{}\"", expected.version);
+    let branch_flag = format!("--branch plugin-v{} ", expected.version);
+    let http_pin = format!("`http:openchrono` `v{}`", expected.version);
+    let en_ok = en.contains(&branch_flag)
+        && !en.contains("--branch v")
+        && en.contains(&ver_line)
+        && en.contains(&expected.linux_url)
+        && en.contains(&expected.linux_sha256)
+        && en.contains(&expected.macos_url)
+        && en.contains(&expected.macos_sha256);
+    let zh_ok = zh.contains(&branch_flag)
+        && !zh.contains("--branch v")
+        && zh.contains(&ver_line)
+        && zh.contains(&expected.linux_url)
+        && zh.contains(&expected.linux_sha256)
+        && zh.contains(&expected.macos_url)
+        && zh.contains(&expected.macos_sha256);
+    en_ok && zh_ok && ci_md.contains(&http_pin) && sample_md.contains(&http_pin)
+}
+
+// verus-boundary 9ebcee5b2eb4431f7bfabecb0ed264a0d4f9300ffc93f44b0265771d0855666a Extracts plugin tag references, `http:openchrono` URLs and SHA-256 checksums from the bundle and optional Git checkout (checking SemVer via verified_receipts::parse_release_tag and digest hex via verified_receipts::is_git_commit_oid) and delegates admission to verified_receipts::admit_plugin_release_pins.
+fn check_release_pins(
+    files: &BTreeMap<String, Vec<u8>>,
+    checkout_root: Option<&Path>,
+) -> Result<(), String> {
+    let sample_txt = std::str::from_utf8(&files[SAMPLE_OPENCHRONO_MISE_FILE])
+        .map_err(|_| format!("{SAMPLE_OPENCHRONO_MISE_FILE}: invalid UTF-8"))?;
+    let readme_en = std::str::from_utf8(&files["README.md"])
+        .map_err(|_| "README.md: invalid UTF-8".to_owned())?;
+    let readme_zh = std::str::from_utf8(&files["README.zh.md"])
+        .map_err(|_| "README.zh.md: invalid UTF-8".to_owned())?;
+    let chrono_ci_md = std::str::from_utf8(&files["guidelines/chrono-harness-ci.md"])
+        .map_err(|_| "guidelines/chrono-harness-ci.md: invalid UTF-8".to_owned())?;
+    let sample_readme_md = std::str::from_utf8(&files[SAMPLE_BACKEND_README_FILE])
+        .map_err(|_| format!("{SAMPLE_BACKEND_README_FILE}: invalid UTF-8"))?;
+
+    let parsed_opt = parse_openchrono_mise_pin(sample_txt, false);
+    let pin = parsed_opt.clone().unwrap_or_default();
+    let ver = pin.version.as_str();
+
+    let (ver_tag_ok, ver_tag_pre) = parse_release_tag(&format!("v{ver}"));
+    let expected_linux_url = format!(
+        "https://github.com/ChronoAIProject/OpenChrono/releases/download/v{ver}/openchrono-linux-x86_64"
+    );
+    let expected_macos_url = format!(
+        "https://github.com/ChronoAIProject/OpenChrono/releases/download/v{ver}/openchrono-macos-aarch64"
+    );
+    let sha_ok = |s: &str| -> bool {
+        s.strip_prefix("sha256:")
+            .is_some_and(|h| h.len() == 64 && is_git_commit_oid(h))
+    };
+    let sample_pin_valid = parsed_opt.is_some()
+        && ver_tag_ok
+        && !ver_tag_pre
+        && pin.linux_url == expected_linux_url
+        && pin.macos_url == expected_macos_url
+        && sha_ok(&pin.linux_sha256)
+        && sha_ok(&pin.macos_sha256)
+        && pin.linux_sha256 != pin.macos_sha256;
+
+    let branch_flag = format!("--branch plugin-v{ver} ");
+    let readme_en_names_plugin_tag = !ver.is_empty() && readme_en.contains(&branch_flag);
+    let readme_zh_names_plugin_tag = !ver.is_empty() && readme_zh.contains(&branch_flag);
+    let readme_en_avoids_binary_branch_clone = !readme_en.contains("--branch v");
+    let readme_zh_avoids_binary_branch_clone = !readme_zh.contains("--branch v");
+
+    let ver_line = format!("version = \"{ver}\"");
+    let readme_en_pins_match_sample = !ver.is_empty()
+        && readme_en.contains(&ver_line)
+        && readme_en.contains(&pin.linux_url)
+        && readme_en.contains(&pin.linux_sha256)
+        && readme_en.contains(&pin.macos_url)
+        && readme_en.contains(&pin.macos_sha256);
+    let readme_zh_pins_match_sample = !ver.is_empty()
+        && readme_zh.contains(&ver_line)
+        && readme_zh.contains(&pin.linux_url)
+        && readme_zh.contains(&pin.linux_sha256)
+        && readme_zh.contains(&pin.macos_url)
+        && readme_zh.contains(&pin.macos_sha256);
+
+    let http_pin = format!("`http:openchrono` `v{ver}`");
+    let guideline_names_pinned_version = !ver.is_empty() && chrono_ci_md.contains(&http_pin);
+    let sample_readme_names_pinned_version =
+        !ver.is_empty() && sample_readme_md.contains(&http_pin);
+
+    let mut host_mise_matches_sample = true;
+    let mut plugin_tag_required = false;
+    let mut plugin_tag_present = false;
+    let mut plugin_tag_is_annotated = false;
+    let mut plugin_tag_pins_match_sample = false;
+
+    if let Some(root) = checkout_root {
+        let host_mise_path = root.join(HOST_OPENCHRONO_MISE_FILE);
+        if host_mise_path.is_file() {
+            host_mise_matches_sample = fs::read_to_string(&host_mise_path)
+                .ok()
+                .and_then(|t| parse_openchrono_mise_pin(&t, true))
+                .as_ref()
+                == Some(&pin);
+        }
+
+        if root.join(".git").exists() && !ver.is_empty() {
+            let binary_tag_ref = format!("refs/tags/v{ver}");
+            let plugin_tag_ref = format!("refs/tags/plugin-v{ver}");
+            let binary_tag_exists =
+                run_git_bytes(root, &["rev-parse", "--verify", "-q", &binary_tag_ref]).is_ok();
+
+            let head_oid = run_git_bytes(root, &["rev-parse", "--verify", "-q", "HEAD"])
+                .ok()
+                .and_then(|b| std::str::from_utf8(&b).ok().map(|s| s.trim().to_owned()));
+            let origin_main_oid = run_git_bytes(
+                root,
+                &["rev-parse", "--verify", "-q", "refs/remotes/origin/main"],
+            )
+            .ok()
+            .and_then(|b| std::str::from_utf8(&b).ok().map(|s| s.trim().to_owned()));
+
+            let baseline_ref = match (head_oid.as_deref(), origin_main_oid.as_deref()) {
+                (Some(h), Some(om)) if h != om => "refs/remotes/origin/main",
+                _ => "HEAD^1",
+            };
+            let baseline_already_pinned = load_plugin_sources(root, Some(baseline_ref))
+                .ok()
+                .is_some_and(|base_files| bundle_matches_expected_pins(&base_files, &pin));
+            plugin_tag_required = binary_tag_exists && baseline_already_pinned;
+
+            plugin_tag_present =
+                run_git_bytes(root, &["rev-parse", "--verify", "-q", &plugin_tag_ref]).is_ok();
+            if plugin_tag_present {
+                plugin_tag_is_annotated = run_git_bytes(root, &["cat-file", "-t", &plugin_tag_ref])
+                    .ok()
+                    .is_some_and(|b| std::str::from_utf8(&b).ok().map(str::trim) == Some("tag"));
+                plugin_tag_pins_match_sample = validate_plugin(root, Some(&plugin_tag_ref))
+                    .ok()
+                    .is_some_and(|tag_files| bundle_matches_expected_pins(&tag_files, &pin));
+            }
+        }
+    }
+
+    let facts = PluginReleasePinFacts {
+        sample_pin_valid,
+        readme_en_names_plugin_tag,
+        readme_zh_names_plugin_tag,
+        readme_en_avoids_binary_branch_clone,
+        readme_zh_avoids_binary_branch_clone,
+        readme_en_pins_match_sample,
+        readme_zh_pins_match_sample,
+        guideline_names_pinned_version,
+        sample_readme_names_pinned_version,
+        host_mise_matches_sample,
+        plugin_tag_required,
+        plugin_tag_present,
+        plugin_tag_is_annotated,
+        plugin_tag_pins_match_sample,
+    };
+
+    if !admit_plugin_release_pins(&facts) {
+        if !facts.sample_pin_valid {
+            return Err(format!(
+                "{SAMPLE_OPENCHRONO_MISE_FILE}: invalid version, release URLs or distinct SHA-256 checksums"
+            ));
+        }
+        if !facts.readme_en_names_plugin_tag || !facts.readme_en_avoids_binary_branch_clone {
+            return Err(format!(
+                "README.md must clone `--branch plugin-v{ver}` rather than `--branch v*`"
+            ));
+        }
+        if !facts.readme_zh_names_plugin_tag || !facts.readme_zh_avoids_binary_branch_clone {
+            return Err(format!(
+                "README.zh.md must clone `--branch plugin-v{ver}` rather than `--branch v*`"
+            ));
+        }
+        if !facts.readme_en_pins_match_sample {
+            return Err(format!(
+                "README.md release version/URLs/checksums do not match {SAMPLE_OPENCHRONO_MISE_FILE}"
+            ));
+        }
+        if !facts.readme_zh_pins_match_sample {
+            return Err(format!(
+                "README.zh.md release version/URLs/checksums do not match {SAMPLE_OPENCHRONO_MISE_FILE}"
+            ));
+        }
+        if !facts.guideline_names_pinned_version {
+            return Err(format!(
+                "guidelines/chrono-harness-ci.md must name `http:openchrono` `v{ver}`"
+            ));
+        }
+        if !facts.sample_readme_names_pinned_version {
+            return Err(format!(
+                "{SAMPLE_BACKEND_README_FILE} must name `http:openchrono` `v{ver}`"
+            ));
+        }
+        if !facts.host_mise_matches_sample {
+            return Err(format!(
+                "{HOST_OPENCHRONO_MISE_FILE} commented reference pins do not match {SAMPLE_OPENCHRONO_MISE_FILE}"
+            ));
+        }
+        if !facts.plugin_tag_present {
+            return Err(format!(
+                "Missing annotated Git tag `plugin-v{ver}` matching released CLI `v{ver}` checksums"
+            ));
+        }
+        if !facts.plugin_tag_is_annotated {
+            return Err(format!(
+                "Git tag `plugin-v{ver}` must be an annotated tag object"
+            ));
+        }
+        return Err(format!(
+            "Git tag `plugin-v{ver}` does not contain valid manifests and matching `v{ver}` CLI checksums"
+        ));
+    }
+    Ok(())
+}
+
+// verus-boundary b7b0dbb738dc7cf6b44e0f0e550790cd79f6552f2ed7741c4c22f99dba0ed622 mechanical: loads and validates the complete OpenChrono plugin bundle from disk or a Git commit.
 pub fn validate_plugin(
     root: &Path,
     rev: Option<&str>,
@@ -544,6 +907,7 @@ pub fn validate_plugin(
     check_manifests(&files)?;
     check_skills(&files)?;
     check_links(&files)?;
+    check_release_pins(&files, if rev.is_none() { Some(root) } else { None })?;
     Ok(files)
 }
 

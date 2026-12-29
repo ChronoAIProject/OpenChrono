@@ -32,9 +32,9 @@ Repositories that cannot adopt the `.chrono-harness/` layout yet can use the plu
 | **Antigravity (`agy`)** | `agy plugin install https://github.com/ChronoAIProject/OpenChrono` (or local `agy plugin install /path/to/OpenChrono`) |
 | **Other plugin-capable harnesses** | Load `plugin.json` (`https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`) from the repository root |
 
-### Install a released version (`v0.5.1`)
+### Install a released version (`plugin-v0.5.1` / CLI `v0.5.1`)
 
-1. **Pin a released plugin tag**: clone and check out an annotated release tag (`git clone --branch v0.5.1 --depth 1 https://github.com/ChronoAIProject/OpenChrono.git`), then point your harness at that local directory (`claude --plugin-dir ./OpenChrono`, `agy plugin install ./OpenChrono`) or export a reproducible standalone bundle (`mise exec -- openchrono kit export ./openchrono-v0.5.1.zip --root ./OpenChrono`).
+1. **Pin a released plugin tag**: clone and check out the annotated plugin tag (`git clone --branch plugin-v0.5.1 --depth 1 https://github.com/ChronoAIProject/OpenChrono.git`, tagged on the commit that pins the `v0.5.1` CLI checksums), then point your harness at that local directory (`claude --plugin-dir ./OpenChrono`, `agy plugin install ./OpenChrono`) or export a reproducible standalone bundle (`mise exec -- openchrono kit export ./openchrono-plugin-v0.5.1.zip --root ./OpenChrono`).
 2. **Pin the released `openchrono` binary via `mise`** (see [`skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml`](skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml) and [GitHub Releases](https://github.com/ChronoAIProject/OpenChrono/releases/tag/v0.5.1)):
 
    ```toml

@@ -1620,13 +1620,15 @@ pub struct PluginManifestFacts {
     pub root_has_nonempty_version: bool,
     pub root_name_is_openchrono: bool,
     pub claude_name_is_openchrono: bool,
-    pub claude_version_matches_root: bool,
+    pub claude_omits_version: bool,
     pub claude_mp_single_plugin: bool,
     pub claude_mp_name_is_openchrono: bool,
     pub claude_mp_source_is_dot_slash: bool,
+    pub claude_mp_omits_version: bool,
     pub codex_mp_single_plugin: bool,
     pub codex_mp_name_is_openchrono: bool,
     pub codex_mp_source_is_local_dot_slash: bool,
+    pub codex_mp_omits_version: bool,
 }
 
 pub fn admit_plugin_manifests(f: &PluginManifestFacts) -> (ok: bool)
@@ -1636,25 +1638,79 @@ pub fn admit_plugin_manifests(f: &PluginManifestFacts) -> (ok: bool)
                 && f.root_has_nonempty_version
                 && f.root_name_is_openchrono
                 && f.claude_name_is_openchrono
-                && f.claude_version_matches_root
+                && f.claude_omits_version
                 && f.claude_mp_single_plugin
                 && f.claude_mp_name_is_openchrono
                 && f.claude_mp_source_is_dot_slash
+                && f.claude_mp_omits_version
                 && f.codex_mp_single_plugin
                 && f.codex_mp_name_is_openchrono
-                && f.codex_mp_source_is_local_dot_slash),
+                && f.codex_mp_source_is_local_dot_slash
+                && f.codex_mp_omits_version),
 {
     f.root_has_agent_plugins_schema
         && f.root_has_nonempty_version
         && f.root_name_is_openchrono
         && f.claude_name_is_openchrono
-        && f.claude_version_matches_root
+        && f.claude_omits_version
         && f.claude_mp_single_plugin
         && f.claude_mp_name_is_openchrono
         && f.claude_mp_source_is_dot_slash
+        && f.claude_mp_omits_version
         && f.codex_mp_single_plugin
         && f.codex_mp_name_is_openchrono
         && f.codex_mp_source_is_local_dot_slash
+        && f.codex_mp_omits_version
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PluginReleasePinFacts {
+    pub sample_pin_valid: bool,
+    pub readme_en_names_plugin_tag: bool,
+    pub readme_zh_names_plugin_tag: bool,
+    pub readme_en_avoids_binary_branch_clone: bool,
+    pub readme_zh_avoids_binary_branch_clone: bool,
+    pub readme_en_pins_match_sample: bool,
+    pub readme_zh_pins_match_sample: bool,
+    pub guideline_names_pinned_version: bool,
+    pub sample_readme_names_pinned_version: bool,
+    pub host_mise_matches_sample: bool,
+    pub plugin_tag_required: bool,
+    pub plugin_tag_present: bool,
+    pub plugin_tag_is_annotated: bool,
+    pub plugin_tag_pins_match_sample: bool,
+}
+
+pub fn admit_plugin_release_pins(f: &PluginReleasePinFacts) -> (ok: bool)
+    ensures
+        ok
+            == (f.sample_pin_valid
+                && f.readme_en_names_plugin_tag
+                && f.readme_zh_names_plugin_tag
+                && f.readme_en_avoids_binary_branch_clone
+                && f.readme_zh_avoids_binary_branch_clone
+                && f.readme_en_pins_match_sample
+                && f.readme_zh_pins_match_sample
+                && f.guideline_names_pinned_version
+                && f.sample_readme_names_pinned_version
+                && f.host_mise_matches_sample
+                && (!f.plugin_tag_required || f.plugin_tag_present)
+                && (!f.plugin_tag_present
+                    || (f.plugin_tag_is_annotated && f.plugin_tag_pins_match_sample))),
+{
+    f.sample_pin_valid
+        && f.readme_en_names_plugin_tag
+        && f.readme_zh_names_plugin_tag
+        && f.readme_en_avoids_binary_branch_clone
+        && f.readme_zh_avoids_binary_branch_clone
+        && f.readme_en_pins_match_sample
+        && f.readme_zh_pins_match_sample
+        && f.guideline_names_pinned_version
+        && f.sample_readme_names_pinned_version
+        && f.host_mise_matches_sample
+        && (!f.plugin_tag_required || f.plugin_tag_present)
+        && (!f.plugin_tag_present
+            || (f.plugin_tag_is_annotated && f.plugin_tag_pins_match_sample))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2058,7 +2114,7 @@ pub struct ReleaseTagFacts {
     pub tag_format_valid: bool,
     pub tag_is_prerelease: bool,
     pub plugin_manifest_matches_tag: bool,
-    pub claude_manifest_matches_tag: bool,
+    pub claude_manifests_omit_version: bool,
     pub crate_version_matches_tag: bool,
     pub git_object_is_annotated_tag: bool,
     pub head_oid_valid: bool,
@@ -2077,7 +2133,7 @@ pub enum ReleaseTagVerdict {
 pub open spec fn release_tag_admitted_spec(f: &ReleaseTagFacts) -> bool {
     f.tag_format_valid
         && f.plugin_manifest_matches_tag
-        && f.claude_manifest_matches_tag
+        && f.claude_manifests_omit_version
         && f.crate_version_matches_tag
         && f.git_object_is_annotated_tag
         && f.head_oid_valid
@@ -2096,7 +2152,7 @@ pub fn decide_release_tag(f: &ReleaseTagFacts) -> (verdict: ReleaseTagVerdict)
 {
     let ok = f.tag_format_valid
         && f.plugin_manifest_matches_tag
-        && f.claude_manifest_matches_tag
+        && f.claude_manifests_omit_version
         && f.crate_version_matches_tag
         && f.git_object_is_annotated_tag
         && f.head_oid_valid

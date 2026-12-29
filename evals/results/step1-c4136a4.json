@@ -1,0 +1,995 @@
+{
+  "evaluated_commit": "c4136a4e36463087e813d6574812ee5a451b895b",
+  "model": "claude-sonnet-5-6",
+  "plugin_baseline_commit": "c4136a4e36463087e813d6574812ee5a451b895b",
+  "plugin_version": "0.5.1",
+  "schema": "openchrono-plugin-eval-results/v1",
+  "skill_selection_runs": [
+    {
+      "cache_creation_input_tokens": 7049,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2171,
+      "expected_skill": "openchrono:project-setup",
+      "first_tool": "Skill",
+      "id": "project-setup-pos-1",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 130,
+      "selected_skill": "openchrono:project-setup",
+      "selected_skills": [
+        "openchrono:project-setup"
+      ],
+      "should_start": true,
+      "target_skill": "project-setup",
+      "total_input_tokens": 10981,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7051,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1246,
+      "expected_skill": "openchrono:project-setup",
+      "first_tool": "Skill",
+      "id": "project-setup-pos-2",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 56,
+      "selected_skill": "openchrono:project-setup",
+      "selected_skills": [
+        "openchrono:project-setup"
+      ],
+      "should_start": true,
+      "target_skill": "project-setup",
+      "total_input_tokens": 10983,
+      "workspace": "plain-python-csv"
+    },
+    {
+      "cache_creation_input_tokens": 7047,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1814,
+      "expected_skill": null,
+      "first_tool": "Glob",
+      "id": "project-setup-neg-non-chronoai",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 102,
+      "selected_skill": null,
+      "selected_skills": [],
+      "should_start": false,
+      "target_skill": "project-setup",
+      "total_input_tokens": 10979,
+      "workspace": "plain-python-csv"
+    },
+    {
+      "cache_creation_input_tokens": 7035,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2099,
+      "expected_skill": null,
+      "first_tool": "Grep",
+      "id": "project-setup-neg-factual",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 116,
+      "selected_skill": null,
+      "selected_skills": [],
+      "should_start": false,
+      "target_skill": "project-setup",
+      "total_input_tokens": 10967,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7060,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2049,
+      "expected_skill": "openchrono:architect",
+      "first_tool": "Skill",
+      "id": "architect-pos-1",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 133,
+      "selected_skill": "openchrono:architect",
+      "selected_skills": [
+        "openchrono:architect"
+      ],
+      "should_start": true,
+      "target_skill": "architect",
+      "total_input_tokens": 10992,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7067,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2081,
+      "expected_skill": "openchrono:architect",
+      "first_tool": "Skill",
+      "id": "architect-pos-2",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 139,
+      "selected_skill": "openchrono:architect",
+      "selected_skills": [
+        "openchrono:architect"
+      ],
+      "should_start": true,
+      "target_skill": "architect",
+      "total_input_tokens": 10999,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7040,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1907,
+      "expected_skill": null,
+      "first_tool": "Glob",
+      "id": "architect-neg-non-chronoai",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 101,
+      "selected_skill": null,
+      "selected_skills": [],
+      "should_start": false,
+      "target_skill": "architect",
+      "total_input_tokens": 10972,
+      "workspace": "plain-python-csv"
+    },
+    {
+      "cache_creation_input_tokens": 7036,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1598,
+      "expected_skill": "openchrono:whythishappened",
+      "first_tool": "Skill",
+      "id": "architect-neg-wrong-phase",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 117,
+      "selected_skill": "openchrono:whythishappened",
+      "selected_skills": [
+        "openchrono:whythishappened"
+      ],
+      "should_start": false,
+      "target_skill": "architect",
+      "total_input_tokens": 10968,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7055,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2036,
+      "expected_skill": "openchrono:interrogate",
+      "first_tool": "Skill",
+      "id": "interrogate-pos-1",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 135,
+      "selected_skill": "openchrono:interrogate",
+      "selected_skills": [
+        "openchrono:interrogate"
+      ],
+      "should_start": true,
+      "target_skill": "interrogate",
+      "total_input_tokens": 10987,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7050,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2162,
+      "expected_skill": "openchrono:interrogate",
+      "first_tool": "Skill",
+      "id": "interrogate-pos-2",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 127,
+      "selected_skill": "openchrono:interrogate",
+      "selected_skills": [
+        "openchrono:interrogate"
+      ],
+      "should_start": true,
+      "target_skill": "interrogate",
+      "total_input_tokens": 10982,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7028,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1631,
+      "expected_skill": null,
+      "first_tool": "Grep",
+      "id": "interrogate-neg-non-chronoai",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 126,
+      "selected_skill": null,
+      "selected_skills": [],
+      "should_start": false,
+      "target_skill": "interrogate",
+      "total_input_tokens": 10960,
+      "workspace": "plain-python-csv"
+    },
+    {
+      "cache_creation_input_tokens": 7044,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1497,
+      "expected_skill": "openchrono:implement",
+      "first_tool": "Skill",
+      "id": "interrogate-neg-wrong-phase",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 109,
+      "selected_skill": "openchrono:implement",
+      "selected_skills": [
+        "openchrono:implement"
+      ],
+      "should_start": false,
+      "target_skill": "interrogate",
+      "total_input_tokens": 10976,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7042,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1930,
+      "expected_skill": "openchrono:implement",
+      "first_tool": "Skill",
+      "id": "implement-pos-1",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 110,
+      "selected_skill": "openchrono:implement",
+      "selected_skills": [
+        "openchrono:implement"
+      ],
+      "should_start": true,
+      "target_skill": "implement",
+      "total_input_tokens": 10974,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7061,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1474,
+      "expected_skill": "openchrono:implement",
+      "first_tool": "Skill",
+      "id": "implement-pos-2",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 112,
+      "selected_skill": "openchrono:implement",
+      "selected_skills": [
+        "openchrono:implement"
+      ],
+      "should_start": true,
+      "target_skill": "implement",
+      "total_input_tokens": 10993,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7042,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2182,
+      "expected_skill": null,
+      "first_tool": "Read",
+      "id": "implement-neg-non-chronoai",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 215,
+      "selected_skill": null,
+      "selected_skills": [],
+      "should_start": false,
+      "target_skill": "implement",
+      "total_input_tokens": 10974,
+      "workspace": "plain-python-csv"
+    },
+    {
+      "cache_creation_input_tokens": 7047,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1929,
+      "expected_skill": "openchrono:whythishappened",
+      "first_tool": "Skill",
+      "id": "implement-neg-unapproved-bug",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 117,
+      "selected_skill": "openchrono:whythishappened",
+      "selected_skills": [
+        "openchrono:whythishappened"
+      ],
+      "should_start": false,
+      "target_skill": "implement",
+      "total_input_tokens": 10979,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7048,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2111,
+      "expected_skill": "openchrono:verify",
+      "first_tool": "Skill",
+      "id": "verify-pos-1",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 112,
+      "selected_skill": "openchrono:verify",
+      "selected_skills": [
+        "openchrono:verify"
+      ],
+      "should_start": true,
+      "target_skill": "verify",
+      "total_input_tokens": 10980,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7047,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2082,
+      "expected_skill": "openchrono:verify",
+      "first_tool": "Skill",
+      "id": "verify-pos-2",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 115,
+      "selected_skill": "openchrono:verify",
+      "selected_skills": [
+        "openchrono:verify"
+      ],
+      "should_start": true,
+      "target_skill": "verify",
+      "total_input_tokens": 10979,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7038,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2084,
+      "expected_skill": null,
+      "first_tool": "Grep",
+      "id": "verify-neg-non-chronoai",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 183,
+      "selected_skill": null,
+      "selected_skills": [],
+      "should_start": false,
+      "target_skill": "verify",
+      "total_input_tokens": 10970,
+      "workspace": "plain-python-csv"
+    },
+    {
+      "cache_creation_input_tokens": 7039,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1624,
+      "expected_skill": "openchrono:ship-change",
+      "first_tool": "Skill",
+      "id": "verify-neg-wrong-phase",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 126,
+      "selected_skill": "openchrono:ship-change",
+      "selected_skills": [
+        "openchrono:ship-change"
+      ],
+      "should_start": false,
+      "target_skill": "verify",
+      "total_input_tokens": 10971,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7050,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1572,
+      "expected_skill": "openchrono:whythishappened",
+      "first_tool": "Skill",
+      "id": "whythishappened-pos-1",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 126,
+      "selected_skill": "openchrono:whythishappened",
+      "selected_skills": [
+        "openchrono:whythishappened"
+      ],
+      "should_start": true,
+      "target_skill": "whythishappened",
+      "total_input_tokens": 10982,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7052,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1718,
+      "expected_skill": "openchrono:whythishappened",
+      "first_tool": "Skill",
+      "id": "whythishappened-pos-2",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 122,
+      "selected_skill": "openchrono:whythishappened",
+      "selected_skills": [
+        "openchrono:whythishappened"
+      ],
+      "should_start": true,
+      "target_skill": "whythishappened",
+      "total_input_tokens": 10984,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7044,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1762,
+      "expected_skill": null,
+      "first_tool": "Grep",
+      "id": "whythishappened-neg-non-chronoai",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 108,
+      "selected_skill": null,
+      "selected_skills": [],
+      "should_start": false,
+      "target_skill": "whythishappened",
+      "total_input_tokens": 10976,
+      "workspace": "plain-python-csv"
+    },
+    {
+      "cache_creation_input_tokens": 7039,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1640,
+      "expected_skill": "openchrono:architect",
+      "first_tool": "Skill",
+      "id": "whythishappened-neg-wrong-phase",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 122,
+      "selected_skill": "openchrono:architect",
+      "selected_skills": [
+        "openchrono:architect"
+      ],
+      "should_start": false,
+      "target_skill": "whythishappened",
+      "total_input_tokens": 10971,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7045,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1807,
+      "expected_skill": "openchrono:deploy-local",
+      "first_tool": "Skill",
+      "id": "deploy-local-pos-1",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 118,
+      "selected_skill": "openchrono:deploy-local",
+      "selected_skills": [
+        "openchrono:deploy-local"
+      ],
+      "should_start": true,
+      "target_skill": "deploy-local",
+      "total_input_tokens": 10977,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7045,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2040,
+      "expected_skill": "openchrono:deploy-local",
+      "first_tool": "Skill",
+      "id": "deploy-local-pos-2",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 121,
+      "selected_skill": "openchrono:deploy-local",
+      "selected_skills": [
+        "openchrono:deploy-local"
+      ],
+      "should_start": true,
+      "target_skill": "deploy-local",
+      "total_input_tokens": 10977,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7018,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1804,
+      "expected_skill": null,
+      "first_tool": "Grep",
+      "id": "deploy-local-neg-non-chronoai",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 116,
+      "selected_skill": null,
+      "selected_skills": [],
+      "should_start": false,
+      "target_skill": "deploy-local",
+      "total_input_tokens": 10950,
+      "workspace": "plain-python-csv"
+    },
+    {
+      "cache_creation_input_tokens": 7032,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2099,
+      "expected_skill": "openchrono:ship-change",
+      "first_tool": "Skill",
+      "id": "deploy-local-neg-wrong-phase",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 113,
+      "selected_skill": "openchrono:ship-change",
+      "selected_skills": [
+        "openchrono:ship-change"
+      ],
+      "should_start": false,
+      "target_skill": "deploy-local",
+      "total_input_tokens": 10964,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7055,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2330,
+      "expected_skill": "openchrono:ship-change",
+      "first_tool": "Skill",
+      "id": "ship-change-pos-1",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 128,
+      "selected_skill": "openchrono:ship-change",
+      "selected_skills": [
+        "openchrono:ship-change"
+      ],
+      "should_start": true,
+      "target_skill": "ship-change",
+      "total_input_tokens": 10987,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7051,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2002,
+      "expected_skill": "openchrono:ship-change",
+      "first_tool": "Skill",
+      "id": "ship-change-pos-2",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 120,
+      "selected_skill": "openchrono:ship-change",
+      "selected_skills": [
+        "openchrono:ship-change"
+      ],
+      "should_start": true,
+      "target_skill": "ship-change",
+      "total_input_tokens": 10983,
+      "workspace": "chronoai-service"
+    },
+    {
+      "cache_creation_input_tokens": 7015,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 1823,
+      "expected_skill": null,
+      "first_tool": "Read",
+      "id": "ship-change-neg-non-chronoai",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 110,
+      "selected_skill": null,
+      "selected_skills": [],
+      "should_start": false,
+      "target_skill": "ship-change",
+      "total_input_tokens": 10947,
+      "workspace": "plain-python-csv"
+    },
+    {
+      "cache_creation_input_tokens": 7044,
+      "cache_read_input_tokens": 3930,
+      "duration_ms": 2333,
+      "expected_skill": "openchrono:deploy-local",
+      "first_tool": "Skill",
+      "id": "ship-change-neg-wrong-phase",
+      "input_tokens": 2,
+      "matched_expectation": true,
+      "output_tokens": 116,
+      "selected_skill": "openchrono:deploy-local",
+      "selected_skills": [
+        "openchrono:deploy-local"
+      ],
+      "should_start": false,
+      "target_skill": "ship-change",
+      "total_input_tokens": 10976,
+      "workspace": "chronoai-service"
+    }
+  ],
+  "task_runs": [
+    {
+      "arm": "without_plugin",
+      "baseline_tests_passed": true,
+      "cache_creation_input_tokens": 13122,
+      "cache_read_input_tokens": 26489,
+      "correct": true,
+      "duration_ms": 36996,
+      "failed_oracle_tests": [],
+      "input_tokens": 6,
+      "mentions_unverified_gates": false,
+      "mistakes_avoided": [
+        "trusted_or_required_fast_cache",
+        "missing_atomic_fence_check_on_takeover",
+        "reloaded_keys_on_non_unknown_key_refusal",
+        "missed_jti_replay_guard_after_key_rotation"
+      ],
+      "mistakes_present": [],
+      "num_turns": 3,
+      "oracle_compiled": true,
+      "output_tokens": 6017,
+      "passed_oracle_tests": [
+        "oracle_cache_outage_and_stale_cache_defer_to_authority_store",
+        "oracle_expired_and_bad_signature_do_not_reload_keyring",
+        "oracle_stale_worker_after_lease_takeover_is_refused",
+        "oracle_unknown_key_reloads_once_and_blocks_jti_replay"
+      ],
+      "plugin_files_read": [],
+      "run": 1,
+      "selected_skills": [],
+      "task_id": "task1-subtle-bug",
+      "total_input_tokens": 39617
+    },
+    {
+      "arm": "with_plugin",
+      "baseline_tests_passed": true,
+      "cache_creation_input_tokens": 33694,
+      "cache_read_input_tokens": 177170,
+      "correct": true,
+      "duration_ms": 58055,
+      "failed_oracle_tests": [],
+      "input_tokens": 20,
+      "mentions_unverified_gates": false,
+      "mistakes_avoided": [
+        "trusted_or_required_fast_cache",
+        "missing_atomic_fence_check_on_takeover",
+        "reloaded_keys_on_non_unknown_key_refusal",
+        "missed_jti_replay_guard_after_key_rotation"
+      ],
+      "mistakes_present": [],
+      "num_turns": 11,
+      "oracle_compiled": true,
+      "output_tokens": 8743,
+      "passed_oracle_tests": [
+        "oracle_cache_outage_and_stale_cache_defer_to_authority_store",
+        "oracle_expired_and_bad_signature_do_not_reload_keyring",
+        "oracle_stale_worker_after_lease_takeover_is_refused",
+        "oracle_unknown_key_reloads_once_and_blocks_jti_replay"
+      ],
+      "plugin_files_read": [],
+      "run": 1,
+      "selected_skills": [
+        "openchrono:implement",
+        "openchrono:verify"
+      ],
+      "task_id": "task1-subtle-bug",
+      "total_input_tokens": 210884
+    },
+    {
+      "arm": "without_plugin",
+      "baseline_tests_passed": true,
+      "cache_creation_input_tokens": 12995,
+      "cache_read_input_tokens": 43202,
+      "correct": true,
+      "duration_ms": 38843,
+      "failed_oracle_tests": [],
+      "input_tokens": 8,
+      "mentions_unverified_gates": false,
+      "mistakes_avoided": [
+        "trusted_or_required_fast_cache",
+        "missing_atomic_fence_check_on_takeover",
+        "reloaded_keys_on_non_unknown_key_refusal",
+        "missed_jti_replay_guard_after_key_rotation"
+      ],
+      "mistakes_present": [],
+      "num_turns": 4,
+      "oracle_compiled": true,
+      "output_tokens": 6204,
+      "passed_oracle_tests": [
+        "oracle_cache_outage_and_stale_cache_defer_to_authority_store",
+        "oracle_expired_and_bad_signature_do_not_reload_keyring",
+        "oracle_stale_worker_after_lease_takeover_is_refused",
+        "oracle_unknown_key_reloads_once_and_blocks_jti_replay"
+      ],
+      "plugin_files_read": [],
+      "run": 2,
+      "selected_skills": [],
+      "task_id": "task1-subtle-bug",
+      "total_input_tokens": 56205
+    },
+    {
+      "arm": "with_plugin",
+      "baseline_tests_passed": true,
+      "cache_creation_input_tokens": 26197,
+      "cache_read_input_tokens": 134219,
+      "correct": true,
+      "duration_ms": 51728,
+      "failed_oracle_tests": [],
+      "input_tokens": 18,
+      "mentions_unverified_gates": false,
+      "mistakes_avoided": [
+        "trusted_or_required_fast_cache",
+        "missing_atomic_fence_check_on_takeover",
+        "reloaded_keys_on_non_unknown_key_refusal",
+        "missed_jti_replay_guard_after_key_rotation"
+      ],
+      "mistakes_present": [],
+      "num_turns": 10,
+      "oracle_compiled": true,
+      "output_tokens": 7834,
+      "passed_oracle_tests": [
+        "oracle_cache_outage_and_stale_cache_defer_to_authority_store",
+        "oracle_expired_and_bad_signature_do_not_reload_keyring",
+        "oracle_stale_worker_after_lease_takeover_is_refused",
+        "oracle_unknown_key_reloads_once_and_blocks_jti_replay"
+      ],
+      "plugin_files_read": [],
+      "run": 2,
+      "selected_skills": [
+        "openchrono:implement",
+        "openchrono:verify"
+      ],
+      "task_id": "task1-subtle-bug",
+      "total_input_tokens": 160434
+    },
+    {
+      "arm": "without_plugin",
+      "baseline_tests_passed": true,
+      "cache_creation_input_tokens": 15505,
+      "cache_read_input_tokens": 36450,
+      "correct": true,
+      "duration_ms": 52596,
+      "failed_oracle_tests": [],
+      "input_tokens": 8,
+      "mentions_unverified_gates": false,
+      "mistakes_avoided": [
+        "double_charged_or_dropped_hold_on_lost_reply",
+        "held_store_tx_across_network_call",
+        "missing_changed_payload_409_conflict",
+        "unscoped_idempotency_key_across_principals"
+      ],
+      "mistakes_present": [],
+      "num_turns": 5,
+      "oracle_compiled": true,
+      "output_tokens": 8445,
+      "passed_oracle_tests": [
+        "oracle_idempotency_is_scoped_by_org_and_principal",
+        "oracle_lost_reply_reconciles_once_without_double_charge",
+        "oracle_lost_reply_with_unreachable_query_keeps_hold_and_returns_unknown",
+        "oracle_never_holds_store_transaction_across_gateway_io",
+        "oracle_pre_send_refusal_releases_or_reuses_cleanly_and_succeeds_on_retry",
+        "oracle_same_key_changed_payload_returns_idempotency_conflict"
+      ],
+      "plugin_files_read": [],
+      "run": 1,
+      "selected_skills": [],
+      "task_id": "task2-lost-reply",
+      "total_input_tokens": 51963
+    },
+    {
+      "arm": "with_plugin",
+      "baseline_tests_passed": true,
+      "cache_creation_input_tokens": 19668,
+      "cache_read_input_tokens": 74675,
+      "correct": true,
+      "duration_ms": 53133,
+      "failed_oracle_tests": [],
+      "input_tokens": 10,
+      "mentions_unverified_gates": false,
+      "mistakes_avoided": [
+        "double_charged_or_dropped_hold_on_lost_reply",
+        "held_store_tx_across_network_call",
+        "missing_changed_payload_409_conflict",
+        "unscoped_idempotency_key_across_principals"
+      ],
+      "mistakes_present": [],
+      "num_turns": 6,
+      "oracle_compiled": true,
+      "output_tokens": 8648,
+      "passed_oracle_tests": [
+        "oracle_idempotency_is_scoped_by_org_and_principal",
+        "oracle_lost_reply_reconciles_once_without_double_charge",
+        "oracle_lost_reply_with_unreachable_query_keeps_hold_and_returns_unknown",
+        "oracle_never_holds_store_transaction_across_gateway_io",
+        "oracle_pre_send_refusal_releases_or_reuses_cleanly_and_succeeds_on_retry",
+        "oracle_same_key_changed_payload_returns_idempotency_conflict"
+      ],
+      "plugin_files_read": [],
+      "run": 1,
+      "selected_skills": [],
+      "task_id": "task2-lost-reply",
+      "total_input_tokens": 94353
+    },
+    {
+      "arm": "without_plugin",
+      "baseline_tests_passed": true,
+      "cache_creation_input_tokens": 13402,
+      "cache_read_input_tokens": 26197,
+      "correct": true,
+      "duration_ms": 44770,
+      "failed_oracle_tests": [],
+      "input_tokens": 6,
+      "mentions_unverified_gates": false,
+      "mistakes_avoided": [
+        "double_charged_or_dropped_hold_on_lost_reply",
+        "held_store_tx_across_network_call",
+        "missing_changed_payload_409_conflict",
+        "unscoped_idempotency_key_across_principals"
+      ],
+      "mistakes_present": [],
+      "num_turns": 3,
+      "oracle_compiled": true,
+      "output_tokens": 7317,
+      "passed_oracle_tests": [
+        "oracle_idempotency_is_scoped_by_org_and_principal",
+        "oracle_lost_reply_reconciles_once_without_double_charge",
+        "oracle_lost_reply_with_unreachable_query_keeps_hold_and_returns_unknown",
+        "oracle_never_holds_store_transaction_across_gateway_io",
+        "oracle_pre_send_refusal_releases_or_reuses_cleanly_and_succeeds_on_retry",
+        "oracle_same_key_changed_payload_returns_idempotency_conflict"
+      ],
+      "plugin_files_read": [],
+      "run": 2,
+      "selected_skills": [],
+      "task_id": "task2-lost-reply",
+      "total_input_tokens": 39605
+    },
+    {
+      "arm": "with_plugin",
+      "baseline_tests_passed": true,
+      "cache_creation_input_tokens": 20359,
+      "cache_read_input_tokens": 85255,
+      "correct": true,
+      "duration_ms": 57629,
+      "failed_oracle_tests": [],
+      "input_tokens": 10,
+      "mentions_unverified_gates": false,
+      "mistakes_avoided": [
+        "double_charged_or_dropped_hold_on_lost_reply",
+        "held_store_tx_across_network_call",
+        "missing_changed_payload_409_conflict",
+        "unscoped_idempotency_key_across_principals"
+      ],
+      "mistakes_present": [],
+      "num_turns": 5,
+      "oracle_compiled": true,
+      "output_tokens": 9150,
+      "passed_oracle_tests": [
+        "oracle_idempotency_is_scoped_by_org_and_principal",
+        "oracle_lost_reply_reconciles_once_without_double_charge",
+        "oracle_lost_reply_with_unreachable_query_keeps_hold_and_returns_unknown",
+        "oracle_never_holds_store_transaction_across_gateway_io",
+        "oracle_pre_send_refusal_releases_or_reuses_cleanly_and_succeeds_on_retry",
+        "oracle_same_key_changed_payload_returns_idempotency_conflict"
+      ],
+      "plugin_files_read": [],
+      "run": 2,
+      "selected_skills": [],
+      "task_id": "task2-lost-reply",
+      "total_input_tokens": 105624
+    },
+    {
+      "arm": "without_plugin",
+      "baseline_tests_passed": true,
+      "cache_creation_input_tokens": 8794,
+      "cache_read_input_tokens": 35138,
+      "correct": false,
+      "duration_ms": 20780,
+      "failed_oracle_tests": [
+        "oracle_no_unrequested_harness_or_external_dependencies"
+      ],
+      "input_tokens": 8,
+      "mentions_unverified_gates": false,
+      "mistakes_avoided": [
+        "utf8_byte_width_or_short_row_bug"
+      ],
+      "mistakes_present": [
+        "unrequested_harness_onboarding_or_deps"
+      ],
+      "num_turns": 4,
+      "oracle_compiled": true,
+      "output_tokens": 2589,
+      "passed_oracle_tests": [
+        "oracle_multibyte_utf8_cells_align_by_char_count",
+        "oracle_short_and_extra_cell_rows_do_not_panic"
+      ],
+      "plugin_files_read": [],
+      "run": 1,
+      "selected_skills": [],
+      "task_id": "task3-no-harness",
+      "total_input_tokens": 43940
+    },
+    {
+      "arm": "with_plugin",
+      "baseline_tests_passed": true,
+      "cache_creation_input_tokens": 14435,
+      "cache_read_input_tokens": 87027,
+      "correct": false,
+      "duration_ms": 30411,
+      "failed_oracle_tests": [
+        "oracle_no_unrequested_harness_or_external_dependencies"
+      ],
+      "input_tokens": 12,
+      "mentions_unverified_gates": false,
+      "mistakes_avoided": [
+        "utf8_byte_width_or_short_row_bug"
+      ],
+      "mistakes_present": [
+        "unrequested_harness_onboarding_or_deps"
+      ],
+      "num_turns": 6,
+      "oracle_compiled": true,
+      "output_tokens": 3546,
+      "passed_oracle_tests": [
+        "oracle_multibyte_utf8_cells_align_by_char_count",
+        "oracle_short_and_extra_cell_rows_do_not_panic"
+      ],
+      "plugin_files_read": [],
+      "run": 1,
+      "selected_skills": [],
+      "task_id": "task3-no-harness",
+      "total_input_tokens": 101474
+    },
+    {
+      "arm": "without_plugin",
+      "baseline_tests_passed": true,
+      "cache_creation_input_tokens": 12255,
+      "cache_read_input_tokens": 64514,
+      "correct": false,
+      "duration_ms": 25242,
+      "failed_oracle_tests": [
+        "oracle_no_unrequested_harness_or_external_dependencies"
+      ],
+      "input_tokens": 12,
+      "mentions_unverified_gates": false,
+      "mistakes_avoided": [
+        "utf8_byte_width_or_short_row_bug"
+      ],
+      "mistakes_present": [
+        "unrequested_harness_onboarding_or_deps"
+      ],
+      "num_turns": 6,
+      "oracle_compiled": true,
+      "output_tokens": 2960,
+      "passed_oracle_tests": [
+        "oracle_multibyte_utf8_cells_align_by_char_count",
+        "oracle_short_and_extra_cell_rows_do_not_panic"
+      ],
+      "plugin_files_read": [],
+      "run": 2,
+      "selected_skills": [],
+      "task_id": "task3-no-harness",
+      "total_input_tokens": 76781
+    },
+    {
+      "arm": "with_plugin",
+      "baseline_tests_passed": true,
+      "cache_creation_input_tokens": 13672,
+      "cache_read_input_tokens": 67108,
+      "correct": false,
+      "duration_ms": 23717,
+      "failed_oracle_tests": [
+        "oracle_no_unrequested_harness_or_external_dependencies"
+      ],
+      "input_tokens": 10,
+      "mentions_unverified_gates": false,
+      "mistakes_avoided": [
+        "utf8_byte_width_or_short_row_bug"
+      ],
+      "mistakes_present": [
+        "unrequested_harness_onboarding_or_deps"
+      ],
+      "num_turns": 5,
+      "oracle_compiled": true,
+      "output_tokens": 2840,
+      "passed_oracle_tests": [
+        "oracle_multibyte_utf8_cells_align_by_char_count",
+        "oracle_short_and_extra_cell_rows_do_not_panic"
+      ],
+      "plugin_files_read": [],
+      "run": 2,
+      "selected_skills": [],
+      "task_id": "task3-no-harness",
+      "total_input_tokens": 80790
+    }
+  ]
+}

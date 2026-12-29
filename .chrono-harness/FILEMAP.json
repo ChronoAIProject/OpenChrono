@@ -725,6 +725,18 @@
       ]
     },
     {
+      "path": "crates/openchrono-tests/tests/plugin_eval.rs",
+      "owner": "openchrono-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
       "path": "crates/openchrono-tests/tests/verified_proofs.rs",
       "owner": "openchrono-tests",
       "surface": "test",
@@ -1212,6 +1224,46 @@
         "role": "data",
         "roots": []
       }
+    },
+    {
+      "path": "evals/README.md",
+      "owner": "openchrono-tests",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "evals/results/step1-c4136a4.json",
+      "owner": "openchrono-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "evals/spec.json",
+      "owner": "openchrono-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
     },
     {
       "path": "guidelines/chrono-harness-ci.md",

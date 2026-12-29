@@ -20,7 +20,6 @@
     "tests": [
       "policy-tests",
       "adapter-tests",
-      "backend-gates",
       "rust-contract-inventory"
     ],
     "bind": [

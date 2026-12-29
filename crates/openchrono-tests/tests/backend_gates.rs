@@ -305,43 +305,14 @@ fn crate_boundaries_enforce_acyclic_internal_and_external_allowlists_issue_4() {
 #[test]
 fn proof_controls_enforce_safe_ids_target_function_span_and_expected_output_issue_5() {
     let tmp = setup_sample();
-    let stub = write_file(
+    let stub = tmp.path().join("fake_verus");
+    fs::copy(env!("CARGO_BIN_EXE_test_standin"), &stub).expect("copy test_standin for fake_verus");
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("chmod +x fake_verus");
+    write_file(
         tmp.path(),
-        "fake_verus.sh",
-        r#"#!/bin/sh
-src=""
-prev=""
-for arg in "$@"; do
-  if [ "$prev" != "-o" ]; then
-    case "$arg" in *.rs) src="$arg" ;; esac
-  fi
-  prev="$arg"
-done
-if grep -q "TIMEOUT_CTRL" "$src"; then
-  sleep 10
-  exit 1
-fi
-if grep -q "SYNTAX_ERR" "$src"; then
-  echo "error: expected \`;\`" >&2
-  exit 1
-fi
-if grep -q "VACUOUS_OK" "$src"; then
-  echo '{"verification-results":{"verified":1,"errors":0}}'
-  exit 0
-fi
-if grep -q "UNRELATED_FN_ERR" "$src"; then
-  echo "error: postcondition not satisfied" >&2
-  echo "  --> $src:1:1" >&2
-  echo '{"verification-results":{"verified":0,"errors":1}}'
-  exit 1
-fi
-echo "error: postcondition not satisfied" >&2
-echo "  --> $src:11:5" >&2
-echo '{"verification-results":{"verified":0,"errors":1}}'
-exit 1
-"#,
+        "fake_verus.standin.json",
+        r#"{"kind":"gates_fake_verus"}"#,
     );
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("chmod +x fake_verus.sh");
 
     let cfg_path = tmp.path().join(".chrono-harness/backend-gates.json");
     let base_cfg = |id: &str, replace: &str, expect_out: &str| {
@@ -551,12 +522,7 @@ fn unit_mutants_kill_named_test_and_reject_unknown_runners_compile_errors_or_sur
     .expect("sample unit mutant should be killed");
     assert_eq!(ok_res.results["unit_mutants"]["mutants_killed"], 1);
 
-    // 2. Issue #5 Case 1a: wrapper runner `["sh", "t.sh"]` without `expect_failure_output` is refused!
-    write_file(
-        tmp.path(),
-        "t.sh",
-        "#!/bin/sh\ncargo test --locked --manifest-path Cargo.toml -p sample-adapter\n",
-    );
+    // 2. Issue #5 Case 1a: non-`cargo` wrapper runner without `expect_failure_output` is refused!
     fs::write(
         &cfg_path,
         json!({
@@ -566,7 +532,7 @@ fn unit_mutants_kill_named_test_and_reject_unknown_runners_compile_errors_or_sur
                 "source": "crates/adapter/src/lib.rs",
                 "find": "store.write_balance(account, remaining)?;",
                 "replace": "THIS_DOES_NOT_COMPILE;",
-                "test_argv": ["sh", "t.sh"],
+                "test_argv": [env!("CARGO_BIN_EXE_test_standin"), "--standin-print", "ok\n"],
                 "expect_test": "persists_verified_remainder_and_preserves_balance_on_refusal"
             }]
         })
@@ -816,10 +782,14 @@ fn timeout_kills_entire_process_group_including_endless_child_test_issue_23() {
     // 1. Direct regression test: parent spawns a child that holds stdout open and sleeps 60s
     let tmp = tempfile::tempdir().expect("tempdir");
     let pid_file = tmp.path().join("grandchild.pid");
-    let script = format!("sh -c 'sleep 60' & echo $! > {}; wait", pid_file.display());
     let started = Instant::now();
     let out = run_bounded_process(
-        &["/bin/sh".to_owned(), "-c".to_owned(), script],
+        &[
+            env!("CARGO_BIN_EXE_test_standin").to_owned(),
+            "--standin-spawn-hold-stdout".to_owned(),
+            pid_file.to_str().unwrap().to_owned(),
+            "60".to_owned(),
+        ],
         Some(tmp.path()),
         &[],
         Duration::from_secs(1),
@@ -1128,13 +1098,15 @@ fn background_pipe_holder_preserves_stdout_and_sigint_sigterm_stop_child_group_i
     //    and the background child is terminated immediately after normal end (#23 item 2).
     let tmp = tempfile::tempdir().expect("tempdir");
     let bg_pid_file = tmp.path().join("bg.pid");
-    let cmd_str = format!(
-        "sleep 10 & echo $! > {}; echo output-line; exit 0",
-        bg_pid_file.display()
-    );
     let t0 = Instant::now();
     let out = run_bounded_process(
-        &["/bin/sh".to_owned(), "-c".to_owned(), cmd_str],
+        &[
+            env!("CARGO_BIN_EXE_test_standin").to_owned(),
+            "--standin-spawn-bg-and-print".to_owned(),
+            bg_pid_file.to_str().unwrap().to_owned(),
+            "10".to_owned(),
+            "output-line".to_owned(),
+        ],
         Some(tmp.path()),
         &[],
         Duration::from_secs(5),
@@ -1194,15 +1166,6 @@ fn background_pipe_holder_preserves_stdout_and_sigint_sigterm_stop_child_group_i
         let isolated_tmp = tempfile::tempdir().unwrap();
         let pid_marker = isolated_tmp.path().join("endless_test.pid");
         let cfg_path = sample.path().join(".chrono-harness/backend-gates.json");
-        let helper_script = sample.path().join("endless_runner.sh");
-        fs::write(
-            &helper_script,
-            format!(
-                "#!/bin/sh\nif grep -F -q 'store.write_balance(account, remaining)' crates/adapter/src/lib.rs; then exit 0; fi\nsleep 60 &\necho $! > {}\nwait\n",
-                pid_marker.display()
-            ),
-        )
-        .unwrap();
         fs::write(
             &cfg_path,
             json!({
@@ -1212,7 +1175,11 @@ fn background_pipe_holder_preserves_stdout_and_sigint_sigterm_stop_child_group_i
                     "source": "crates/adapter/src/lib.rs",
                     "find": "store.write_balance(account, remaining)?;",
                     "replace": "let _ = (account, remaining);",
-                    "test_argv": ["/bin/sh", helper_script.to_str().unwrap()],
+                    "test_argv": [
+                        env!("CARGO_BIN_EXE_test_standin"),
+                        "--standin-mutant-signal-helper",
+                        pid_marker.to_str().unwrap()
+                    ],
                     "expect_test": "persists_verified_remainder",
                     "expect_failure_output": "ASSERT_FAIL",
                     "timeout_seconds": 30

@@ -565,13 +565,13 @@ fn rehearse_subcommand_validates_ghcr_digests_builders_and_isolated_compose_mode
         (
             "chrono-cd",
             "command",
-            json!(["/bin/sh", "-c", "id"]),
+            json!(["custom-cmd", "--flag"]),
             "services.chrono-cd.command",
         ),
         (
             "chrono-cd",
             "entrypoint",
-            json!(["/bin/sh"]),
+            json!(["custom-entrypoint"]),
             "services.chrono-cd.entrypoint",
         ),
         (
@@ -878,6 +878,18 @@ fn single_field_compose_model_mutations_are_all_refused_issue_13() {
     }
 }
 
+fn install_standin(dst: &Path, cfg: Value) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::copy(env!("CARGO_BIN_EXE_test_standin"), dst).unwrap();
+    fs::set_permissions(dst, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cfg_os = dst.as_os_str().to_os_string();
+    cfg_os.push(".standin.json");
+    fs::write(PathBuf::from(cfg_os), serde_json::to_vec(&cfg).unwrap()).unwrap();
+}
+
 fn ensure_openchrono_built_for_subcommands() -> PathBuf {
     let ws = workspace_root();
     let bin = ws.join(".chrono-harness/state/openchrono-cargo/debug/openchrono");
@@ -912,43 +924,7 @@ fn verus_all_preserves_each_proofs_evidence_cleans_rlibs_and_uses_0700_mode_issu
     let fake_bin_dir = tmp.path().join("bin");
     fs::create_dir_all(&fake_bin_dir).unwrap();
     let fake_verus = fake_bin_dir.join("verus");
-    fs::write(
-        &fake_verus,
-        r#"#!/bin/sh
-if [ "$1" = "--version" ]; then
-  echo "Verus 0.2026.12.06.d8ac11a"
-  exit 0
-fi
-out=""
-src=""
-prev=""
-for arg in "$@"; do
-  if [ "$prev" = "-o" ]; then
-    out="$arg"
-  else
-    case "$arg" in *.rs) src="$arg" ;; esac
-  fi
-  prev="$arg"
-done
-if [ -n "$out" ]; then
-  printf 'rlib' > "$out"
-  printf 'dep' > "$out.d"
-fi
-case "$src" in
-  *policy/src/lib.rs)
-    echo "error: postcondition not satisfied in reserve_units" >&2
-    printf '{"verus":{"version":"0.2026.12.06.d8ac11a","commit":"d8ac11accc6e2977d3f2b528d81cca437b47f18f"},"verification-results":{"success":false,"errors":1,"verified":0,"is-verifying-entire-crate":true,"encountered-error":false,"encountered-vir-error":false}}\n'
-    exit 1
-    ;;
-  *)
-    printf '{"verus":{"version":"0.2026.12.06.d8ac11a","commit":"d8ac11accc6e2977d3f2b528d81cca437b47f18f"},"verification-results":{"success":true,"errors":0,"verified":3,"is-verifying-entire-crate":true,"encountered-error":false,"encountered-vir-error":false}}\n'
-    exit 0
-    ;;
-esac
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&fake_verus, fs::Permissions::from_mode(0o755)).unwrap();
+    install_standin(&fake_verus, json!({"kind": "verus_all_stub"}));
 
     let orig_path = std::env::var("PATH").unwrap_or_default();
     let new_path = format!("{}:{orig_path}", fake_bin_dir.display());
@@ -1037,154 +1013,30 @@ fn rehearse_reports_docker_stderr_fails_on_down_failure_and_uses_0700_mode_issue
     let fake_docker = bin_dir.join("docker");
     let fake_curl = bin_dir.join("curl");
 
-    fs::write(
+    install_standin(
         &fake_docker,
-        format!(
-            r#"#!/bin/sh
-CD_ROOT={:?}
-if [ "$1" = "context" ] && [ "$2" = "show" ]; then
-  echo "desktop-linux"
-  exit 0
-fi
-if [ "$1" = "context" ] && [ "$2" = "inspect" ]; then
-  printf '[{{"Endpoints":{{"docker":{{"Host":"unix:///var/run/docker.sock"}}}}}}]\n'
-  exit 0
-fi
-if [ "$3" = "buildx" ] && [ "$4" = "inspect" ]; then
-  printf 'Name: default\nDriver: docker\nNodes:\nEndpoint: desktop-linux\n'
-  exit 0
-fi
-if [ "$3" = "ps" ]; then
-  exit 0
-fi
-if [ "$3" = "compose" ]; then
-  proj=""
-  sub=""
-  prev=""
-  for a in "$@"; do
-    if [ "$prev" = "-p" ]; then proj="$a"; fi
-    case "$a" in config|up|port|down) sub="$a" ;; esac
-    prev="$a"
-  done
-  case "$sub" in
-    config)
-      cat <<EOF
-{{"name":"$proj","networks":{{"default":{{"name":"${{proj}}_default","external":false}}}},"services":{{"chrono-cd":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile"}},"ports":[{{"host_ip":"127.0.0.1","target":8080,"published":null}}],"environment":{{"CHRONO_CD_KUBE_BACKEND":"fake","CHRONO_CD_ATLAS_BACKEND":"fake","NYXID_BASE_URL":"http://fake-idp:9000","CHRONO_CD_MONGODB_URI":"mongodb://mongo:27017"}}}},"fake-idp":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile.fake-idp"}},"ports":[{{"host_ip":"127.0.0.1","target":9000,"published":null}}],"volumes":[{{"type":"bind","source":"$CD_ROOT/dev","target":"/seed","read_only":true}}]}},"mongo":{{"image":"mongo:7"}}}}}}
-EOF
-      exit 0
-      ;;
-    up)
-      if [ "$FAKE_DOCKER_FAIL" = "up" ] || [ "$FAKE_DOCKER_FAIL" = "both" ]; then
-        echo "failed to solve: base image not found" >&2
-        exit 1
-      fi
-      if [ -n "$FAKE_DOCKER_UP_READY" ]; then
-        echo "$$" > "$FAKE_DOCKER_UP_READY"
-        sleep 30
-      fi
-      exit 0
-      ;;
-    port)
-      for last; do :; done
-      if [ "$last" = "8080" ]; then echo "127.0.0.1:48080"; else echo "127.0.0.1:49000"; fi
-      exit 0
-      ;;
-    down)
-      if [ "$FAKE_DOCKER_FAIL" = "down" ] || [ "$FAKE_DOCKER_FAIL" = "both" ]; then
-        echo "Error response from daemon: volume in use" >&2
-        exit 1
-      fi
-      if [ -n "$FAKE_DOCKER_DOWN_DONE" ]; then
-        sleep 0.1
-        printf 'down_completed:%s\n' "$proj" > "$FAKE_DOCKER_DOWN_DONE"
-      fi
-      exit 0
-      ;;
-  esac
-fi
-exit 1
-"#,
-            cd_canon.to_str().unwrap()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&fake_docker, fs::Permissions::from_mode(0o755)).unwrap();
+        json!({
+            "kind": "rehearse_docker",
+            "cd_root": cd_canon.to_str().unwrap()
+        }),
+    );
 
     let patch_count_file = tmp.path().join("patch_count");
     let get_app_count_file = tmp.path().join("get_app_count");
     let image = format!("ghcr.io/chronoai/preview@sha256:{}", "a".repeat(64));
     let digest_part = format!("sha256:{}", "a".repeat(64));
 
-    fs::write(
+    install_standin(
         &fake_curl,
-        format!(
-            r#"#!/bin/sh
-PATCH_FILE={:?}
-GET_FILE={:?}
-IMG={:?}
-DIG={:?}
-out=""
-method="GET"
-url=""
-prev=""
-for a in "$@"; do
-  if [ "$prev" = "--output" ]; then out="$a"; fi
-  if [ "$prev" = "--request" ]; then method="$a"; fi
-  case "$a" in http://*) url="$a" ;; esac
-  prev="$a"
-done
-case "$url" in
-  */.well-known/jwks.json) printf '{{}}\n'; exit 0 ;;
-  */readyz) printf '{{"status":"ok"}}\n'; exit 0 ;;
-  */dev/token) printf '{{"token":"synthetic-rehearsal-session"}}\n'; exit 0 ;;
-esac
-cat >/dev/null
-case "$method $url" in
-  "GET "*/api/v1/account)
-    printf '{{"can_deploy":true,"is_admin":false}}' > "$out"
-    printf '200'
-    ;;
-  "GET "*/api/v1/projects/rehearsal/apps/preview/status)
-    printf '{{"phase":"Running","services":{{"web":{{"pods":[{{"name":"web-0"}}]}}}}}}' > "$out"
-    printf '200'
-    ;;
-  "GET "*/api/v1/projects/rehearsal/apps/preview)
-    if [ ! -f "$GET_FILE" ]; then
-      echo 1 > "$GET_FILE"
-      printf '{{"error":"app_not_found"}}' > "$out"
-      printf '404'
-    else
-      printf '{{"generation":2,"owner":"person:dev-user","project":"rehearsal","name":"preview","spec":{{"services":{{"web":{{"image":"%s","image_digest":"%s","health_path":"/healthz","routes":["/"],"port":8080}}}}}}}}' "$IMG" "$DIG" > "$out"
-      printf '200'
-    fi
-    ;;
-  "PUT "*/api/v1/projects/rehearsal/apps/preview)
-    printf '{{"generation":1,"owner":"person:dev-user","project":"rehearsal","name":"preview"}}' > "$out"
-    printf '201'
-    ;;
-  "PATCH "*/api/v1/projects/rehearsal/apps/preview)
-    if [ ! -f "$PATCH_FILE" ]; then
-      echo 1 > "$PATCH_FILE"
-      printf '{{"generation":2}}' > "$out"
-      printf '200'
-    else
-      printf '{{"error":"stale_generation"}}' > "$out"
-      printf '409'
-    fi
-    ;;
-  *)
-    exit 1
-    ;;
-esac
-"#,
-            patch_count_file.to_str().unwrap(),
-            get_app_count_file.to_str().unwrap(),
-            image,
-            digest_part
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&fake_curl, fs::Permissions::from_mode(0o755)).unwrap();
+        json!({
+            "kind": "rehearse_curl",
+            "state_dir": tmp.path().to_str().unwrap(),
+            "get_file": get_app_count_file.to_str().unwrap(),
+            "patch_file": patch_count_file.to_str().unwrap(),
+            "image": image,
+            "digest": digest_part
+        }),
+    );
 
     let orig_path = std::env::var("PATH").unwrap_or_default();
     let test_path = format!("{}:{orig_path}", bin_dir.display());
@@ -1589,7 +1441,6 @@ fn verify_workflow_yaml_no_shell_branches_or_loops(label: &str, text: &str) -> R
 
 #[test]
 fn workflows_have_no_shell_branches_or_loops_and_ci_subcommands_enforce_all_facts_issue_35() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     let ws = workspace_root();
@@ -1684,104 +1535,21 @@ fn workflows_have_no_shell_branches_or_loops_and_ci_subcommands_enforce_all_fact
     let parent_sha = "2222222222222222222222222222222222222222";
     let merge_sha = "3333333333333333333333333333333333333333";
 
-    fs::write(
+    install_standin(
         &fake_git,
-        format!(
-            r#"#!/bin/sh
-S={:?}
-case "$1" in
-  fetch)
-    [ -f "$S/fail_fetch" ] && exit 1
-    exit 0
-    ;;
-  cat-file)
-    cat "$S/tag_type"
-    exit 0
-    ;;
-  rev-parse)
-    if [ "$2" = "HEAD" ]; then
-      cat "$S/head_sha"
-    else
-      cat "$S/tag_commit"
-    fi
-    exit 0
-    ;;
-  merge-base)
-    [ -f "$S/not_ancestor" ] && exit 1
-    exit 0
-    ;;
-esac
-exit 1
-"#,
-            state_dir.to_str().unwrap()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&fake_git, fs::Permissions::from_mode(0o755)).unwrap();
-
-    fs::write(
+        json!({
+            "kind": "ci_git",
+            "state_dir": state_dir.to_str().unwrap()
+        }),
+    );
+    install_standin(
         &fake_gh,
-        format!(
-            r#"#!/bin/sh
-S={:?}
-printf '%s\n' "$*" >> "$S/gh_calls.log"
-if [ "$1" = "release" ] && [ "$2" = "create" ]; then
-  printf '%s\n' "$*" > "$S/release_create.args"
-  exit 0
-fi
-if [ "$1" = "workflow" ] && [ "$2" = "run" ]; then
-  printf '%s\n' "$*" > "$S/workflow_run.args"
-  exit 0
-fi
-if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
-  printf '%s\n' "$*" > "$S/graphql.args"
-  exit 0
-fi
-if [ "$1" = "api" ]; then
-  ep="$2"
-  case "$ep" in
-    */check-runs?per_page=100)
-      cat "$S/tag_check_runs.json"
-      exit 0
-      ;;
-    */git/ref/heads/main)
-      if [ -f "$S/tip_read_once" ] && [ -f "$S/recheck_tip.json" ]; then
-        cat "$S/recheck_tip.json"
-      else
-        touch "$S/tip_read_once"
-        cat "$S/tip.json"
-      fi
-      exit 0
-      ;;
-    */actions/workflows/check.yml/runs*)
-      cat "$S/wf_runs.json"
-      exit 0
-      ;;
-    */check-runs?check_name=check*)
-      cat "$S/commit_checks.json"
-      exit 0
-      ;;
-    */commits/*/pulls)
-      cat "$S/commit_pulls.json"
-      exit 0
-      ;;
-    */pulls/*)
-      cat "$S/pr.json"
-      exit 0
-      ;;
-    */commits/*)
-      cat "$S/commit.json"
-      exit 0
-      ;;
-  esac
-fi
-exit 1
-"#,
-            state_dir.to_str().unwrap()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).unwrap();
+        json!({
+            "kind": "ci_gh",
+            "state_dir": state_dir.to_str().unwrap(),
+            "log_calls": true
+        }),
+    );
 
     let reset_tag_state = || {
         let _ = fs::remove_file(state_dir.join("fail_fetch"));
@@ -2620,8 +2388,6 @@ fn write_permission_workflow_jobs_build_base_commit_without_tokens_issue_37() {
 ///   `root_has_nonempty_version` independent of `claude_omits_version`.
 #[test]
 fn every_extracted_fact_in_rehearse_kit_and_verus_is_enforced_issue_34() {
-    use std::os::unix::fs::PermissionsExt;
-
     // 1. `DockerBuilderFacts::endpoint_nodes`: 0 endpoints and 2 matching endpoints must both fail.
     assert!(!is_integrated_docker_builder(
         "Name: default\nDriver: docker\nNodes:\n",
@@ -2650,242 +2416,23 @@ fn every_extracted_fact_in_rehearse_kit_and_verus_is_enforced_issue_34() {
     let image = format!("ghcr.io/chronoai/preview@sha256:{}", "a".repeat(64));
     let digest = format!("sha256:{}", "a".repeat(64));
 
-    fs::write(
+    install_standin(
         &fake_docker,
-        format!(
-            r#"#!/bin/sh
-CD_ROOT={:?}
-S={:?}
-mode=""
-[ -f "$S/docker_mode" ] && mode=$(cat "$S/docker_mode")
-if [ "$1" = "context" ] && [ "$2" = "show" ]; then
-  case "$mode" in
-    ctx_show_fail) echo "desktop-linux"; exit 1 ;;
-    ctx_empty) printf '\n'; exit 0 ;;
-    *) echo "desktop-linux"; exit 0 ;;
-  esac
-fi
-if [ "$1" = "context" ] && [ "$2" = "inspect" ]; then
-  case "$mode" in
-    inspect_fail)
-      printf '[{{"Endpoints":{{"docker":{{"Host":"unix:///var/run/docker.sock"}}}}}}]\n'
-      exit 1
-      ;;
-    two_contexts)
-      printf '[{{"Endpoints":{{"docker":{{"Host":"unix:///var/run/docker.sock"}}}}}},{{"Endpoints":{{"docker":{{"Host":"unix:///var/run/docker.sock"}}}}}}]\n'
-      exit 0
-      ;;
-    tcp_host)
-      printf '[{{"Endpoints":{{"docker":{{"Host":"tcp://198.51.100.10:2376"}}}}}}]\n'
-      exit 0
-      ;;
-    *)
-      printf '[{{"Endpoints":{{"docker":{{"Host":"unix:///var/run/docker.sock"}}}}}}]\n'
-      exit 0
-      ;;
-  esac
-fi
-if [ "$3" = "buildx" ] && [ "$4" = "inspect" ]; then
-  printf 'Name: default\nDriver: docker\nNodes:\nEndpoint: desktop-linux\n'
-  exit 0
-fi
-if [ "$3" = "ps" ]; then
-  exit 0
-fi
-if [ "$3" = "compose" ]; then
-  proj=""
-  sub=""
-  prev=""
-  for a in "$@"; do
-    if [ "$prev" = "-p" ]; then proj="$a"; fi
-    case "$a" in config|up|port|down) sub="$a" ;; esac
-    prev="$a"
-  done
-  case "$sub" in
-    config)
-      if [ "$mode" = "unknown_compose_key" ]; then
-        cat <<EOF
-{{"name":"$proj","networks":{{"default":{{"name":"${{proj}}_default","external":false}}}},"services":{{"chrono-cd":{{"external_links":["prod-mongo:mongo"],"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile"}},"ports":[{{"host_ip":"127.0.0.1","target":8080,"published":null}}],"environment":{{"CHRONO_CD_KUBE_BACKEND":"fake","CHRONO_CD_ATLAS_BACKEND":"fake","NYXID_BASE_URL":"http://fake-idp:9000","CHRONO_CD_MONGODB_URI":"mongodb://mongo:27017"}}}},"fake-idp":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile.fake-idp"}},"ports":[{{"host_ip":"127.0.0.1","target":9000,"published":null}}],"volumes":[{{"type":"bind","source":"$CD_ROOT/dev","target":"/seed","read_only":true}}]}},"mongo":{{"image":"mongo:7"}}}}}}
-EOF
-      elif [ "$mode" = "mongo_registry_slash" ]; then
-        cat <<EOF
-{{"name":"$proj","networks":{{"default":{{"name":"${{proj}}_default","external":false}}}},"services":{{"chrono-cd":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile"}},"ports":[{{"host_ip":"127.0.0.1","target":8080,"published":null}}],"environment":{{"CHRONO_CD_KUBE_BACKEND":"fake","CHRONO_CD_ATLAS_BACKEND":"fake","NYXID_BASE_URL":"http://fake-idp:9000","CHRONO_CD_MONGODB_URI":"mongodb://mongo:27017"}}}},"fake-idp":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile.fake-idp"}},"ports":[{{"host_ip":"127.0.0.1","target":9000,"published":null}}],"volumes":[{{"type":"bind","source":"$CD_ROOT/dev","target":"/seed","read_only":true}}]}},"mongo":{{"image":"mongo:5000/example/other:1"}}}}}}
-EOF
-      else
-        cat <<EOF
-{{"name":"$proj","networks":{{"default":{{"name":"${{proj}}_default","external":false}}}},"services":{{"chrono-cd":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile"}},"ports":[{{"host_ip":"127.0.0.1","target":8080,"published":null}}],"environment":{{"CHRONO_CD_KUBE_BACKEND":"fake","CHRONO_CD_ATLAS_BACKEND":"fake","NYXID_BASE_URL":"http://fake-idp:9000","CHRONO_CD_MONGODB_URI":"mongodb://mongo:27017"}}}},"fake-idp":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile.fake-idp"}},"ports":[{{"host_ip":"127.0.0.1","target":9000,"published":null}}],"volumes":[{{"type":"bind","source":"$CD_ROOT/dev","target":"/seed","read_only":true}}]}},"mongo":{{"image":"mongo:7"}}}}}}
-EOF
-      fi
-      exit 0
-      ;;
-    up)
-      echo 1 > "$S/docker_up_ran"
-      exit 0
-      ;;
-    port)
-      for last; do :; done
-      if [ "$last" = "8080" ]; then echo "127.0.0.1:48080"; else echo "127.0.0.1:49000"; fi
-      exit 0
-      ;;
-    down) exit 0 ;;
-  esac
-fi
-exit 1
-"#,
-            cd_canon.to_str().unwrap(),
-            state_dir.to_str().unwrap()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&fake_docker, fs::Permissions::from_mode(0o755)).unwrap();
-
-    fs::write(
+        json!({
+            "kind": "rehearse_docker",
+            "cd_root": cd_canon.to_str().unwrap(),
+            "state_dir": state_dir.to_str().unwrap()
+        }),
+    );
+    install_standin(
         &fake_curl,
-        format!(
-            r#"#!/bin/sh
-S={:?}
-IMG={:?}
-DIG={:?}
-cmode=""
-[ -f "$S/curl_mode" ] && cmode=$(cat "$S/curl_mode")
-out=""
-method="GET"
-url=""
-prev=""
-for a in "$@"; do
-  if [ "$prev" = "--output" ]; then out="$a"; fi
-  if [ "$prev" = "--request" ]; then method="$a"; fi
-  case "$a" in http://*) url="$a" ;; esac
-  prev="$a"
-done
-case "$url" in
-  */.well-known/jwks.json)
-    [ "$cmode" = "jwks_fail" ] && exit 22
-    printf '{{}}\n'
-    exit 0
-    ;;
-  */readyz)
-    if [ "$cmode" = "ready_exit_fail" ]; then
-      printf '{{"status":"ok"}}\n'
-      exit 22
-    fi
-    if [ "$cmode" = "ready_status_bad" ]; then
-      printf '{{"status":"starting"}}\n'
-      exit 0
-    fi
-    printf '{{"status":"ok"}}\n'
-    exit 0
-    ;;
-  */dev/token)
-    printf '{{"token":"synthetic-rehearsal-session"}}\n'
-    exit 0
-    ;;
-esac
-cat >/dev/null
-case "$method $url" in
-  "GET "*/api/v1/account)
-    can_dep="true"
-    is_adm="false"
-    [ "$cmode" = "account_cannot_deploy" ] && can_dep="false"
-    [ "$cmode" = "account_is_admin" ] && is_adm="true"
-    printf '{{"can_deploy":%s,"is_admin":%s}}' "$can_dep" "$is_adm" > "$out"
-    printf '200'
-    ;;
-  "GET "*/api/v1/projects/rehearsal/apps/preview/status)
-    if [ "$cmode" = "status_empty_phase" ]; then
-      printf '{{"phase":"","services":{{"web":{{"pods":[{{"name":"web-0"}}]}}}}}}' > "$out"
-    elif [ "$cmode" = "status_pods_not_array" ]; then
-      printf '{{"phase":"Running","services":{{"web":{{"pods":null}}}}}}' > "$out"
-    else
-      printf '{{"phase":"Running","services":{{"web":{{"pods":[{{"name":"web-0"}}]}}}}}}' > "$out"
-    fi
-    printf '200'
-    ;;
-  "GET "*/api/v1/projects/rehearsal/apps/preview)
-    if [ ! -f "$S/get_seen" ]; then
-      echo 1 > "$S/get_seen"
-      err_code="app_not_found"
-      [ "$cmode" = "missing_wrong_error" ] && err_code="internal_error"
-      printf '{{"error":"%s"}}' "$err_code" > "$out"
-      printf '404'
-    else
-      fgen=2
-      fowner="person:dev-user"
-      fproj="rehearsal"
-      fname="preview"
-      fimg="$IMG"
-      fdig="$DIG"
-      fhealth="/healthz"
-      froutes='["/"]'
-      fport=8080
-      case "$cmode" in
-        final_gen_bad) fgen=1 ;;
-        final_owner_bad) fowner="person:other-user" ;;
-        final_project_bad) fproj="other" ;;
-        final_name_bad) fname="other" ;;
-        final_image_bad) fimg="ghcr.io/chronoai/other@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ;;
-        final_digest_bad) fdig="sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ;;
-        final_health_bad) fhealth="/ready" ;;
-        final_routes_bad) froutes='["/v2"]' ;;
-        final_port_bad) fport=9090 ;;
-      esac
-      if [ "$cmode" = "owner_missing_in_both" ]; then
-        printf '{{"generation":%d,"project":"%s","name":"%s","spec":{{"services":{{"web":{{"image":"%s","image_digest":"%s","health_path":"%s","routes":%s,"port":%d}}}}}}}}' \
-          "$fgen" "$fproj" "$fname" "$fimg" "$fdig" "$fhealth" "$froutes" "$fport" > "$out"
-      elif [ "$cmode" = "owner_blank_in_both" ]; then
-        printf '{{"generation":%d,"owner":"   ","project":"%s","name":"%s","spec":{{"services":{{"web":{{"image":"%s","image_digest":"%s","health_path":"%s","routes":%s,"port":%d}}}}}}}}' \
-          "$fgen" "$fproj" "$fname" "$fimg" "$fdig" "$fhealth" "$froutes" "$fport" > "$out"
-      else
-        printf '{{"generation":%d,"owner":"%s","project":"%s","name":"%s","spec":{{"services":{{"web":{{"image":"%s","image_digest":"%s","health_path":"%s","routes":%s,"port":%d}}}}}}}}' \
-          "$fgen" "$fowner" "$fproj" "$fname" "$fimg" "$fdig" "$fhealth" "$froutes" "$fport" > "$out"
-      fi
-      printf '200'
-    fi
-    ;;
-  "PUT "*/api/v1/projects/rehearsal/apps/preview)
-    cgen=1
-    cproj="rehearsal"
-    cname="preview"
-    case "$cmode" in
-      created_gen_bad) cgen=2 ;;
-      created_project_bad) cproj="other" ;;
-      created_name_bad) cname="other" ;;
-    esac
-    if [ "$cmode" = "owner_missing_in_both" ] || [ "$cmode" = "created_owner_missing" ]; then
-      printf '{{"generation":%d,"project":"%s","name":"%s"}}' "$cgen" "$cproj" "$cname" > "$out"
-    elif [ "$cmode" = "owner_blank_in_both" ]; then
-      printf '{{"generation":%d,"owner":"   ","project":"%s","name":"%s"}}' "$cgen" "$cproj" "$cname" > "$out"
-    else
-      printf '{{"generation":%d,"owner":"person:dev-user","project":"%s","name":"%s"}}' "$cgen" "$cproj" "$cname" > "$out"
-    fi
-    printf '201'
-    ;;
-  "PATCH "*/api/v1/projects/rehearsal/apps/preview)
-    if [ ! -f "$S/patch_seen" ]; then
-      echo 1 > "$S/patch_seen"
-      ugen=2
-      [ "$cmode" = "updated_gen_bad" ] && ugen=1
-      printf '{{"generation":%d}}' "$ugen" > "$out"
-      printf '200'
-    else
-      serr="stale_generation"
-      [ "$cmode" = "stale_wrong_error" ] && serr="other_conflict"
-      printf '{{"error":"%s"}}' "$serr" > "$out"
-      printf '409'
-    fi
-    ;;
-  *)
-    exit 1
-    ;;
-esac
-"#,
-            state_dir.to_str().unwrap(),
-            image,
-            digest
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&fake_curl, fs::Permissions::from_mode(0o755)).unwrap();
+        json!({
+            "kind": "rehearse_curl",
+            "state_dir": state_dir.to_str().unwrap(),
+            "image": image,
+            "digest": digest
+        }),
+    );
 
     let clean_rehearsal_evidence = |tmp_dir: &Path| {
         if let Ok(entries) = fs::read_dir(tmp_dir) {
@@ -3360,7 +2907,6 @@ esac
 ///   `listed` empty and `missing_packages == expected.len() > 0`.
 #[test]
 fn every_extracted_fact_in_ci_cmd_is_enforced_end_to_end_issue_34() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -3388,84 +2934,16 @@ fn every_extracted_fact_in_ci_cmd_is_enforced_end_to_end_issue_34() {
         .unwrap();
     }
 
-    fs::write(
+    install_standin(
         &fake_gh,
-        format!(
-            r#"#!/bin/sh
-S={:?}
-if [ "$1" = "release" ] && [ "$2" = "create" ]; then
-  if [ -f "$S/fail_release_create" ]; then
-    echo "release creation denied" >&2
-    exit 1
-  fi
-  printf '%s\n' "$*" > "$S/release_create.args"
-  exit 0
-fi
-if [ "$1" = "workflow" ] && [ "$2" = "run" ]; then
-  if [ -f "$S/fail_workflow_run" ]; then
-    echo "workflow dispatch denied" >&2
-    exit 1
-  fi
-  printf '%s\n' "$*" > "$S/workflow_run.args"
-  exit 0
-fi
-if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
-  if [ -f "$S/fail_graphql" ]; then
-    echo "graphql mutation failed" >&2
-    exit 1
-  fi
-  printf '%s\n' "$*" > "$S/graphql.args"
-  exit 0
-fi
-if [ "$1" = "api" ]; then
-  ep="$2"
-  case "$ep" in
-    */git/ref/heads/main)
-      cat "$S/tip.json"
-      exit 0
-      ;;
-    */actions/workflows/check.yml/runs*head_sha={head_sha}*)
-      cat "$S/head_wf_runs.json"
-      exit 0
-      ;;
-    */actions/workflows/check.yml/runs*)
-      cat "$S/target_wf_runs.json"
-      exit 0
-      ;;
-    */check-runs?check_name=check*)
-      cat "$S/commit_checks.json"
-      exit 0
-      ;;
-    */commits/*/pulls)
-      cat "$S/commit_pulls.json"
-      exit 0
-      ;;
-    */pulls/*)
-      if [ ! -f "$S/pr_polled_once" ] && [ -f "$S/pr_first.json" ]; then
-        touch "$S/pr_polled_once"
-        cat "$S/pr_first.json"
-      else
-        cat "$S/pr.json"
-      fi
-      exit 0
-      ;;
-    */commits/{newer_sha})
-      cat "$S/newer_commit.json"
-      exit 0
-      ;;
-    */commits/*)
-      cat "$S/commit.json"
-      exit 0
-      ;;
-  esac
-fi
-exit 1
-"#,
-            state_dir.to_str().unwrap()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755)).unwrap();
+        json!({
+            "kind": "ci_gh",
+            "state_dir": state_dir.to_str().unwrap(),
+            "head_sha": head_sha,
+            "newer_sha": newer_sha,
+            "log_calls": false
+        }),
+    );
 
     let reset_state = || {
         for f in [
@@ -4145,5 +3623,138 @@ fn plugin_release_pins_and_annotated_plugin_tag_enforce_all_14_facts_issue_50() 
     ]);
     check_checkout(&g_root).expect(
         "adding a plugin file while an older plugin-v0.5.1 tag exists without it must pass kit check (#50)",
+    );
+}
+
+#[test]
+fn documented_verus_proved_functions_sample_configs_and_zero_shell_scripts_issue_56() {
+    let ws = workspace_root();
+
+    // 1. Live workspace checkout passes `check_checkout` (including `check_documented_proven_functions`
+    //    against `crates/openchrono/src/*.rs`).
+    check_checkout(&ws).expect("live repository checkout must pass kit check");
+
+    // 2. Copy plugin bundle + `crates/openchrono/src` into an isolated temporary checkout and verify
+    //    that naming a nonexistent function after "Verus-proved" fails `check_checkout`.
+    let tmp = tempfile::tempdir().unwrap();
+    let files = validate_plugin(&ws, None).unwrap();
+    for (rel, bytes) in &files {
+        let p = tmp.path().join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, bytes).unwrap();
+    }
+    let dst_src = tmp.path().join("crates/openchrono/src");
+    fs::create_dir_all(&dst_src).unwrap();
+    for ent in fs::read_dir(ws.join("crates/openchrono/src")).unwrap() {
+        let ent = ent.unwrap();
+        let p = ent.path();
+        if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") {
+            fs::copy(&p, dst_src.join(p.file_name().unwrap())).unwrap();
+        }
+    }
+    check_checkout(tmp.path()).expect("copied bundle with real crates/openchrono/src must pass");
+
+    let local_ci_path = tmp.path().join("skills/verify/references/local-ci.md");
+    let orig_local_ci = fs::read_to_string(&local_ci_path).unwrap();
+    assert!(
+        orig_local_ci.contains("`admit_harness_report`")
+            && !orig_local_ci.contains("adjudicate_local_check"),
+        "local-ci.md must name admit_harness_report"
+    );
+
+    for (mutated_text, expected_missing) in [
+        (
+            orig_local_ci.replace("`admit_harness_report`", "`adjudicate_local_check`"),
+            "adjudicate_local_check",
+        ),
+        (
+            format!("{orig_local_ci}\n Checked via Verus-proved `nonexistent_direct_fn`.\n"),
+            "nonexistent_direct_fn",
+        ),
+        (
+            format!(
+                "{orig_local_ci}\n Checked via Verus-proved function `verified_receipts::missing_qualified_fn()`.\n"
+            ),
+            "verified_receipts::missing_qualified_fn()",
+        ),
+        (
+            format!(
+                "{orig_local_ci}\n Checked via Verus-proved predicates: `admit_harness_report` and `missing_chained_fn`.\n"
+            ),
+            "missing_chained_fn",
+        ),
+    ] {
+        fs::write(&local_ci_path, mutated_text).unwrap();
+        let err = check_checkout(tmp.path())
+            .expect_err("nonexistent Verus-proved function in Markdown must fail check_checkout");
+        assert!(
+            err.contains(expected_missing),
+            "expected error naming `{expected_missing}`, got: {err}"
+        );
+    }
+    fs::write(&local_ci_path, &orig_local_ci).unwrap();
+
+    // 3. Sample backend `.chrono-harness/rules.json` and `.chrono-harness/workflow.json` (#56 points 8 & 9).
+    let sample_rules: Value = serde_json::from_slice(
+        &fs::read(
+            ws.join("skills/verify/examples/chrono-harness-backend/.chrono-harness/rules.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        sample_rules["exclude"],
+        json!(["method.development-languages", "test.external-commands"])
+    );
+    let sample_wf: Value = serde_json::from_slice(
+        &fs::read(
+            ws.join("skills/verify/examples/chrono-harness-backend/.chrono-harness/workflow.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        sample_wf["integration"]["tests"],
+        json!(["policy-tests", "adapter-tests", "rust-contract-inventory"])
+    );
+
+    // 4. Zero shell scripts or sh stand-ins anywhere in `crates/openchrono-tests` (#56 point 5).
+    let sh_shebang = concat!("#!/bin/", "sh");
+    let bin_sh = concat!("/bin/", "sh");
+    let mut stack = vec![ws.join("crates/openchrono-tests")];
+    let mut scanned_rs = 0usize;
+    while let Some(dir) = stack.pop() {
+        for ent in fs::read_dir(&dir).unwrap() {
+            let ent = ent.unwrap();
+            let p = ent.path();
+            if p.is_dir() {
+                if p.join("CACHEDIR.TAG").is_file() {
+                    continue;
+                }
+                stack.push(p);
+            } else if p.is_file() {
+                assert_ne!(
+                    p.extension().and_then(|e| e.to_str()),
+                    Some("sh"),
+                    "unexpected shell script in openchrono-tests: {}",
+                    p.display()
+                );
+                if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    scanned_rs += 1;
+                    let src = fs::read_to_string(&p).unwrap();
+                    assert!(
+                        !src.contains(sh_shebang) && !src.contains(bin_sh),
+                        "{} must not contain shell stand-ins (#56 point 5)",
+                        p.display()
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        scanned_rs >= 7,
+        "expected all test and stand-in .rs files scanned"
     );
 }

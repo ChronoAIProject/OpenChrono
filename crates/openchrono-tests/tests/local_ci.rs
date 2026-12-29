@@ -117,6 +117,22 @@ struct SyntheticHarness {
     report: Value,
 }
 
+fn install_standin(dst: &Path, cfg: Option<Value>) {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::copy(env!("CARGO_BIN_EXE_test_standin"), dst).unwrap();
+    fs::set_permissions(dst, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cfg_os = dst.as_os_str().to_os_string();
+    cfg_os.push(".standin.json");
+    let cfg_path = PathBuf::from(cfg_os);
+    if let Some(val) = cfg {
+        fs::write(cfg_path, serde_json::to_vec(&val).unwrap()).unwrap();
+    } else {
+        let _ = fs::remove_file(cfg_path);
+    }
+}
+
 impl SyntheticHarness {
     fn new(empty: bool, initial: bool, grouped: bool) -> Self {
         let tmp = tempfile::Builder::new()
@@ -125,9 +141,7 @@ impl SyntheticHarness {
             .expect("tempdir");
         let root = tmp.path().canonicalize().expect("canonical root");
         let runner_path = root.join(RUNNER);
-        fs::create_dir_all(runner_path.parent().unwrap()).unwrap();
-        fs::write(&runner_path, b"#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&runner_path, fs::Permissions::from_mode(0o755)).unwrap();
+        install_standin(&runner_path, None);
 
         let host = json!({
             "schema_version": 5,
@@ -539,8 +553,7 @@ fn failure_digest_identifies_only_new_diagnostic_bytes_and_freshness_is_enforced
     // Fresh passing run succeeds even when `.chrono-harness/bin/chrono-harness` is a symlink (as created by `bootstrap.sh`)
     let mise_bin_tmp = tempfile::tempdir().unwrap();
     let mise_runner = mise_bin_tmp.path().join("chrono-harness");
-    fs::write(&mise_runner, b"#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&mise_runner, fs::Permissions::from_mode(0o755)).unwrap();
+    install_standin(&mise_runner, None);
     let runner_link = sh.root.join(RUNNER);
     fs::remove_file(&runner_link).unwrap();
     symlink(&mise_runner, &runner_link).unwrap();
@@ -839,8 +852,13 @@ fn execute_bounded_step_enforces_missing_tool_timeout_and_stream_limit() {
     .unwrap_err();
     assert!(err_missing.0.contains("missing"), "got: {}", err_missing.0);
 
+    let standin = env!("CARGO_BIN_EXE_test_standin");
     let err_timeout = execute_bounded_step(
-        &["/bin/sh".to_owned(), "-c".to_owned(), "sleep 30".to_owned()],
+        &[
+            standin.to_owned(),
+            "--standin-sleep-ms".to_owned(),
+            "30000".to_owned(),
+        ],
         tmp.path(),
         1,
     )
@@ -853,9 +871,9 @@ fn execute_bounded_step_enforces_missing_tool_timeout_and_stream_limit() {
 
     let err_limit = execute_bounded_step(
         &[
-            "/bin/sh".to_owned(),
-            "-c".to_owned(),
-            "dd if=/dev/zero bs=1048576 count=9 2>/dev/null".to_owned(),
+            standin.to_owned(),
+            "--standin-zeros-stdout".to_owned(),
+            (9 * 1024 * 1024).to_string(),
         ],
         tmp.path(),
         10,
@@ -1076,12 +1094,14 @@ fn cli_plan_check_enforces_git_registrations_overrides_and_driver_passthrough() 
     let sub_space = drv_canon.join("sub directory");
     fs::create_dir_all(&sub_space).unwrap();
     let driver = drv_canon.join(DRIVER);
-    fs::create_dir_all(driver.parent().unwrap()).unwrap();
-    fs::write(
+    install_standin(
         &driver,
-        b"#!/bin/sh\npwd -P\nprintf '%s\\n' \"$@\"\nexit 3\n",
-    )
-    .unwrap();
+        Some(json!({
+            "kind": "verify_passthrough",
+            "exit_code": 3
+        })),
+    );
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o644)).unwrap();
 
     // Non-executable driver stops
     let non_exec = Command::new(&bin)
@@ -1917,20 +1937,20 @@ fn interrupt_message_and_unchanged_checkout_exit_3_issue_29() {
     fs::write(&p_report, &report_bytes).unwrap();
 
     let runner_bin = repo_root.join(RUNNER);
-    fs::create_dir_all(runner_bin.parent().unwrap()).unwrap();
-    fs::write(
+    install_standin(
         &runner_bin,
-        format!(
-            "#!/bin/sh\nmkdir -p {dir_q} .chrono-harness/state/collection\ncp {p_plan:?} {plan_q}\ncp {p_state:?} {state_q}\ncp {p_report:?} {ret_q}\ncp {p_report:?} {slot_q}\necho 'Original report: {retained_rel}'\nexit 0\n",
-            dir_q = dir_rel,
-            plan_q = plan_rel,
-            state_q = state_rel,
-            ret_q = retained_rel,
-            slot_q = slot_rel,
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        Some(json!({
+            "kind": "harness_runner",
+            "mkdirs": [dir_rel, ".chrono-harness/state/collection"],
+            "copies": [
+                [p_plan.to_str().unwrap(), plan_rel],
+                [p_state.to_str().unwrap(), state_rel],
+                [p_report.to_str().unwrap(), retained_rel],
+                [p_report.to_str().unwrap(), slot_rel]
+            ],
+            "stdout_line": format!("Original report: {retained_rel}")
+        })),
+    );
 
     let ci_src_out = Command::new(&bin)
         .args(["check", "--json"])
@@ -1966,15 +1986,13 @@ fn interrupt_message_and_unchanged_checkout_exit_3_issue_29() {
     // 2. Point 6: SIGINT while `openchrono check` is running must report
     //    "Interrupted. Rerun the checks." (never "Cannot start this check...")
     let ready_marker = stage_payloads.path().join("runner_started");
-    fs::write(
+    install_standin(
         &runner_bin,
-        format!(
-            "#!/bin/sh\necho $$ > {:?}\nsleep 30\n",
-            ready_marker.to_str().unwrap()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        Some(json!({
+            "kind": "harness_runner",
+            "write_pid_and_sleep": ready_marker.to_str().unwrap()
+        })),
+    );
 
     let int_child = Command::new(&bin)
         .args(["check", "--json"])
@@ -2054,9 +2072,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
         let untracked = tempfile::tempdir().unwrap();
         let untracked_root = untracked.path().canonicalize().unwrap();
         let drv = untracked_root.join(DRIVER);
-        fs::create_dir_all(drv.parent().unwrap()).unwrap();
-        fs::write(&drv, b"#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&drv, fs::Permissions::from_mode(0o755)).unwrap();
+        install_standin(&drv, None);
         assert_eq!(
             resolve_checkout(&untracked_root, &BTreeMap::new()).unwrap(),
             (untracked_root.clone(), false)
@@ -2164,8 +2180,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
         let non_exec_root = non_exec_drv.path().canonicalize().unwrap();
         git_in(&non_exec_root, &["init", "-q"]);
         let drv_file = non_exec_root.join(DRIVER);
-        fs::create_dir_all(drv_file.parent().unwrap()).unwrap();
-        fs::write(&drv_file, b"#!/bin/sh\nexit 0\n").unwrap();
+        install_standin(&drv_file, None);
         fs::set_permissions(&drv_file, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(
             resolve_authority(&non_exec_root),
@@ -2783,37 +2798,33 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
         let p_op = payloads.path().join("op.json");
         let p_state = payloads.path().join("state.json");
         let p_rep = payloads.path().join("rep.json");
-        let p_host_bak = payloads.path().join("host.bak");
         fs::write(&p_plan, &plan_bytes).unwrap();
         fs::write(&p_op, &op_bytes).unwrap();
         fs::write(&p_state, &state_bytes).unwrap();
         fs::write(&p_rep, &report_bytes).unwrap();
 
-        let post_cmd = match mode {
-            "move_head" => {
-                "git -c user.name=Example -c user.email=test@example.invalid commit --allow-empty -q --no-gpg-sign -m Moved >/dev/null 2>&1".to_owned()
-            }
-            "replace_host_inode" => format!(
-                "cp {HOST_CONFIG} {p_host_bak:?} && rm {HOST_CONFIG} && cp {p_host_bak:?} {HOST_CONFIG}"
-            ),
-            "change_enclosing_checkout" => "git init -q sub >/dev/null 2>&1".to_owned(),
-            "dirty_before" => {
-                fs::write(repo_root.join("uncommitted.txt"), b"dirty").unwrap();
-                ":".to_owned()
-            }
-            _ => unreachable!(),
-        };
+        if mode == "dirty_before" {
+            fs::write(repo_root.join("uncommitted.txt"), b"dirty").unwrap();
+        }
 
         let runner_bin = repo_root.join(RUNNER);
-        fs::create_dir_all(runner_bin.parent().unwrap()).unwrap();
-        fs::write(
+        install_standin(
             &runner_bin,
-            format!(
-                "#!/bin/sh\nmkdir -p {dir_rel} {dir_rel}.operation-0 .chrono-harness/state/collection\ncp {p_plan:?} {plan_rel}\ncp {p_op:?} {op_rel}\ncp {p_state:?} {state_rel}\ncp {p_rep:?} {retained_rel}\ncp {p_rep:?} {slot_rel}\n{post_cmd}\necho 'Original report: {retained_rel}'\nexit 0\n"
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            Some(json!({
+                "kind": "harness_runner",
+                "mkdirs": [dir_rel, format!("{dir_rel}.operation-0"), ".chrono-harness/state/collection"],
+                "copies": [
+                    [p_plan.to_str().unwrap(), plan_rel],
+                    [p_op.to_str().unwrap(), op_rel],
+                    [p_state.to_str().unwrap(), state_rel],
+                    [p_rep.to_str().unwrap(), retained_rel],
+                    [p_rep.to_str().unwrap(), slot_rel]
+                ],
+                "post_action": mode,
+                "host_config_path": HOST_CONFIG,
+                "stdout_line": format!("Original report: {retained_rel}")
+            })),
+        );
 
         let invoke_cwd = if mode == "change_enclosing_checkout" {
             &sub_cwd
@@ -3061,13 +3072,13 @@ fn hidden_index_flags_uncommitted_registrations_unknown_base_and_unborn_head_iss
         write_valid_harness_files(&unborn_root);
         let marker = unborn_root.join("runner-launched");
         let runner_bin = unborn_root.join(RUNNER);
-        fs::create_dir_all(runner_bin.parent().unwrap()).unwrap();
-        fs::write(
+        install_standin(
             &runner_bin,
-            format!("#!/bin/sh\necho ran > {marker:?}\nexit 0\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            Some(json!({
+                "kind": "harness_runner",
+                "touch_marker": marker.to_str().unwrap()
+            })),
+        );
 
         let plan_out = Command::new(&bin)
             .args(["plan", "--json"])
@@ -3127,13 +3138,13 @@ fn hidden_index_flags_uncommitted_registrations_unknown_base_and_unborn_head_iss
         write_valid_harness_files(&repo_root);
         let marker = repo_root.join(".chrono-harness/state/launched");
         let runner_bin = repo_root.join(RUNNER);
-        fs::create_dir_all(runner_bin.parent().unwrap()).unwrap();
-        fs::write(
+        install_standin(
             &runner_bin,
-            format!("#!/bin/sh\necho ran > {marker:?}\nexit 0\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            Some(json!({
+                "kind": "harness_runner",
+                "touch_marker": marker.to_str().unwrap()
+            })),
+        );
 
         assert_eq!(
             git_in(&repo_root, &["status", "--porcelain=v1"]),
@@ -3217,13 +3228,13 @@ fn hidden_index_flags_uncommitted_registrations_unknown_base_and_unborn_head_iss
         let payloads = tempfile::tempdir().unwrap();
         let marker = payloads.path().join("launched");
         let runner_bin = repo_root.join(RUNNER);
-        fs::create_dir_all(runner_bin.parent().unwrap()).unwrap();
-        fs::write(
+        install_standin(
             &runner_bin,
-            format!("#!/bin/sh\necho ran > {marker:?}\nexit 0\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            Some(json!({
+                "kind": "harness_runner",
+                "touch_marker": marker.to_str().unwrap()
+            })),
+        );
 
         // 3a. `--skip-worktree` and `--assume-unchanged`: refuse, name `src/lib.rs`, do not touch index or edits.
         let edited_bytes = b"pub fn answer() -> i32 { 999 }\n";
@@ -3432,14 +3443,21 @@ fn hidden_index_flags_uncommitted_registrations_unknown_base_and_unborn_head_iss
             fs::write(&p_state, &state_bytes).unwrap();
             fs::write(&p_rep, &report_bytes).unwrap();
 
-            fs::write(
+            install_standin(
                 &runner_bin,
-                format!(
-                    "#!/bin/sh\nmkdir -p {dir_rel} {dir_rel}.operation-0 .chrono-harness/state/collection\ncp {p_plan:?} {plan_rel}\ncp {p_op:?} {op_rel}\ncp {p_state:?} {state_rel}\ncp {p_rep:?} {retained_rel}\ncp {p_rep:?} {slot_rel}\necho 'Original report: {retained_rel}'\nexit 0\n"
-                ),
-            )
-            .unwrap();
-            fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
+                Some(json!({
+                    "kind": "harness_runner",
+                    "mkdirs": [dir_rel, format!("{dir_rel}.operation-0"), ".chrono-harness/state/collection"],
+                    "copies": [
+                        [p_plan.to_str().unwrap(), plan_rel],
+                        [p_op.to_str().unwrap(), op_rel],
+                        [p_state.to_str().unwrap(), state_rel],
+                        [p_rep.to_str().unwrap(), retained_rel],
+                        [p_rep.to_str().unwrap(), slot_rel]
+                    ],
+                    "stdout_line": format!("Original report: {retained_rel}")
+                })),
+            );
 
             let out = Command::new(&bin)
                 .args(["check", "--json"])

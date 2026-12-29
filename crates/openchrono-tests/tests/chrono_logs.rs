@@ -929,29 +929,42 @@ fn issue_11_ordinary_reads_group_declared_allowlists_and_withhold_secrets_tokens
     );
 }
 
+fn install_nyxid_standin(dst: &std::path::Path) {
+    fs::copy(env!("CARGO_BIN_EXE_test_standin"), dst).unwrap();
+    fs::set_permissions(dst, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cfg_os = dst.as_os_str().to_os_string();
+    cfg_os.push(".standin.json");
+    fs::write(
+        std::path::PathBuf::from(cfg_os),
+        r#"{"kind":"nyxid_logs_stub"}"#,
+    )
+    .unwrap();
+}
+
 #[test]
 fn subprocess_caps_and_end_to_end_cli_execution() {
+    let standin = env!("CARGO_BIN_EXE_test_standin");
     let ok = invoke_subprocess(&[
-        "/bin/sh".to_owned(),
-        "-c".to_owned(),
-        "printf '1\n'".to_owned(),
+        standin.to_owned(),
+        "--standin-print".to_owned(),
+        "1\n".to_owned(),
     ])
     .expect("small command succeeds");
     assert_eq!(ok.0, 0);
     assert_eq!(ok.1, b"1\n");
 
     let big_out = invoke_subprocess(&[
-        "/bin/sh".to_owned(),
-        "-c".to_owned(),
-        format!("head -c {} /dev/zero", MAX_STDOUT_BYTES + 2),
+        standin.to_owned(),
+        "--standin-zeros-stdout".to_owned(),
+        (MAX_STDOUT_BYTES + 2).to_string(),
     ])
     .expect_err("oversized stdout must stop");
     assert!(big_out.0.contains("too large"));
 
     let big_err = invoke_subprocess(&[
-        "/bin/sh".to_owned(),
-        "-c".to_owned(),
-        format!("head -c {} /dev/zero >&2", MAX_STDERR_BYTES + 2),
+        standin.to_owned(),
+        "--standin-zeros-stderr".to_owned(),
+        (MAX_STDERR_BYTES + 2).to_string(),
     ])
     .expect_err("oversized stderr must stop");
     assert!(big_err.0.contains("too large"));
@@ -963,31 +976,7 @@ fn subprocess_caps_and_end_to_end_cli_execution() {
     // End-to-end `openchrono logs check` CLI execution with a synthetic `nyxid` stub on PATH
     let tmp = tempfile::tempdir().expect("tempdir");
     let fake_nyxid = tmp.path().join("nyxid");
-    fs::write(
-        &fake_nyxid,
-        r#"#!/bin/sh
-case "$1" in
-  whoami)
-    printf '{"id":"sample-subject","credential_type":"agent_key","agent_key_id":"key","scopes":["proxy"],"allow_all_services":false,"status":"active","allowed_service_ids":["connection-a"]}'
-    ;;
-  service)
-    printf '{"keys":[{"id":"connection-a","catalog_service_slug":"chrono-cd","catalog_service_id":"chrono-catalog","service_type":"http","is_active":true,"credential_missing":false,"connected":true,"status":"active","credential_source":{"type":"personal"}}]}'
-    ;;
-  proxy)
-    case "$4" in
-      api/v1/account*)
-        printf '{"status":200,"body":{"subject":"sample-subject","owner_type":"person","namespace":"test-ns"}}'
-        ;;
-      *)
-        printf '{"status":200,"body":{"app_id":"catalog-id","name":"catalog","project":"sample","owner":"sample-subject","namespace":"test-ns"}}'
-        ;;
-    esac
-    ;;
-esac
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&fake_nyxid, fs::Permissions::from_mode(0o755)).unwrap();
+    install_nyxid_standin(&fake_nyxid);
 
     let path_env = format!(
         "{}:{}",
@@ -1056,31 +1045,7 @@ fn issue_25_non_utf8_env_and_args_multibyte_dates_and_tolerant_openapi_routes() 
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let fake_nyxid = tmp.path().join("nyxid");
-    fs::write(
-        &fake_nyxid,
-        r#"#!/bin/sh
-case "$1" in
-  whoami)
-    printf '{"id":"sample-subject","credential_type":"agent_key","agent_key_id":"key","scopes":["proxy"],"allow_all_services":false,"status":"active","allowed_service_ids":["connection-a"]}'
-    ;;
-  service)
-    printf '{"keys":[{"id":"connection-a","catalog_service_slug":"chrono-cd","catalog_service_id":"chrono-catalog","service_type":"http","is_active":true,"credential_missing":false,"connected":true,"status":"active","credential_source":{"type":"personal"}}]}'
-    ;;
-  proxy)
-    case "$4" in
-      api/v1/account*)
-        printf '{"status":200,"body":{"subject":"sample-subject","owner_type":"person","namespace":"test-ns"}}'
-        ;;
-      *)
-        printf '{"status":200,"body":{"app_id":"catalog-id","name":"catalog","project":"sample","owner":"sample-subject","namespace":"test-ns"}}'
-        ;;
-    esac
-    ;;
-esac
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&fake_nyxid, fs::Permissions::from_mode(0o755)).unwrap();
+    install_nyxid_standin(&fake_nyxid);
 
     let workspace_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()

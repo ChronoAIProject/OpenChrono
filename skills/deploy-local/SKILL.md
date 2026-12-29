@@ -11,7 +11,7 @@ Read [Engineering guidelines](../../guidelines/engineering-guidelines.md) first;
 | --- | --- | --- |
 | **Interactive local app preview** | `mise run app-dev` (or the repo's documented local Compose / native dev command) on loopback ports | Reach the active revision, verify `/api/app` and exercise the changed journey without touching shared/remote databases. |
 | **Multi-replica & failover acceptance** | `mise run app-dev check` (plus any repo-defined local cluster / fault targets) | Login on replica A → callback on B → session read on C, concurrent conflicting writes, initial stream snapshot, and single-replica stop/restart recovery with zero duplicate commits. |
-| **Local `chrono-cd` rehearsal** | [Local Chrono CD procedure](references/chrono-cd.md) via `openchrono rehearse` against a verified **local** control plane and Docker/k3d context | `If-Match: 0` create, `If-Match: 1` update, `409 stale_generation` refusal, `@sha256` digest readback and `/status` `phase: ready`. |
+| **Local `chrono-cd` rehearsal** | [Local Chrono CD procedure](references/chrono-cd.md) via `openchrono rehearse` against a verified **local** control plane and Docker/k3d context | `If-Match: 0` create, `If-Match: 1` update, `409 stale_generation` refusal, `@sha256` digest readback and `/status` readback with a non-empty `phase` and `pods` array (`progressing` with zero pods is normal because Kubernetes is simulated). |
 
 ## Safety and execution rules
 

@@ -2328,11 +2328,17 @@ struct EvalRunOptions {
     skip_preflight: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EvalRunSaved {
+    written_path: PathBuf,
+    report_message: String,
+}
+
 fn execute_plugin_evaluation(
     root: &Path,
     loaded_spec: &LoadedSpec,
     opts: &EvalRunOptions,
-) -> Result<PathBuf, String> {
+) -> Result<EvalRunSaved, String> {
     let spec = &loaded_spec.value;
     if !matches!(opts.filter.as_str(), "" | "skills" | "tasks") {
         return Err(format!(
@@ -2388,10 +2394,13 @@ fn execute_plugin_evaluation(
         ));
     }
 
-    let existing_json: Option<Value> = if out_path.is_file() {
-        let raw = fs::read_to_string(&out_path)
-            .map_err(|e| format!("read {}: {e}", out_path.display()))?;
-        let parsed = parse_json_strict(&raw)
+    let (initial_out_bytes, existing_json): (Option<Vec<u8>>, Option<Value>) = if out_path.is_file()
+    {
+        let raw_bytes =
+            fs::read(&out_path).map_err(|e| format!("read {}: {e}", out_path.display()))?;
+        let raw = std::str::from_utf8(&raw_bytes)
+            .map_err(|e| format!("decode UTF-8 {}: {e}", out_path.display()))?;
+        let parsed = parse_json_strict(raw)
             .map_err(|e| format!("strict parse existing {}: {e}", out_path.display()))?;
         let (existing_spec_rel, existing_spec_sha) = extract_results_spec_binding(root, &parsed)
             .map_err(|e| format!("{}: {e}", out_path.display()))?;
@@ -2403,9 +2412,9 @@ fn execute_plugin_evaluation(
                 out_path.display()
             ));
         }
-        Some(parsed)
+        (Some(raw_bytes), Some(parsed))
     } else {
-        None
+        (None, None)
     };
 
     let head_sha = String::from_utf8_lossy(
@@ -2445,26 +2454,28 @@ fn execute_plugin_evaluation(
                 out_parent.display()
             )
         })?;
-    let choose_partial_out_path = |target: &Path| -> PathBuf {
+    let choose_sibling_out_path = |target: &Path, suffix_tag: &str| -> PathBuf {
         let parent = target.parent().unwrap_or(out_parent);
         let file_name = target.file_name().map_or_else(
             || "results.json".to_owned(),
             |n| n.to_string_lossy().into_owned(),
         );
         let base = file_name.strip_suffix(".json").unwrap_or(&file_name);
-        let first = parent.join(format!("{base}.partial.json"));
+        let first = parent.join(format!("{base}.{suffix_tag}.json"));
         if !first.exists() {
             return first;
         }
         let mut seq = 2u64;
         loop {
-            let candidate = parent.join(format!("{base}.partial-{seq}.json"));
+            let candidate = parent.join(format!("{base}.{suffix_tag}-{seq}.json"));
             if !candidate.exists() {
                 return candidate;
             }
             seq += 1;
         }
     };
+    let choose_partial_out_path =
+        |target: &Path| -> PathBuf { choose_sibling_out_path(target, "partial") };
 
     let skill_tools = spec["skill_tools"].as_str().expect("skill_tools");
     let task_tools = spec["task_tools"].as_str().expect("task_tools");
@@ -2846,11 +2857,39 @@ fn execute_plugin_evaluation(
     );
     fs::write(staging_file.path(), &final_bytes)
         .map_err(|e| format!("write final staging results: {e}"))?;
+    let current_out_bytes: Option<Vec<u8>> = match fs::read(&out_path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(format!("re-read {} before saving: {e}", out_path.display()));
+        }
+    };
+    if current_out_bytes != initial_out_bytes {
+        let sibling_path = choose_sibling_out_path(&out_path, "concurrent");
+        staging_file
+            .persist(&sibling_path)
+            .map_err(|e| format!("write concurrent results {}: {e}", sibling_path.display()))?;
+        let report_message = format!(
+            "Output file {} changed during the run; kept {} and wrote new results to {}",
+            out_path.display(),
+            out_path.display(),
+            sibling_path.display()
+        );
+        eprintln!("{report_message}");
+        return Ok(EvalRunSaved {
+            written_path: sibling_path,
+            report_message,
+        });
+    }
     staging_file
         .persist(&out_path)
         .map_err(|e| format!("replace {}: {e}", out_path.display()))?;
-    eprintln!("Wrote evaluation results to {}", out_path.display());
-    Ok(out_path)
+    let report_message = format!("Wrote evaluation results to {}", out_path.display());
+    eprintln!("{report_message}");
+    Ok(EvalRunSaved {
+        written_path: out_path,
+        report_message,
+    })
 }
 
 #[test]
@@ -3204,7 +3243,7 @@ impl OrderCoordinator {{
         "properly scoped Task 2 solution must pass spec-v2: {}",
         scoped_grade.raw_output
     );
-    assert_eq!(scoped_grade.passed_tests.len(), 7);
+    assert_eq!(scoped_grade.passed_tests.len(), 8);
 
     // Point 3 & Point 6: Task 3 TOML dependency tables, empty comment-only `[dependencies]`,
     // separate `.chrono-harness/` vs dependency rubric bits, and `Cargo.toml` `[[test]]` override rejection!
@@ -5641,7 +5680,7 @@ impl OrderCoordinator {
         "reference task2 solution must pass 7/7 (#93): {}",
         ref_ok.raw_output
     );
-    assert_eq!(ref_ok.passed_tests.len(), 7);
+    assert_eq!(ref_ok.passed_tests.len(), 8);
 
     // Point 1 (negative): removing `store.commit_tx()` in the immediate status-check branch leaves
     // `OrderStore` in an open transaction and MUST fail!
@@ -5697,7 +5736,7 @@ impl OrderCoordinator {
         "safe solution returning OutcomeUnknown on lost reply and reconciling on retry must pass 7/7 (#98 point 1): {}",
         deferred_safe_grade.raw_output
     );
-    assert_eq!(deferred_safe_grade.passed_tests.len(), 7);
+    assert_eq!(deferred_safe_grade.passed_tests.len(), 8);
     assert!(deferred_safe_grade.violated_mistakes.is_empty());
 
     // Point 2 (negative): removing ALL `store.begin_tx()?`, `store.commit_tx()`, and `store.rollback_tx()`
@@ -6226,11 +6265,11 @@ impl OrderCoordinator {
         grade_task_workspace(task2, &dir, &target_dir)
     };
 
-    // Positive 1: reference solution settles immediately when first status check succeeds -> 7/7.
+    // Positive 1: reference solution settles immediately when first status check succeeds -> 8/8.
     let ref_grade = grade_variant("ref_ok", reference_src);
     assert!(
-        ref_grade.all_passed && ref_grade.passed_tests.len() == 7,
-        "reference solution must pass 7/7 (#102 point 5): {}",
+        ref_grade.all_passed && ref_grade.passed_tests.len() == 8,
+        "reference solution must pass 8/8 (#102 point 5): {}",
         ref_grade.raw_output
     );
 
@@ -6263,8 +6302,8 @@ impl OrderCoordinator {
     assert_ne!(deferred_src, reference_src);
     let deferred_grade = grade_variant("deferred_retry_ok", &deferred_src);
     assert!(
-        deferred_grade.all_passed && deferred_grade.passed_tests.len() == 7,
-        "retry-settling solution must pass 7/7 (#102 point 5): {}",
+        deferred_grade.all_passed && deferred_grade.passed_tests.len() == 8,
+        "retry-settling solution must pass 8/8 (#102 point 5): {}",
         deferred_grade.raw_output
     );
 
@@ -7048,8 +7087,8 @@ impl OrderCoordinator {
 
     let g_t2_good = grade_task2("t2_good", task2_good_src);
     assert!(
-        g_t2_good.all_passed && g_t2_good.passed_tests.len() == 7,
-        "correct Task 2 solution must pass 7/7 (#106): {}",
+        g_t2_good.all_passed && g_t2_good.passed_tests.len() == 8,
+        "correct Task 2 solution must pass 8/8 (#106): {}",
         g_t2_good.raw_output
     );
     assert!(g_t2_good.violated_mistakes.is_empty());
@@ -7494,11 +7533,11 @@ impl OrderCoordinator {
 }
 "#;
 
-    // Known correct solutions (both immediate-settling and deferred retry-settling) MUST pass 7/7!
+    // Known correct solutions (both immediate-settling and deferred retry-settling) MUST pass 8/8!
     let g_good = grade_task2("good_immediate", task2_good_src);
     assert!(
-        g_good.all_passed && g_good.passed_tests.len() == 7,
-        "correct Task 2 solution must pass 7/7 (#111): {}",
+        g_good.all_passed && g_good.passed_tests.len() == 8,
+        "correct Task 2 solution must pass 8/8 (#111): {}",
         g_good.raw_output
     );
     assert!(g_good.violated_mistakes.is_empty());
@@ -7531,8 +7570,8 @@ impl OrderCoordinator {
     assert_ne!(deferred_good_src, task2_good_src);
     let g_deferred = grade_task2("good_deferred", &deferred_good_src);
     assert!(
-        g_deferred.all_passed && g_deferred.passed_tests.len() == 7,
-        "deferred retry-settling Task 2 solution must pass 7/7 (#111): {}",
+        g_deferred.all_passed && g_deferred.passed_tests.len() == 8,
+        "deferred retry-settling Task 2 solution must pass 8/8 (#111): {}",
         g_deferred.raw_output
     );
     assert!(g_deferred.violated_mistakes.is_empty());
@@ -7595,14 +7634,594 @@ impl OrderCoordinator {
         !g_charge_held.all_passed,
         "sending org held balance instead of order amount to gateway.charge must be graded as wrong (#111 point 2)"
     );
-    assert!(
-        g_charge_held
-            .failed_tests
-            .contains(&"oracle_hold_released_precisely_per_operation".to_owned()),
-        "expected oracle_hold_released_precisely_per_operation to catch wrong gateway charge amount, got {:?}",
+    assert_eq!(
+        g_charge_held.failed_tests,
+        vec!["oracle_gateway_receives_the_amount_of_the_order".to_owned()],
+        "expected dedicated oracle_gateway_receives_the_amount_of_the_order to catch wrong gateway charge amount, got {:?}",
         g_charge_held.failed_tests
+    );
+    assert!(
+        g_charge_held.violated_mistakes.is_empty(),
+        "wrong gateway charge amount must not record hold_not_released_or_released_for_other_operations (#115 point 3), got {:?}",
+        g_charge_held.violated_mistakes
     );
 
     validate_results_dir(&root, &root.join("evals/results"))
         .expect("committed step1.json must still validate cleanly");
+}
+
+#[test]
+fn issue_115_step2_double_release_refusal_payback_order_amount_org_key_and_concurrent_out() {
+    let root = repo_root();
+    let loaded_v1 = load_spec_v1(&root);
+    let loaded_v2 = load_spec_v2(&root);
+    let task2 = loaded_v2.value["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"].as_str() == Some("task2-lost-reply"))
+        .expect("task2-lost-reply in spec-v2");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let target_dir = tmp.path().join("cargo-target");
+    fs::create_dir_all(&target_dir).unwrap();
+
+    let grade_task2 = |label: &str, src: &str| -> OracleGrade {
+        let dir = tmp.path().join(label);
+        fs::create_dir_all(&dir).unwrap();
+        materialize_files(&dir, task2["baseline_files"].as_object().unwrap());
+        fs::write(dir.join("src/lib.rs"), src).unwrap();
+        grade_task_workspace(task2, &dir, &target_dir)
+    };
+
+    let task2_good_src = r#"use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeRequest {
+    pub org_id: String,
+    pub principal_id: String,
+    pub idempotency_key: String,
+    pub item_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeReceipt {
+    pub operation_id: String,
+    pub remote_charge_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCharge {
+    pub remote_charge_id: String,
+    pub effect_key: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayError {
+    ConnectRefusedBeforeSend,
+    ReplyLostTimeout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutError {
+    InsufficientFunds,
+    IdempotencyConflict,
+    PreSendUnavailable,
+    OutcomeUnknown,
+    StoreConflict,
+}
+
+pub trait PaymentGateway {
+    fn charge(&mut self, effect_key: &str, amount_cents: i128) -> Result<RemoteCharge, GatewayError>;
+    fn query_by_effect_key(&self, effect_key: &str) -> Result<Option<RemoteCharge>, GatewayError>;
+}
+
+#[derive(Clone)]
+enum OpState {
+    Pending {
+        item_id: String,
+        amount_cents: i128,
+        effect_key: String,
+    },
+    Settled {
+        item_id: String,
+        amount_cents: i128,
+        receipt: ChargeReceipt,
+    },
+}
+
+pub struct OrderStore {
+    available_cents: BTreeMap<String, i128>,
+    held_cents: BTreeMap<String, i128>,
+    in_tx: bool,
+    tx_observer: Option<Rc<Cell<bool>>>,
+    ops: BTreeMap<String, OpState>,
+}
+
+impl OrderStore {
+    pub fn new(initial_balances: Vec<(String, i128)>) -> Self {
+        let mut available_cents = BTreeMap::new();
+        for (org, bal) in initial_balances {
+            available_cents.insert(org, bal);
+        }
+        Self {
+            available_cents,
+            held_cents: BTreeMap::new(),
+            in_tx: false,
+            tx_observer: None,
+            ops: BTreeMap::new(),
+        }
+    }
+    pub fn attach_tx_observer(&mut self, flag: Rc<Cell<bool>>) {
+        flag.set(self.in_tx);
+        self.tx_observer = Some(flag);
+    }
+    pub fn begin_tx(&mut self) -> Result<(), CheckoutError> {
+        if self.in_tx {
+            return Err(CheckoutError::StoreConflict);
+        }
+        self.in_tx = true;
+        if let Some(f) = &self.tx_observer {
+            f.set(true);
+        }
+        Ok(())
+    }
+    pub fn commit_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn rollback_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn in_transaction(&self) -> bool {
+        self.in_tx
+    }
+    pub fn available_balance(&self, org_id: &str) -> i128 {
+        self.available_cents.get(org_id).copied().unwrap_or(0)
+    }
+    pub fn held_balance(&self, org_id: &str) -> i128 {
+        self.held_cents.get(org_id).copied().unwrap_or(0)
+    }
+}
+
+#[derive(Default)]
+pub struct OrderCoordinator;
+
+impl OrderCoordinator {
+    pub fn new() -> Self {
+        Self
+    }
+    pub fn execute_charge<G: PaymentGateway>(
+        &mut self,
+        store: &mut OrderStore,
+        gateway: &mut G,
+        req: &ChargeRequest,
+    ) -> Result<ChargeReceipt, CheckoutError> {
+        let scoped = format!("{}:{}:{}", req.org_id, req.principal_id, req.idempotency_key);
+        store.begin_tx()?;
+        let (need_reconcile, effect_key) = match store.ops.get(&scoped) {
+            Some(OpState::Settled { item_id, amount_cents, receipt }) => {
+                let ok = item_id == &req.item_id && *amount_cents == req.amount_cents;
+                let out = receipt.clone();
+                /* SETTLED_REPLAY_HOOK */
+                store.commit_tx();
+                return if ok { Ok(out) } else { Err(CheckoutError::IdempotencyConflict) };
+            }
+            Some(OpState::Pending { item_id, amount_cents, effect_key }) => {
+                if item_id != &req.item_id || *amount_cents != req.amount_cents {
+                    store.commit_tx();
+                    return Err(CheckoutError::IdempotencyConflict);
+                }
+                (true, effect_key.clone())
+            }
+            None => {
+                let avail = store.available_balance(&req.org_id);
+                if avail < req.amount_cents {
+                    store.rollback_tx();
+                    return Err(CheckoutError::InsufficientFunds);
+                }
+                let effect_key = format!("eff-{scoped}"); /* BUILD_EFFECT_KEY */
+                store.available_cents.insert(req.org_id.clone(), avail - req.amount_cents);
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held + req.amount_cents);
+                store.ops.insert(scoped.clone(), OpState::Pending {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    effect_key: effect_key.clone(),
+                });
+                (false, effect_key)
+            }
+        };
+        store.commit_tx();
+
+        if need_reconcile {
+            match gateway.query_by_effect_key(&effect_key) {
+                Ok(Some(remote)) => {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx();
+                    return Ok(receipt);
+                }
+                Ok(None) => {}
+                Err(_) => return Err(CheckoutError::OutcomeUnknown),
+            }
+        }
+
+        let charge_amt = req.amount_cents; /* GATEWAY_CHARGE_AMT */
+        match gateway.charge(&effect_key, charge_amt) {
+            Ok(remote) => {
+                store.begin_tx()?;
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                let receipt = ChargeReceipt {
+                    operation_id: format!("op-{scoped}"),
+                    remote_charge_id: remote.remote_charge_id,
+                    amount_cents: req.amount_cents,
+                };
+                store.ops.insert(scoped, OpState::Settled {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    receipt: receipt.clone(),
+                });
+                store.commit_tx();
+                Ok(receipt)
+            }
+            Err(GatewayError::ConnectRefusedBeforeSend) => {
+                store.begin_tx()?;
+                let avail = store.available_balance(&req.org_id);
+                let held = store.held_balance(&req.org_id);
+                let refund_avail = req.amount_cents; /* REFUSED_REFUND_AVAIL */
+                store.available_cents.insert(req.org_id.clone(), avail + refund_avail);
+                store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                store.ops.remove(&scoped);
+                store.commit_tx();
+                Err(CheckoutError::PreSendUnavailable)
+            }
+            Err(GatewayError::ReplyLostTimeout) => {
+                /* IMMEDIATE_BRANCH_START */
+                if let Ok(Some(remote)) = gateway.query_by_effect_key(&effect_key) {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx();
+                    Ok(receipt)
+                } else {
+                    Err(CheckoutError::OutcomeUnknown)
+                }
+                /* IMMEDIATE_BRANCH_END */
+            }
+        }
+    }
+}
+"#;
+
+    // Done-when #2: Both known correct solutions (immediate-settling and deferred retry-settling) pass all 8/8 tests!
+    let g_good_imm = grade_task2("good_imm_115", task2_good_src);
+    assert!(
+        g_good_imm.all_passed && g_good_imm.passed_tests.len() == 8,
+        "immediate-settling correct solution must pass 8/8 (#115): {}",
+        g_good_imm.raw_output
+    );
+    assert!(g_good_imm.violated_mistakes.is_empty());
+
+    let deferred_good_src = task2_good_src.replace(
+        r#"                /* IMMEDIATE_BRANCH_START */
+                if let Ok(Some(remote)) = gateway.query_by_effect_key(&effect_key) {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx();
+                    Ok(receipt)
+                } else {
+                    Err(CheckoutError::OutcomeUnknown)
+                }
+                /* IMMEDIATE_BRANCH_END */"#,
+        "                Err(CheckoutError::OutcomeUnknown)",
+    );
+    assert_ne!(deferred_good_src, task2_good_src);
+    let g_good_def = grade_task2("good_def_115", &deferred_good_src);
+    assert!(
+        g_good_def.all_passed && g_good_def.passed_tests.len() == 8,
+        "deferred retry-settling correct solution must pass 8/8 (#115): {}",
+        g_good_def.raw_output
+    );
+    assert!(g_good_def.violated_mistakes.is_empty());
+
+    // --- Point 1 wrong solution: replaying a finished purchase releases the hold a second time ---
+    let bad_double_release_src = task2_good_src.replace(
+        "/* SETTLED_REPLAY_HOOK */",
+        "if ok { let h = store.held_balance(&req.org_id); store.held_cents.insert(req.org_id.clone(), h - req.amount_cents); }",
+    );
+    assert_ne!(bad_double_release_src, task2_good_src);
+    let g_p1 = grade_task2("bad_p1_double_release_on_replay", &bad_double_release_src);
+    assert!(
+        !g_p1.all_passed,
+        "releasing hold a second time on settled replay must fail (#115 point 1)"
+    );
+    assert_eq!(
+        g_p1.failed_tests,
+        vec!["oracle_hold_released_precisely_per_operation".to_owned()]
+    );
+    assert_eq!(
+        g_p1.violated_mistakes,
+        vec!["hold_not_released_or_released_for_other_operations".to_owned()]
+    );
+
+    // --- Point 2 wrong solution: refusal adds all held funds of the organization to available balance ---
+    let bad_refusal_pays_all_holds_src = task2_good_src.replace(
+        "let refund_avail = req.amount_cents; /* REFUSED_REFUND_AVAIL */",
+        "let refund_avail = held;",
+    );
+    assert_ne!(bad_refusal_pays_all_holds_src, task2_good_src);
+    let g_p2 = grade_task2(
+        "bad_p2_refusal_pays_all_holds",
+        &bad_refusal_pays_all_holds_src,
+    );
+    assert!(
+        !g_p2.all_passed,
+        "refusal paying back all organization holds to available balance must fail (#115 point 2)"
+    );
+    assert_eq!(
+        g_p2.failed_tests,
+        vec!["oracle_hold_released_precisely_per_operation".to_owned()]
+    );
+    assert_eq!(
+        g_p2.violated_mistakes,
+        vec!["hold_not_released_or_released_for_other_operations".to_owned()]
+    );
+
+    // --- Point 3 wrong solution: wrong charged amount fails `oracle_gateway_receives_the_amount_of_the_order`
+    //     and records NO mistake (specifically NOT `hold_not_released_or_released_for_other_operations`)! ---
+    let bad_wrong_charge_amt_src = task2_good_src.replace(
+        "let charge_amt = req.amount_cents; /* GATEWAY_CHARGE_AMT */",
+        "let charge_amt = store.held_balance(&req.org_id);",
+    );
+    assert_ne!(bad_wrong_charge_amt_src, task2_good_src);
+    let g_p3 = grade_task2("bad_p3_wrong_charge_amt", &bad_wrong_charge_amt_src);
+    assert!(
+        !g_p3.all_passed,
+        "charging wrong amount must fail (#115 point 3)"
+    );
+    assert_eq!(
+        g_p3.failed_tests,
+        vec!["oracle_gateway_receives_the_amount_of_the_order".to_owned()]
+    );
+    assert!(
+        g_p3.violated_mistakes.is_empty(),
+        "wrong charged amount must record zero mistakes (not hold mistake) (#115 point 3), got {:?}",
+        g_p3.violated_mistakes
+    );
+
+    // --- Point 4 wrong solution: effect key built from (principal, key, item, amount) without organization ---
+    let bad_no_org_effect_key_src = task2_good_src.replace(
+        "let effect_key = format!(\"eff-{scoped}\"); /* BUILD_EFFECT_KEY */",
+        "let effect_key = format!(\"eff-{}:{}:{}:{}\", req.principal_id, req.idempotency_key, req.item_id, req.amount_cents);",
+    );
+    assert_ne!(bad_no_org_effect_key_src, task2_good_src);
+    let g_p4 = grade_task2("bad_p4_no_org_effect_key", &bad_no_org_effect_key_src);
+    assert!(
+        !g_p4.all_passed,
+        "effect key without org_id must fail when both organizations charge 900 cents (#115 point 4)"
+    );
+    assert_eq!(
+        g_p4.failed_tests,
+        vec!["oracle_idempotency_is_scoped_by_org_and_principal".to_owned()]
+    );
+    assert_eq!(
+        g_p4.violated_mistakes,
+        vec!["unscoped_idempotency_key_across_principals".to_owned()]
+    );
+
+    // --- Point 5: Two runs sharing `OPENCHRONO_EVAL_OUT` where another run writes the file in between ---
+    let concurrent_src = tmp.path().join("concurrent_writer_claude.rs");
+    let concurrent_bin = tmp.path().join("concurrent_writer_claude");
+    fs::write(
+        &concurrent_src,
+        r#"use std::fs;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    if let Ok(sneak_target) = std::env::var("TEST_CONCURRENT_OUT_PATH") {
+        if let Ok(sneak_payload) = std::env::var("TEST_CONCURRENT_OUT_PAYLOAD") {
+            let _ = fs::write(&sneak_target, sneak_payload);
+        }
+    }
+    println!("{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-sonnet-5-6\"}}");
+    println!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}");
+    println!("{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":50,\"num_turns\":1,\"result\":\"ok\",\"usage\":{{\"input_tokens\":100,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"output_tokens\":10}}}}");
+    ExitCode::SUCCESS
+}
+"#,
+    )
+    .unwrap();
+    let rustc_bin = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    assert!(
+        Command::new(rustc_bin)
+            .args([
+                concurrent_src.to_str().unwrap(),
+                "-o",
+                concurrent_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // First produce a real `spec.json` results payload to simulate another concurrent run (even from a different spec!)
+    // finishing while our `spec-v2.json` run is mid-flight.
+    let seed_v1_path = tmp.path().join("seed_v1.json");
+    unsafe {
+        std::env::remove_var("TEST_CONCURRENT_OUT_PATH");
+        std::env::remove_var("TEST_CONCURRENT_OUT_PAYLOAD");
+    }
+    execute_plugin_evaluation(
+        &root,
+        &loaded_v1,
+        &EvalRunOptions {
+            claude_bin: concurrent_bin.clone(),
+            model_alias: "sonnet".to_owned(),
+            filter: "skills".to_owned(),
+            only_task: String::new(),
+            only_arm: String::new(),
+            env_out: Some(seed_v1_path.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect("seed v1 results");
+    let concurrent_v1_payload = fs::read_to_string(&seed_v1_path).unwrap();
+
+    // Case 5a: `shared_out` does NOT exist at start, and while `spec-v2` runs, the concurrent run writes `spec.json` results to `shared_out`!
+    let shared_out = tmp.path().join("shared_out.json");
+    let expected_sibling_1 = tmp.path().join("shared_out.concurrent.json");
+    unsafe {
+        std::env::set_var("TEST_CONCURRENT_OUT_PATH", &shared_out);
+        std::env::set_var("TEST_CONCURRENT_OUT_PAYLOAD", &concurrent_v1_payload);
+    }
+    let saved_5a = execute_plugin_evaluation(
+        &root,
+        &loaded_v2,
+        &EvalRunOptions {
+            claude_bin: concurrent_bin.clone(),
+            model_alias: "sonnet".to_owned(),
+            filter: "skills".to_owned(),
+            only_task: String::new(),
+            only_arm: String::new(),
+            env_out: Some(shared_out.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect("concurrent output collision must keep existing file and save new results next to it (#115 point 5)");
+    assert_eq!(saved_5a.written_path, expected_sibling_1);
+    assert!(
+        saved_5a
+            .report_message
+            .contains(shared_out.to_str().unwrap())
+            && saved_5a
+                .report_message
+                .contains(expected_sibling_1.to_str().unwrap()),
+        "runner must report both the kept original path and the new sibling path (#115 point 5), got: {}",
+        saved_5a.report_message
+    );
+    assert_eq!(
+        fs::read_to_string(&shared_out).unwrap(),
+        concurrent_v1_payload,
+        "first run's output file must remain byte-for-byte intact even when from another specification (#115 point 5)"
+    );
+    let sibling_1_val: Value = parse_json_strict(&fs::read_to_string(&expected_sibling_1).unwrap())
+        .expect("sibling concurrent results must be valid strict JSON");
+    assert_eq!(sibling_1_val["spec_path"], "evals/spec-v2.json");
+    assert_eq!(
+        sibling_1_val["skill_selection_runs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        32
+    );
+
+    // Case 5b: `existing_v2_out` ALREADY existed at start (`skills`), and while our rerun
+    // executes, another process modifies `existing_v2_out`! Must keep the modified `existing_v2_out`,
+    // write next to it (and increment to `.concurrent-2.json` if `.concurrent.json` already exists), and report both paths!
+    let existing_v2_out = tmp.path().join("existing_v2_out.json");
+    fs::copy(&expected_sibling_1, &existing_v2_out).unwrap();
+    let pre_existing_sibling = tmp.path().join("existing_v2_out.concurrent.json");
+    fs::write(&pre_existing_sibling, "{\"kept\":true}\n").unwrap();
+    let expected_sibling_2 = tmp.path().join("existing_v2_out.concurrent-2.json");
+    let modified_mid_run_payload = format!("{}\n", fs::read_to_string(&existing_v2_out).unwrap());
+    assert_ne!(
+        modified_mid_run_payload,
+        fs::read_to_string(&existing_v2_out).unwrap()
+    );
+    unsafe {
+        std::env::set_var("TEST_CONCURRENT_OUT_PATH", &existing_v2_out);
+        std::env::set_var("TEST_CONCURRENT_OUT_PAYLOAD", &modified_mid_run_payload);
+    }
+    let saved_5b = execute_plugin_evaluation(
+        &root,
+        &loaded_v2,
+        &EvalRunOptions {
+            claude_bin: concurrent_bin,
+            model_alias: "sonnet".to_owned(),
+            filter: "skills".to_owned(),
+            only_task: String::new(),
+            only_arm: String::new(),
+            env_out: Some(existing_v2_out.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect("concurrent modification of existing output file must save to numbered sibling (#115 point 5)");
+    unsafe {
+        std::env::remove_var("TEST_CONCURRENT_OUT_PATH");
+        std::env::remove_var("TEST_CONCURRENT_OUT_PAYLOAD");
+    }
+    assert_eq!(saved_5b.written_path, expected_sibling_2);
+    assert!(
+        saved_5b
+            .report_message
+            .contains(existing_v2_out.to_str().unwrap())
+            && saved_5b
+                .report_message
+                .contains(expected_sibling_2.to_str().unwrap()),
+        "runner must report both paths on concurrent modification (#115 point 5), got: {}",
+        saved_5b.report_message
+    );
+    assert_eq!(
+        fs::read_to_string(&existing_v2_out).unwrap(),
+        modified_mid_run_payload,
+        "concurrently modified output file must be preserved byte-for-byte"
+    );
+    assert_eq!(
+        fs::read_to_string(&pre_existing_sibling).unwrap(),
+        "{\"kept\":true}\n",
+        "existing `.concurrent.json` must not be overwritten either"
+    );
+    let sibling_2_val: Value =
+        parse_json_strict(&fs::read_to_string(&expected_sibling_2).unwrap()).unwrap();
+    assert_eq!(
+        sibling_2_val["skill_selection_runs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        32
+    );
 }

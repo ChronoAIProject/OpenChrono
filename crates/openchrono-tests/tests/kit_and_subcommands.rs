@@ -4828,3 +4828,95 @@ fn issue_120_kit_multiline_proven_fn_lists_and_linked_heading_anchors() {
         "expected broken anchor `#see-verifyskillmd` error, got: {err_p9}"
     );
 }
+
+#[test]
+fn issue_127_kit_single_name_next_line_code_and_heading_vs_multiline_lists() {
+    let ws = workspace_root();
+
+    // 1. Single documented Verus-proved function followed by a newline and inline code starting the next line
+    //    (both after a comma in prose AND at the end of a heading) MUST NOT read the next line's code as a function name!
+    for single_name_sample in [
+        "When a report fails the Verus-proved predicate `admit_harness_report`,\n`openchrono` refuses to mark the check as passed.",
+        "When a report fails the Verus-proved predicate `admit_harness_report`\n`openchrono` refuses to mark the check as passed.",
+        "## Verus-proved function `admit_harness_report`\n`openchrono` refuses to mark the check as passed.",
+        "### The Verus-proved helper `admit_harness_report`,\n`cargo_test_flag` is checked afterwards.",
+    ] {
+        let extracted: Vec<String> = extract_documented_proven_functions(single_name_sample)
+            .into_iter()
+            .map(|(_, short)| short)
+            .collect();
+        assert_eq!(
+            extracted,
+            vec!["admit_harness_report".to_owned()],
+            "code on the line after a single documented function name must not be read as a function name (#127): {single_name_sample:?}"
+        );
+    }
+
+    // 2. Multiline lists (plural noun, colon, or `and` / `or` / `/` between names) MUST still continue across a single newline!
+    for list_sample in [
+        "Verus-proved predicates `admit_harness_report`,\n`admit_harness_reprot`.",
+        "Verus-proved predicate:\n`admit_harness_report`,\n`admit_harness_reprot`.",
+        "Verus-proved predicate `admit_harness_report` and\n`admit_harness_reprot`.",
+        "Verus-proved predicate `admit_harness_report` or\n`admit_harness_reprot`.",
+        "Verus-proved predicate `admit_harness_report` /\n`admit_harness_reprot`.",
+    ] {
+        let extracted: Vec<String> = extract_documented_proven_functions(list_sample)
+            .into_iter()
+            .map(|(_, short)| short)
+            .collect();
+        assert_eq!(
+            extracted,
+            vec![
+                "admit_harness_report".to_owned(),
+                "admit_harness_reprot".to_owned()
+            ],
+            "multiline list must still extract all documented function names (#120 / #127): {list_sample:?}"
+        );
+    }
+
+    // 3. End-to-end `check_checkout` verification on a cloned plugin checkout:
+    let tmp = tempfile::tempdir().unwrap();
+    let clone_dir = tmp.path().join("kit127");
+    openchrono::gates::copy_workspace(&ws, &clone_dir).unwrap();
+    let local_ci_path = clone_dir.join("skills/verify/references/local-ci.md");
+    let orig_local_ci = fs::read_to_string(&local_ci_path).unwrap();
+
+    // 3a. Exact prose example from #127 MUST pass `check_checkout`:
+    fs::write(
+        &local_ci_path,
+        format!(
+            "{orig_local_ci}\nWhen a report fails the Verus-proved predicate `admit_harness_report`,\n`openchrono` refuses to mark the check as passed.\n"
+        ),
+    )
+    .unwrap();
+    check_checkout(&clone_dir)
+        .expect("prose with single Verus-proved predicate followed by `openchrono` on next line must pass kit check (#127)");
+
+    // 3b. Heading ending with function name directly followed by a line starting with code MUST pass `check_checkout`:
+    fs::write(
+        &local_ci_path,
+        format!(
+            "{orig_local_ci}\n## Verus-proved function `admit_harness_report`\n`openchrono` refuses to mark the check as passed.\n"
+        ),
+    )
+    .unwrap();
+    check_checkout(&clone_dir)
+        .expect("heading ending with Verus-proved function followed by `openchrono` on next line must pass kit check (#127)");
+
+    // 3c. Multiline lists (plural noun, colon, and `and`/`or`/`/`) with a misspelled second function MUST still fail `check_checkout`:
+    for bad_list in [
+        "Verus-proved predicates `admit_harness_report`,\n`admit_harness_reprot`.",
+        "Verus-proved predicate:\n`admit_harness_report`,\n`admit_harness_reprot`.",
+        "Verus-proved predicate `admit_harness_report` and\n`admit_harness_reprot`.",
+        "Verus-proved predicate `admit_harness_report` or\n`admit_harness_reprot`.",
+        "Verus-proved predicate `admit_harness_report` /\n`admit_harness_reprot`.",
+    ] {
+        fs::write(&local_ci_path, format!("{orig_local_ci}\n{bad_list}\n")).unwrap();
+        let err = check_checkout(&clone_dir)
+            .expect_err("misspelled function in multiline list must still fail kit check (#127)");
+        assert!(
+            err.contains("admit_harness_reprot"),
+            "expected `admit_harness_reprot` in kit check error for {bad_list:?}, got: {err}"
+        );
+    }
+}

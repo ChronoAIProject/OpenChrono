@@ -9,8 +9,8 @@ use crate::process_runner::{run_bounded_cleanup_process, run_bounded_process};
 use crate::verified_receipts::{
     ComposeModelFacts, DockerBuilderFacts, RehearsalExchangeFacts, admit_compose_model,
     admit_integrated_docker_builder, admit_local_docker_context, admit_rehearsal_exchange,
-    admit_rehearsal_readiness, is_loopback_host_port, is_valid_ghcr_digest_image,
-    is_valid_official_mongo_image,
+    admit_rehearsal_pre_write, admit_rehearsal_readiness, is_loopback_host_port,
+    is_valid_ghcr_digest_image, is_valid_official_mongo_image,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -21,6 +21,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 const USAGE: &str = "Usage: openchrono rehearse <--plan CD_CHECKOUT | --run CD_CHECKOUT PUBLIC_GHCR_IMAGE@sha256:DIGEST>";
+pub const REHEARSAL_EXPECTED_OWNER: &str = "person:dev-user";
 
 const LOCAL_OVERRIDE_YAML: &str = "services:\n  fake-idp:\n    ports: !override [\"127.0.0.1::9000\"]\n  mongo:\n    ports: !reset []\n  chrono-cd:\n    ports: !override [\"127.0.0.1::8080\"]\n";
 
@@ -138,7 +139,48 @@ fn find_unexpected_service_port_key(svc_name: &str, v: &Value) -> Option<String>
     None
 }
 
-// verus-boundary 558bc6c95fdfd0605c68be823c0d23cbfdc378fc20d4ed374fc0dbf7610793ef mechanical: traverses top-level, network, service and subobject JSON maps of the expanded Compose model and returns the path of the first non-null, non-empty key outside the `chrono-cd` development recipe allowlist.
+// verus-boundary b2957126274d2fef54f68b1ec6940fb36ae8d119349251d9a279f919493de99c mechanical: checks that `services.mongo.healthcheck.test` invokes in-container `mongosh --eval <expr>` without external host/URI targets.
+fn is_private_mongo_healthcheck_test(arr: &[Value]) -> bool {
+    if arr.len() < 4 || arr[0].as_str() != Some("CMD") || arr[1].as_str() != Some("mongosh") {
+        return false;
+    }
+    let mut saw_eval = false;
+    let mut idx = 2usize;
+    while idx < arr.len() {
+        let Some(arg) = arr[idx].as_str() else {
+            return false;
+        };
+        match arg {
+            "--quiet" | "--norc" => {
+                idx += 1;
+            }
+            "mongodb://127.0.0.1:27017"
+            | "mongodb://127.0.0.1:27017/admin"
+            | "mongodb://localhost:27017"
+            | "mongodb://localhost:27017/admin" => {
+                idx += 1;
+            }
+            "--eval" => {
+                let Some(script) = arr.get(idx + 1).and_then(Value::as_str) else {
+                    return false;
+                };
+                if script.trim().is_empty()
+                    || script.contains("://")
+                    || script.contains("Mongo(")
+                    || script.contains("connect(")
+                {
+                    return false;
+                }
+                saw_eval = true;
+                idx += 2;
+            }
+            _ => return false,
+        }
+    }
+    saw_eval
+}
+
+// verus-boundary 98d520254102b39c79ee19682bf5580a1ba599474406a8cc7d07e948234d70d2 mechanical: traverses top-level, network, service and subobject JSON maps of the expanded Compose model and returns the path of the first non-null, non-empty key outside the `chrono-cd` development recipe allowlist.
 fn find_unexpected_compose_key(config: &Value) -> Option<String> {
     let top = config.as_object()?;
     for (k, v) in top {
@@ -364,11 +406,9 @@ fn find_unexpected_compose_key(config: &Value) -> Option<String> {
                         };
                         for (hk, hv) in hc_obj {
                             let hc_ok = match hk.as_str() {
-                                "test" => hv.as_array().is_some_and(|a| {
-                                    a.len() >= 2
-                                        && a[0].as_str() == Some("CMD")
-                                        && a[1].as_str() == Some("mongosh")
-                                }),
+                                "test" => hv
+                                    .as_array()
+                                    .is_some_and(|a| is_private_mongo_healthcheck_test(a)),
                                 "interval" | "timeout" | "start_period" | "start_interval" => {
                                     hv.is_string()
                                 }
@@ -888,7 +928,7 @@ fn send_rehearsal_request(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-// verus-boundary 191ac4491a16b3b0a6c1ee803c3c04dcccdd0e8741510e7ff890fe2545f73e16 Validates local Unix-socket Docker context via verified_receipts::admit_local_docker_context, Buildx builder, Compose isolation model, readiness via verified_receipts::admit_rehearsal_readiness, optimistic-concurrency exchange via verified_receipts::admit_rehearsal_exchange, and explicit `docker compose down` cleanup.
+// verus-boundary 98439afd253c1d70679e5d8728cdd7708d416b90fc4ef0b30e598ff5a365f9b0 Validates local Unix-socket Docker context via verified_receipts::admit_local_docker_context, Buildx builder, Compose isolation model, readiness via verified_receipts::admit_rehearsal_readiness, pre-write account/not-found checks via verified_receipts::admit_rehearsal_pre_write, optimistic-concurrency exchange via verified_receipts::admit_rehearsal_exchange, and explicit `docker compose down` cleanup.
 pub fn execute_rehearsal_with_tools(
     checkout_arg: &Path,
     run_image: Option<&str>,
@@ -1240,6 +1280,19 @@ pub fn execute_rehearsal_with_tools(
         let target = "projects/rehearsal/apps/preview";
         let account = expect_http("200", "GET", "account", "account", &[])?;
         let missing = expect_http("404", "GET", target, "missing", &[])?;
+        let account_can_deploy = account.get("can_deploy") == Some(&Value::Bool(true));
+        let account_not_admin = account.get("is_admin") == Some(&Value::Bool(false));
+        let missing_is_app_not_found =
+            missing.get("error").and_then(Value::as_str) == Some("app_not_found");
+        if !admit_rehearsal_pre_write(
+            account_can_deploy,
+            account_not_admin,
+            missing_is_app_not_found,
+        ) {
+            return Err(
+                "Rehearsal optimistic-concurrency exchange failed contract verification".to_owned(),
+            );
+        }
 
         let create_path = stage.join("create.json");
         fs::write(
@@ -1292,21 +1345,16 @@ pub fn execute_rehearsal_with_tools(
             .map(str::to_owned);
         let pods_opt = status_val["services"]["web"]["pods"].as_array();
 
-        let created_owner_nonempty = created
-            .get("owner")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-        let final_owner_nonempty = final_val
-            .get("owner")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
+        let created_owner_matches =
+            created.get("owner").and_then(Value::as_str) == Some(REHEARSAL_EXPECTED_OWNER);
+        let final_owner_matches =
+            final_val.get("owner").and_then(Value::as_str) == Some(REHEARSAL_EXPECTED_OWNER);
         let ex_facts = RehearsalExchangeFacts {
-            account_can_deploy: account.get("can_deploy") == Some(&Value::Bool(true)),
-            account_not_admin: account.get("is_admin") == Some(&Value::Bool(false)),
-            missing_is_app_not_found: missing.get("error").and_then(Value::as_str)
-                == Some("app_not_found"),
+            account_can_deploy,
+            account_not_admin,
+            missing_is_app_not_found,
             created_gen_is_1: created.get("generation").and_then(Value::as_i64) == Some(1),
-            created_has_nonempty_owner: created_owner_nonempty,
+            created_owner_matches_personal_account: created_owner_matches,
             created_project_matches: created.get("project").and_then(Value::as_str)
                 == Some("rehearsal"),
             created_name_matches: created.get("name").and_then(Value::as_str) == Some("preview"),
@@ -1314,8 +1362,7 @@ pub fn execute_rehearsal_with_tools(
             stale_is_stale_generation: stale.get("error").and_then(Value::as_str)
                 == Some("stale_generation"),
             final_gen_is_2: final_val.get("generation").and_then(Value::as_i64) == Some(2),
-            final_owner_matches: final_owner_nonempty
-                && final_val.get("owner") == created.get("owner"),
+            final_owner_matches_personal_account: final_owner_matches,
             final_project_matches: final_val.get("project").and_then(Value::as_str)
                 == Some("rehearsal"),
             final_name_matches: final_val.get("name").and_then(Value::as_str) == Some("preview"),

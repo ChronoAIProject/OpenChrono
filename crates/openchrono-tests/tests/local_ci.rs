@@ -3501,3 +3501,223 @@ fn openchrono_test_binary_builds_once_into_private_temp_copy_issue_65() {
         canon_bin.display()
     );
 }
+
+#[test]
+fn leftover_gitignored_legacy_driver_and_merge_conflict_give_right_refusals_issue_69() {
+    let bin = ensure_openchrono_built();
+
+    // --- Point 1: Base commit has Chrono Harness registration, next commit removes it, and an
+    //     untracked/gitignored `.agents/skills/verify/verify` executable is left behind -> MUST refuse
+    //     with "The comparison base had a verifier. Register its replacement before running checks."! ---
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path().canonicalize().unwrap();
+    git_in(&root, &["init", "-q"]);
+    write_valid_harness_files(&root);
+    fs::write(root.join(".gitignore"), ".agents/\n").unwrap();
+    git_in(
+        &root,
+        &[
+            "add",
+            "--",
+            ".gitignore",
+            HOST_CONFIG,
+            HARNESS_PROFILE_DEFAULT,
+        ],
+    );
+    git_in(
+        &root,
+        &[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "--no-gpg-sign",
+            "-m",
+            "Base with Harness registration",
+        ],
+    );
+
+    git_in(&root, &["rm", "-rf", "-q", "--", ".chrono-harness"]);
+    fs::write(root.join("README.md"), "# removed harness\n").unwrap();
+    git_in(&root, &["add", "--", "README.md"]);
+    git_in(
+        &root,
+        &[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "--no-gpg-sign",
+            "-m",
+            "Remove Harness registration",
+        ],
+    );
+
+    let driver = root.join(DRIVER);
+    install_standin(
+        &driver,
+        Some(json!({
+            "kind": "verify_passthrough",
+            "exit_code": 0
+        })),
+    );
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+
+    for args in [
+        vec!["check", "--base", "HEAD^", "--json"],
+        vec!["plan", "--base=HEAD^", "--json"],
+    ] {
+        let out = Command::new(&bin)
+            .args(&args)
+            .current_dir(&root)
+            .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "leftover gitignored legacy driver must be refused for {args:?}"
+        );
+        let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            parsed["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("The comparison base had a verifier"),
+            "expected removed-verifier error, got: {parsed}"
+        );
+    }
+
+    // Once the replacement driver IS committed cleanly in HEAD, `--base HEAD^` passes through!
+    git_in(&root, &["add", "-f", "--", DRIVER]);
+    git_in(
+        &root,
+        &[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "--no-gpg-sign",
+            "--amend",
+            "-m",
+            "Migrate to committed legacy driver",
+        ],
+    );
+    let ok_migrated = Command::new(&bin)
+        .args(["check", "--base", "HEAD^"])
+        .current_dir(&root)
+        .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+        .output()
+        .unwrap();
+    assert_eq!(
+        ok_migrated.status.code(),
+        Some(0),
+        "committed driver replacement must pass through: {}",
+        String::from_utf8_lossy(&ok_migrated.stderr)
+    );
+
+    // --- Point 2: Unresolved merge conflict (`git ls-files -v` tag `M`) reports a dirty candidate
+    //     rather than `assume-unchanged or skip-worktree index flags`! ---
+    let mrepo = tempfile::tempdir().unwrap();
+    let mroot = mrepo.path().canonicalize().unwrap();
+    git_in(&mroot, &["init", "-q", "-b", "main"]);
+    write_valid_harness_files(&mroot);
+    fs::write(mroot.join(".chrono-harness/.gitignore"), "/bin/\n/state/\n").unwrap();
+    fs::write(mroot.join("conflict.txt"), "base\n").unwrap();
+    git_in(
+        &mroot,
+        &[
+            "add",
+            "--",
+            ".chrono-harness/.gitignore",
+            HOST_CONFIG,
+            HARNESS_PROFILE_DEFAULT,
+            "conflict.txt",
+        ],
+    );
+    git_in(
+        &mroot,
+        &[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "--no-gpg-sign",
+            "-m",
+            "Base",
+        ],
+    );
+    git_in(&mroot, &["checkout", "-q", "-b", "side"]);
+    fs::write(mroot.join("conflict.txt"), "side\n").unwrap();
+    git_in(
+        &mroot,
+        &[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "-a",
+            "--no-gpg-sign",
+            "-m",
+            "Side",
+        ],
+    );
+    git_in(&mroot, &["checkout", "-q", "main"]);
+    fs::write(mroot.join("conflict.txt"), "main\n").unwrap();
+    git_in(
+        &mroot,
+        &[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "-a",
+            "--no-gpg-sign",
+            "-m",
+            "Main",
+        ],
+    );
+
+    let _ = Command::new("git")
+        .args(["-C", mroot.to_str().unwrap(), "merge", "side"])
+        .output()
+        .unwrap();
+    let ls_v = git_in(&mroot, &["ls-files", "-v", "--", "conflict.txt"]);
+    assert!(
+        ls_v.starts_with("M "),
+        "expected unmerged `M` tag in git ls-files -v, got: {ls_v}"
+    );
+    let runner_bin = mroot.join(RUNNER);
+    install_standin(&runner_bin, None);
+
+    let merge_out = Command::new(&bin)
+        .args(["check", "--json"])
+        .current_dir(&mroot)
+        .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+        .env_remove("CHRONO_CHECK_SOURCE")
+        .output()
+        .unwrap();
+    assert_eq!(merge_out.status.code(), Some(1));
+    let merge_json: Value = serde_json::from_slice(&merge_out.stdout).unwrap();
+    let merge_err = merge_json["error"].as_str().unwrap_or("");
+    assert!(
+        !merge_err.contains("assume-unchanged") && !merge_err.contains("skip-worktree"),
+        "merge conflict must not claim hidden index flags: {merge_err}"
+    );
+    assert!(
+        merge_err.contains("Harness requires a clean committed candidate"),
+        "expected clean committed candidate advice, got: {merge_err}"
+    );
+}

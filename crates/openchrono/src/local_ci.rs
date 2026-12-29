@@ -8,12 +8,13 @@ use crate::verified_receipts::{
     AuthorityFacts, AuthorityVerdict, CheckoutResolutionFacts, CheckoutResolutionVerdict,
     HarnessPreflightFacts, HarnessPreflightVerdict, HarnessPublicationFacts,
     HarnessPublicationVerdict, HarnessRegistrationFacts, HarnessReportFacts, HarnessReportVerdict,
-    LocalCheckVerdict, OperationReceiptFacts, TerminalExecutionFacts, admit_harness_registration,
-    admit_harness_report, admit_post_check_stability, admit_referenced_state_blob,
-    admit_unchanged_ci_state, decide_checkout_resolution, decide_ci_authority,
-    decide_harness_preflight, decide_harness_publication, is_admitted_profile_rel_path,
-    is_clean_ls_files_v_tag, is_distinct_file_inode, is_git_commit_oid, is_operation_result_path,
-    is_process_receipt_passing, is_strict_zero_i64, is_untracked_artifact_allowed,
+    LocalCheckVerdict, OperationReceiptFacts, TerminalExecutionFacts, admit_driver_passthrough,
+    admit_harness_registration, admit_harness_report, admit_post_check_stability,
+    admit_referenced_state_blob, admit_unchanged_ci_state, decide_checkout_resolution,
+    decide_ci_authority, decide_harness_preflight, decide_harness_publication,
+    is_admitted_profile_rel_path, is_distinct_file_inode, is_git_commit_oid,
+    is_hidden_ls_files_v_tag, is_operation_result_path, is_process_receipt_passing,
+    is_strict_zero_i64, is_untracked_artifact_allowed,
 };
 use crate::verified_selection::is_hex64_digest;
 use serde_json::{Map, Value, json};
@@ -610,7 +611,7 @@ pub fn is_worktree_clean_from_porcelain(
     Ok(true)
 }
 
-// verus-boundary 27d6efd9551473cee886ea108bf4f9c061f2e82350c2574996fc31045920629e Scans `git ls-files -v -z` records and classifies each tracked status tag via verified_receipts::is_clean_ls_files_v_tag to detect assume-unchanged or skip-worktree files without modifying the index.
+// verus-boundary bf22e5de38566d38a9f57a018d35ede7bc5877adb51add17f68b5c867e66295a Scans `git ls-files -v -z` records and classifies each tracked status tag via verified_receipts::is_hidden_ls_files_v_tag to detect `--skip-worktree` (`S`) and `--assume-unchanged` (`a`..`z`) flags without mislabelling unmerged (`M`) or dirty worktrees.
 pub fn first_flagged_tracked_file(ls_files_vz: Option<&str>) -> Option<String> {
     let Some(raw) = ls_files_vz else {
         return Some("<unavailable>".to_owned());
@@ -624,7 +625,7 @@ pub fn first_flagged_tracked_file(ls_files_vz: Option<&str>) -> Option<String> {
             continue;
         }
         let bytes = rec.as_bytes();
-        if bytes.len() < 3 || bytes[1] != b' ' || !is_clean_ls_files_v_tag(bytes[0]) {
+        if bytes.len() < 3 || bytes[1] != b' ' || is_hidden_ls_files_v_tag(bytes[0]) {
             let path = rec.get(2..).filter(|p| !p.is_empty()).unwrap_or(rec);
             return Some(path.to_owned());
         }
@@ -1648,6 +1649,76 @@ fn parse_args(action: &str, rest: &[String]) -> Result<Option<CliArgs>, Stopped>
     }))
 }
 
+// verus-boundary f58df216059ad83c3bc609123e5366800f7506f4bd01a8ebd774867962cf927d mechanical: scans passthrough CLI arguments for `--base REV` or `--base=REV` before `--` without rejecting driver-specific options.
+fn extract_optional_base_arg(rest: &[String]) -> Option<&str> {
+    let mut base: Option<&str> = None;
+    let mut i = 0usize;
+    while i < rest.len() {
+        let arg = rest[i].as_str();
+        if arg == "--" {
+            break;
+        } else if let Some(val) = arg.strip_prefix("--base=") {
+            base = Some(val);
+            i += 1;
+        } else if arg == "--base" {
+            if let Some(val) = rest.get(i + 1) {
+                base = Some(val.as_str());
+                i += 2;
+            } else {
+                break;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    base
+}
+
+// verus-boundary 365e83d7ae0b41e7bd1c7ff0973ca79beca378d8a220b04d6410acfd45b8d822 Checks whether `--base` registered a verifier and requires `.agents/skills/verify/verify` to be committed cleanly in `HEAD` via verified_receipts::admit_driver_passthrough before legacy passthrough.
+fn verify_driver_passthrough_migration(root: &Path, rest: &[String]) -> Result<(), Stopped> {
+    let Some(base_rev) = extract_optional_base_arg(rest) else {
+        return Ok(());
+    };
+    let Ok(base_oid) = resolve_commit(base_rev, |g_args| run_git_query(root, g_args)) else {
+        return Ok(());
+    };
+    let prior = run_git_query(
+        root,
+        &[
+            "ls-tree",
+            "--name-only",
+            &base_oid,
+            "--",
+            DRIVER,
+            HARNESS_PROFILE_DEFAULT,
+            HOST_CONFIG,
+        ],
+    )?
+    .unwrap_or_default();
+    let base_had_verifier = !prior.is_empty();
+    let driver_in_head = run_git_query(root, &["ls-tree", "--name-only", "HEAD", "--", DRIVER])?
+        .is_some_and(|s| s.lines().any(|l| l == DRIVER));
+    let driver_clean_in_head = driver_in_head
+        && run_git_query(
+            root,
+            &[
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=all",
+                "--",
+                DRIVER,
+            ],
+        )?
+        .is_some_and(|s| s.is_empty());
+    if !admit_driver_passthrough(base_had_verifier, driver_clean_in_head) {
+        return Err(Stopped(
+            "The comparison base had a verifier. Register its replacement before running checks."
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 // verus-boundary ae496a88e3f94d1c2ca9d548cc944a39959fd8dca46baab0e8c3f7f74dfb26ac Verifies that `.agents/skills/verify/verify` is distinct from the running `openchrono` inode via verified_receipts::is_distinct_file_inode before dispatching via `exec`.
 fn exec_native_driver(
     root: &Path,
@@ -1931,7 +2002,7 @@ fn collect_targeted_ci_env() -> BTreeMap<String, String> {
     env_map
 }
 
-// verus-boundary f2e8a45730d5e35333f19d6b45ced1d8f06a4238fac7b14ce763206f3843422a mechanical: CLI entrypoint for `openchrono plan` and `openchrono check`, mapping `passed`/`planned` -> 0, `unverified` -> 3, and errors -> 1.
+// verus-boundary b370ea7d5a48ba09cf00e8fa20415f0b27d6f47b2689727783d452093c46633a mechanical: CLI entrypoint for `openchrono plan` and `openchrono check`, mapping `passed`/`planned` -> 0, `unverified` -> 3, and errors -> 1.
 pub fn cli_main(action: &str, rest: &[String]) -> ExitCode {
     let machine = rest.iter().any(|a| a == "--json");
     let mut result = Map::new();
@@ -1961,6 +2032,7 @@ pub fn cli_main(action: &str, rest: &[String]) -> ExitCode {
                     "The native project verifier requires a Git checkout.".to_owned(),
                 ));
             }
+            verify_driver_passthrough_migration(&root, rest)?;
             match exec_native_driver(&root, action, rest)? {}
         }
         let Some(parsed) = parse_args(action, rest)? else {

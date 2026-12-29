@@ -5,7 +5,7 @@
 //! log groups without ever printing raw log messages, URLs, tokens, secrets or PII.
 
 use crate::json_strict::parse_json_strict;
-use crate::process_runner::run_bounded_process;
+use crate::process_runner::{interrupted_signal, run_bounded_process};
 use crate::verified_logs::{
     AgentIdentityFacts, AgentIdentityVerdict, AmbientEnvFacts, AmbientEnvVerdict, AppIdentityFacts,
     AppIdentityVerdict, ConnectionFacts, ConnectionVerdict, GrantExpiry, GrantRole,
@@ -2354,7 +2354,36 @@ pub fn collect_nyxid_env_os() -> (BTreeMap<String, String>, bool) {
     (env_map, any_non_utf8)
 }
 
-// verus-boundary c284eec238e544f4c9f5a0a66dedb06ece8908e5212aefdd3ac51ee0d3bae346 mechanical: reads bounded stdin, collects the four `NYXID_*` variables via `var_os` and wall clock, and dispatches `openchrono logs`.
+// verus-boundary dcc30ac2cbaf2b8857337129ef57c703da393964bf00046a07824e59c24bd3ce mechanical: reads up to `limit` bytes from a blocking reader while aborting immediately if a POSIX termination signal arrives.
+fn read_bounded_interruptible<R: Read>(
+    mut reader: R,
+    limit: usize,
+) -> Result<Vec<u8>, Option<i32>> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while out.len() < limit {
+        if let Some(sig) = interrupted_signal() {
+            return Err(Some(sig));
+        }
+        let want = (limit - out.len()).min(chunk.len());
+        match reader.read(&mut chunk[..want]) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                if let Some(sig) = interrupted_signal() {
+                    return Err(Some(sig));
+                }
+            }
+            Err(_) => return Err(None),
+        }
+    }
+    if let Some(sig) = interrupted_signal() {
+        return Err(Some(sig));
+    }
+    Ok(out)
+}
+
+// verus-boundary 3b322abaee1f558dadb17561e6a57b550d1a806c71ab380e53bf2a5adbfbd6a5 mechanical: reads bounded stdin, collects the four `NYXID_*` variables via `var_os` and wall clock, and dispatches `openchrono logs`.
 pub fn cli_main(args: &[String]) -> ExitCode {
     let parsed = match parse_cli_args(args) {
         CliOutcome::Help(text) => {
@@ -2368,15 +2397,17 @@ pub fn cli_main(args: &[String]) -> ExitCode {
         CliOutcome::Parsed(p) => p,
     };
 
-    let mut stdin_buf = Vec::new();
-    if std::io::stdin()
-        .take((MAX_STDIN_BYTES + 1) as u64)
-        .read_to_end(&mut stdin_buf)
-        .is_err()
-    {
-        eprintln!("Stopped: unrecognized input or response shape");
-        return ExitCode::from(1);
-    }
+    let stdin_buf = match read_bounded_interruptible(std::io::stdin(), MAX_STDIN_BYTES + 1) {
+        Ok(b) => b,
+        Err(Some(sig)) => {
+            let sig_code = (128i32.saturating_add(sig)).clamp(1, 255) as u8;
+            return ExitCode::from(sig_code);
+        }
+        Err(None) => {
+            eprintln!("Stopped: unrecognized input or response shape");
+            return ExitCode::from(1);
+        }
+    };
     let (env_map, any_non_utf8) = collect_nyxid_env_os();
     let now_utc = match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),

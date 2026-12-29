@@ -1328,6 +1328,30 @@ pub fn is_clean_ls_files_v_tag(tag_byte: u8) -> (clean: bool)
     tag_byte == 72u8
 }
 
+/// Classifies whether a `git ls-files -v` tag byte denotes a hidden index flag
+/// (`'S'` = `83u8` `--skip-worktree`, or `'a'..='z'` = `97u8..=122u8` `--assume-unchanged`).
+/// Unmerged (`'M'`) and dirty worktree tags (`'C'`, `'R'`, `'K'`) are reported as dirty
+/// worktrees rather than hidden index flags.
+pub fn is_hidden_ls_files_v_tag(tag_byte: u8) -> (hidden: bool)
+    ensures
+        hidden == (tag_byte == 83u8 || (97u8 <= tag_byte && tag_byte <= 122u8)),
+{
+    tag_byte == 83u8 || (97u8 <= tag_byte && tag_byte <= 122u8)
+}
+
+/// Checks that when a comparison base had a registered verifier, a legacy
+/// `.agents/skills/verify/verify` replacement must itself be committed cleanly in `HEAD`
+/// rather than an untracked or gitignored leftover file.
+pub fn admit_driver_passthrough(
+    base_had_verifier: bool,
+    driver_committed_in_head: bool,
+) -> (ok: bool)
+    ensures
+        ok == (!base_had_verifier || driver_committed_in_head),
+{
+    !base_had_verifier || driver_committed_in_head
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HarnessPreflightFacts {
     pub has_committed_head: bool,
@@ -1695,19 +1719,32 @@ pub fn admit_rehearsal_readiness(
     jwks_exit_zero && ready_exit_zero && ready_status_is_ok
 }
 
+/// Verifies synthetic personal-account privileges and initial `404 app_not_found`
+/// response before sending any mutating `PUT` or `PATCH` rehearsal requests.
+pub fn admit_rehearsal_pre_write(
+    account_can_deploy: bool,
+    account_not_admin: bool,
+    missing_is_app_not_found: bool,
+) -> (ok: bool)
+    ensures
+        ok == (account_can_deploy && account_not_admin && missing_is_app_not_found),
+{
+    account_can_deploy && account_not_admin && missing_is_app_not_found
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RehearsalExchangeFacts {
     pub account_can_deploy: bool,
     pub account_not_admin: bool,
     pub missing_is_app_not_found: bool,
     pub created_gen_is_1: bool,
-    pub created_has_nonempty_owner: bool,
+    pub created_owner_matches_personal_account: bool,
     pub created_project_matches: bool,
     pub created_name_matches: bool,
     pub updated_gen_is_2: bool,
     pub stale_is_stale_generation: bool,
     pub final_gen_is_2: bool,
-    pub final_owner_matches: bool,
+    pub final_owner_matches_personal_account: bool,
     pub final_project_matches: bool,
     pub final_name_matches: bool,
     pub final_image_matches: bool,
@@ -1726,13 +1763,13 @@ pub fn admit_rehearsal_exchange(f: &RehearsalExchangeFacts) -> (ok: bool)
                 && f.account_not_admin
                 && f.missing_is_app_not_found
                 && f.created_gen_is_1
-                && f.created_has_nonempty_owner
+                && f.created_owner_matches_personal_account
                 && f.created_project_matches
                 && f.created_name_matches
                 && f.updated_gen_is_2
                 && f.stale_is_stale_generation
                 && f.final_gen_is_2
-                && f.final_owner_matches
+                && f.final_owner_matches_personal_account
                 && f.final_project_matches
                 && f.final_name_matches
                 && f.final_image_matches
@@ -1747,13 +1784,13 @@ pub fn admit_rehearsal_exchange(f: &RehearsalExchangeFacts) -> (ok: bool)
         && f.account_not_admin
         && f.missing_is_app_not_found
         && f.created_gen_is_1
-        && f.created_has_nonempty_owner
+        && f.created_owner_matches_personal_account
         && f.created_project_matches
         && f.created_name_matches
         && f.updated_gen_is_2
         && f.stale_is_stale_generation
         && f.final_gen_is_2
-        && f.final_owner_matches
+        && f.final_owner_matches_personal_account
         && f.final_project_matches
         && f.final_name_matches
         && f.final_image_matches

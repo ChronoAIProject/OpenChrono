@@ -350,6 +350,10 @@ fn run_rehearse_docker(cfg: &Value, args: &[String]) -> ExitCode {
                 });
                 if mode == "unknown_compose_key" {
                     model["services"]["chrono-cd"]["external_links"] = json!(["prod-mongo:mongo"]);
+                } else if mode == "mongo_healthcheck_external_host" {
+                    model["services"]["mongo"]["healthcheck"] = json!({
+                        "test": ["CMD", "mongosh", "mongodb://other.invalid:27017", "--quiet", "--eval", "db.hello()"]
+                    });
                 }
                 println!("{model}");
                 ExitCode::SUCCESS
@@ -488,6 +492,8 @@ fn run_rehearse_curl(cfg: &Value, args: &[String]) -> ExitCode {
             let fgen = if cmode == "final_gen_bad" { 1 } else { 2 };
             let fowner = if cmode == "final_owner_bad" {
                 "person:other-user"
+            } else if cmode == "owner_wrong_org_in_both" {
+                "org:unrelated"
             } else {
                 "person:dev-user"
             };
@@ -555,6 +561,7 @@ fn run_rehearse_curl(cfg: &Value, args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if method == "PUT" && url.ends_with("/api/v1/projects/rehearsal/apps/preview") {
+        let _ = fs::write(state_dir.join("put_seen"), "1\n");
         let cgen = if cmode == "created_gen_bad" { 2 } else { 1 };
         let cproj = if cmode == "created_project_bad" {
             "other"
@@ -573,6 +580,8 @@ fn run_rehearse_curl(cfg: &Value, args: &[String]) -> ExitCode {
         });
         if cmode == "owner_blank_in_both" {
             body["owner"] = json!("   ");
+        } else if cmode == "owner_wrong_org_in_both" {
+            body["owner"] = json!("org:unrelated");
         } else if cmode != "owner_missing_in_both" && cmode != "created_owner_missing" {
             body["owner"] = json!("person:dev-user");
         }

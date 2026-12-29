@@ -1756,7 +1756,7 @@ fn parse_cargo_test_run(stdout: &str, stderr: &str) -> ParsedCargoTestRun {
     out
 }
 
-// verus-boundary e7f01edcee6d99581b765a5f58714e61e176f4fbeb4e832eb6d58b91ae0a5f0b mechanical: normalizes Cargo test arguments so baseline `cargo test` runs strip `--quiet`/`-q` and `cargo nextest` runs upgrade `--status-level` below `pass` to `pass`.
+// verus-boundary 203c06cdd44a07e522f0b27c87c558939827b10fb3a57c9f1753e6310b5103d2 mechanical: normalizes Cargo test arguments so baseline `cargo test` runs strip `--quiet`/`-q` and `cargo nextest` runs normalize `--color` to `never`, mutant `--failure-output` to `never`, and `--status-level` below `pass` to `pass`.
 fn normalize_cargo_mutant_argv(argv: &[String], for_baseline: bool) -> Vec<String> {
     let is_nextest = argv.iter().skip(1).any(|a| a == "nextest");
     if !is_nextest {
@@ -1790,6 +1790,24 @@ fn normalize_cargo_mutant_argv(argv: &[String], for_baseline: bool) -> Vec<Strin
             continue;
         }
         if !after_double_dash {
+            if a == "--color" || (!for_baseline && a == "--failure-output") {
+                out.push(a.clone());
+                if argv.get(i + 1).is_some() {
+                    out.push("never".to_owned());
+                }
+                i += 2;
+                continue;
+            }
+            if a.starts_with("--color=") {
+                out.push("--color=never".to_owned());
+                i += 1;
+                continue;
+            }
+            if !for_baseline && a.starts_with("--failure-output=") {
+                out.push("--failure-output=never".to_owned());
+                i += 1;
+                continue;
+            }
             if a == "--status-level" {
                 out.push(a.clone());
                 if let Some(val) = argv.get(i + 1) {
@@ -1900,7 +1918,7 @@ fn inspect_mutant_test_output(
     }
 }
 
-// verus-boundary 8158bb027122f4d98f6d014b7b64b37124956501d8d6f50599e992062aa4c535 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary 621103ebd72f27943fd9a725a2221d5452f00f1185f1e7df9cd341e60665a572 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -1967,7 +1985,6 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
         ("CARGO_BUILD_BUILD_DIR", baseline_build_str.as_str()),
         ("NEXTEST_STATUS_LEVEL", "pass"),
         ("NEXTEST_SUCCESS_OUTPUT", "never"),
-        ("NEXTEST_FAILURE_OUTPUT", "immediate"),
         ("NEXTEST_FINAL_STATUS_LEVEL", "fail"),
     ];
 
@@ -2072,7 +2089,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
                 ("CARGO_BUILD_BUILD_DIR", mutant_build_str.as_str()),
                 ("NEXTEST_STATUS_LEVEL", "pass"),
                 ("NEXTEST_SUCCESS_OUTPUT", "never"),
-                ("NEXTEST_FAILURE_OUTPUT", "immediate"),
+                ("NEXTEST_FAILURE_OUTPUT", "never"),
                 ("NEXTEST_FINAL_STATUS_LEVEL", "fail"),
             ];
 

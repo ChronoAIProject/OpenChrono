@@ -1280,7 +1280,7 @@ fn extract_impl_self_type(source: &str, impl_node: Node<'_>) -> Option<String> {
     if norm.is_empty() { None } else { Some(norm) }
 }
 
-// verus-boundary a809d6a6bf038f0bda12e7628f7285120228d569a2339b264655856bfee71755 mechanical: verifies whether a qualified (`module::fn`) or unqualified (`fn`) Verus-proved function reference in `<reason>` matches a direct call, method call, `Self::` associated call, alias, or compatible import in the function body while rejecting calls to clearly different module paths or crate-root shadows.
+// verus-boundary 28e17f8f1e6a88f2c4993f99ca475affc9ac673be9e8d1844f6ad8e15ad30029 mechanical: verifies whether a qualified (`module::fn`) or unqualified (`fn`) Verus-proved function reference in `<reason>` matches a direct call, method call, `Self::` associated call, alias, or compatible import in the function body while rejecting calls to clearly different module paths or crate-root shadows (including `crate::f` and `self::f` in the crate root).
 fn body_calls_named_proven_ref(
     token_ref: &str,
     fn_name: &str,
@@ -1301,6 +1301,18 @@ fn body_calls_named_proven_ref(
     }
 
     for called_path in &calls.qualified_paths {
+        let root_call = import_ctx.file_module_stem.is_none()
+            && import_ctx.top_level_fns.contains(fn_name)
+            && (called_path == &format!("crate::{fn_name}")
+                || called_path == &format!("self::{fn_name}"));
+        if root_call
+            && reason_resolved.iter().all(|r| {
+                r.rsplit_once("::")
+                    .is_some_and(|(prefix, _)| import_ctx.child_modules.contains(prefix))
+            })
+        {
+            continue;
+        }
         let called_resolved = resolve_path_in_scope(called_path, self_type, import_ctx);
         for exp in &called_resolved {
             if exp.rsplit("::").next().unwrap_or(exp.as_str()) != fn_name {

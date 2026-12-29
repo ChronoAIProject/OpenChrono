@@ -253,7 +253,13 @@ pub fn is_deciding_combinator(method_name: &str) -> (deciding: bool)
                 || method_name@ == "saturating_sub"@
                 || method_name@ == "retain"@
                 || method_name@ == "retain_mut"@
-                || method_name@ == "partition"@),
+                || method_name@ == "partition"@
+                || method_name@ == "extract_if"@
+                || method_name@ == "take_if"@
+                || method_name@ == "pop_if"@
+                || method_name@ == "pop_front_if"@
+                || method_name@ == "pop_back_if"@
+                || method_name@ == "next_if"@),
 {
     method_name == "filter"
         || method_name == "filter_map"
@@ -291,6 +297,12 @@ pub fn is_deciding_combinator(method_name: &str) -> (deciding: bool)
         || method_name == "retain"
         || method_name == "retain_mut"
         || method_name == "partition"
+        || method_name == "extract_if"
+        || method_name == "take_if"
+        || method_name == "pop_if"
+        || method_name == "pop_front_if"
+        || method_name == "pop_back_if"
+        || method_name == "next_if"
 }
 
 /// Classifies whether a function or method call (`receiver.<method>(cb)` or lowercase

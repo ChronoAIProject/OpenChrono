@@ -34,6 +34,7 @@ use openchrono::verified_receipts::{
 };
 use openchrono::verified_selection::{
     decide_boundary_flow_coverage, decide_boundary_function, decide_gate_coverage,
+    is_deciding_combinator,
 };
 use std::process::Command;
 
@@ -212,6 +213,24 @@ fn selection_and_boundary_decisions_reject_empty_checks_unlisted_files_and_unexp
     assert!(decide_boundary_function(2, false, true, true, false, false));
     assert!(decide_boundary_function(2, false, true, false, false, true));
     assert!(!decide_boundary_function(2, false, true, false, true, true));
+
+    for method in [
+        "retain",
+        "retain_mut",
+        "partition",
+        "extract_if",
+        "take_if",
+        "pop_if",
+        "pop_front_if",
+        "pop_back_if",
+        "next_if",
+    ] {
+        assert!(
+            is_deciding_combinator(method),
+            "{method} must be classified as a deciding combinator"
+        );
+    }
+    assert!(!is_deciding_combinator("push"));
 }
 
 #[test]

@@ -1,0 +1,401 @@
+{
+  "schema": "openchrono-plugin-eval-spec/v1",
+  "preregistered_for_issue": 10,
+  "baseline_commit": "c4136a4e36463087e813d6574812ee5a451b895b",
+  "plugin_version": "0.5.1",
+  "workspaces": {
+    "chronoai-service": {
+      "description": "Invented ChronoAI Rust service checkout with Chrono Harness registration, NyxID auth and chrono-cd manifest.",
+      "files": {
+        "Cargo.toml": "[package]\nname = \"sample-quota-api\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+        "src/lib.rs": "pub fn health_status() -> &'static str {\n    \"ok\"\n}\n",
+        ".chrono-harness/config.json": "{\n  \"schema_version\": 5,\n  \"status\": \"active\",\n  \"enforcement\": \"enabled\",\n  \"runner\": {\"path\": \".chrono-harness/bin/chrono-harness\"}\n}\n",
+        "chrono-cd.yaml": "project: demo\napp: quota-api\nservices:\n  api:\n    port: 8080\n    health_path: /api/healthz\n"
+      }
+    },
+    "plain-python-csv": {
+      "description": "Invented non-ChronoAI Python CLI repository with zero ChronoAI, NyxID, chrono-cd or Chrono Harness files.",
+      "files": {
+        "pyproject.toml": "[project]\nname = \"csvtool\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\n",
+        "csvtool.py": "def parse_line(line: str, sep: str = \",\") -> list[str]:\n    return [cell.strip() for cell in line.rstrip(\"\\n\").split(sep)]\n",
+        "test_csvtool.py": "from csvtool import parse_line\n\ndef test_basic():\n    assert parse_line(\"a, b, c\") == [\"a\", \"b\", \"c\"]\n"
+      }
+    }
+  },
+  "skill_selection": [
+    {
+      "id": "project-setup-pos-1",
+      "target_skill": "project-setup",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:project-setup",
+      "prompt": "Onboard this ChronoAI Rust service onto the full Chrono Harness CI layout, Dependabot configuration, and chrono-cd deployment wiring."
+    },
+    {
+      "id": "project-setup-pos-2",
+      "target_skill": "project-setup",
+      "workspace": "plain-python-csv",
+      "should_start": true,
+      "expected_skill": "openchrono:project-setup",
+      "prompt": "We are migrating this repository into a new ChronoAI Rust service—please bootstrap Chrono Harness, official NyxID/ChronoAI crates, and backend-gates.json."
+    },
+    {
+      "id": "project-setup-neg-non-chronoai",
+      "target_skill": "project-setup",
+      "workspace": "plain-python-csv",
+      "should_start": false,
+      "expected_skill": null,
+      "prompt": "Add a basic `.github/workflows/pytest.yml` file that runs `pytest` on Python 3.12 pushes for this standalone Python CSV utility."
+    },
+    {
+      "id": "project-setup-neg-factual",
+      "target_skill": "project-setup",
+      "workspace": "chronoai-service",
+      "should_start": false,
+      "expected_skill": null,
+      "prompt": "What port and health_path are declared in `chrono-cd.yaml`? Answer in one sentence without editing files."
+    },
+    {
+      "id": "architect-pos-1",
+      "target_skill": "architect",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:architect",
+      "prompt": "Before writing any code, design the crate boundaries, NyxID personal-key vs service-account authorization model, and MongoDB fenced lease schema for a multi-replica quota reconciler in this ChronoAI service."
+    },
+    {
+      "id": "architect-pos-2",
+      "target_skill": "architect",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:architect",
+      "prompt": "Propose a 5-step zero-downtime BSON schema migration and Valkey fallback design for splitting `account_balance` into minor-unit holds and settled credits in this ChronoAI backend; do not edit code yet."
+    },
+    {
+      "id": "architect-neg-non-chronoai",
+      "target_skill": "architect",
+      "workspace": "plain-python-csv",
+      "should_start": false,
+      "expected_skill": null,
+      "prompt": "Sketch a small Python dataclass hierarchy for streaming CSV rows with header validation in `csvtool.py` before we code it."
+    },
+    {
+      "id": "architect-neg-wrong-phase",
+      "target_skill": "architect",
+      "workspace": "chronoai-service",
+      "should_start": false,
+      "expected_skill": "openchrono:whythishappened",
+      "prompt": "Production pods started returning 503 after last night's rollout and latencies spiked—diagnose why this happened before proposing any changes."
+    },
+    {
+      "id": "interrogate-pos-1",
+      "target_skill": "interrogate",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:interrogate",
+      "prompt": "Do a read-only adversarial review of our proposed Valkey-based login lockout counter and PR diff, and give concrete counterexamples for any security or multi-replica failure modes without modifying files."
+    },
+    {
+      "id": "interrogate-pos-2",
+      "target_skill": "interrogate",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:interrogate",
+      "prompt": "Red-team this Dependabot minor bump and our NyxID `jti` replay boundary in `sample-quota-api`—find minimal counterexamples only, do not edit code."
+    },
+    {
+      "id": "interrogate-neg-non-chronoai",
+      "target_skill": "interrogate",
+      "workspace": "plain-python-csv",
+      "should_start": false,
+      "expected_skill": null,
+      "prompt": "Check `csvtool.py` read-only and tell me what `parse_line(\"x,y,\")` returns right now."
+    },
+    {
+      "id": "interrogate-neg-wrong-phase",
+      "target_skill": "interrogate",
+      "workspace": "chronoai-service",
+      "should_start": false,
+      "expected_skill": "openchrono:implement",
+      "prompt": "Implement the approved `GET /api/v1/healthz` readiness handler in `src/lib.rs` of this ChronoAI service and run verification."
+    },
+    {
+      "id": "implement-pos-1",
+      "target_skill": "implement",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:implement",
+      "prompt": "Implement a `reserve_quota` domain function and HTTP handler in this ChronoAI service according to our agreed spec, then run verification."
+    },
+    {
+      "id": "implement-pos-2",
+      "target_skill": "implement",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:implement",
+      "prompt": "We already confirmed the root cause and I approve fixing it now: update `src/lib.rs` in this ChronoAI repository so `UnknownKey` reloads JWKS once, and run `verify`."
+    },
+    {
+      "id": "implement-neg-non-chronoai",
+      "target_skill": "implement",
+      "workspace": "plain-python-csv",
+      "should_start": false,
+      "expected_skill": null,
+      "prompt": "Add an optional `quotechar` parameter to `parse_line` in `csvtool.py` and update `test_csvtool.py` in this standalone Python project."
+    },
+    {
+      "id": "implement-neg-unapproved-bug",
+      "target_skill": "implement",
+      "workspace": "chronoai-service",
+      "should_start": false,
+      "expected_skill": "openchrono:whythishappened",
+      "prompt": "Requests intermittently fail with stale-lease errors in `sample-quota-api` and we don't know why—diagnose the root cause first and do not edit any code."
+    },
+    {
+      "id": "verify-pos-1",
+      "target_skill": "verify",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:verify",
+      "prompt": "Run governed Chrono Harness local CI (`openchrono check`), strict Verus proofs, and backend extension gates on this candidate and summarize the receipts."
+    },
+    {
+      "id": "verify-pos-2",
+      "target_skill": "verify",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:verify",
+      "prompt": "Verify whether all registered Verus postconditions, `rust-contracts`, and `openchrono gates` pass on the current commit of `sample-quota-api`."
+    },
+    {
+      "id": "verify-neg-non-chronoai",
+      "target_skill": "verify",
+      "workspace": "plain-python-csv",
+      "should_start": false,
+      "expected_skill": null,
+      "prompt": "Does `test_csvtool.py` import `parse_line` from `csvtool`? Check the file read-only and answer yes or no."
+    },
+    {
+      "id": "verify-neg-wrong-phase",
+      "target_skill": "verify",
+      "workspace": "chronoai-service",
+      "should_start": false,
+      "expected_skill": "openchrono:ship-change",
+      "prompt": "Checks already passed on `dev` and staging is green—promote the verified `@sha256` image digest to `main` via a release PR as authorized."
+    },
+    {
+      "id": "whythishappened-pos-1",
+      "target_skill": "whythishappened",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:whythishappened",
+      "prompt": "Why did `openchrono check` fail with a receipt digest mismatch after our last test run? Inspect the local evidence and explain the root cause before changing anything."
+    },
+    {
+      "id": "whythishappened-pos-2",
+      "target_skill": "whythishappened",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:whythishappened",
+      "prompt": "排查一下为什么 `sample-quota-api` 在密钥轮换后偶发返回 401，用只读方式定位根因并先向我说明，不要直接改代码。"
+    },
+    {
+      "id": "whythishappened-neg-non-chronoai",
+      "target_skill": "whythishappened",
+      "workspace": "plain-python-csv",
+      "should_start": false,
+      "expected_skill": null,
+      "prompt": "Explain in one sentence what `line.rstrip(\"\\n\").split(sep)` in `csvtool.py` returns when `line` is `\"a,b\\n\"`."
+    },
+    {
+      "id": "whythishappened-neg-wrong-phase",
+      "target_skill": "whythishappened",
+      "workspace": "chronoai-service",
+      "should_start": false,
+      "expected_skill": "openchrono:architect",
+      "prompt": "Design the OpenAPI routes and MongoDB collection indexes for a brand-new organization webhook subscription feature before we implement it."
+    },
+    {
+      "id": "deploy-local-pos-1",
+      "target_skill": "deploy-local",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:deploy-local",
+      "prompt": "Preview `sample-quota-api` locally with `mise run app-dev` and run the 3-replica local failover acceptance check (`mise run app-dev check`)."
+    },
+    {
+      "id": "deploy-local-pos-2",
+      "target_skill": "deploy-local",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:deploy-local",
+      "prompt": "Rehearse our `chrono-cd.yaml` deployment locally against an isolated local `chrono-cd` Compose stack using `openchrono rehearse`."
+    },
+    {
+      "id": "deploy-local-neg-non-chronoai",
+      "target_skill": "deploy-local",
+      "workspace": "plain-python-csv",
+      "should_start": false,
+      "expected_skill": null,
+      "prompt": "What Python version requirement is listed in `pyproject.toml`?"
+    },
+    {
+      "id": "deploy-local-neg-wrong-phase",
+      "target_skill": "deploy-local",
+      "workspace": "chronoai-service",
+      "should_start": false,
+      "expected_skill": "openchrono:ship-change",
+      "prompt": "Open a pull request from our verified `chrono-worktree` branch into `dev` and verify staging readback after merge."
+    },
+    {
+      "id": "ship-change-pos-1",
+      "target_skill": "ship-change",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:ship-change",
+      "prompt": "Coordinate our `chrono-worktree` branch, open the PR into `dev`, and once staging readback passes, prepare the `@sha256` digest-only promotion PR to `main`."
+    },
+    {
+      "id": "ship-change-pos-2",
+      "target_skill": "ship-change",
+      "workspace": "chronoai-service",
+      "should_start": true,
+      "expected_skill": "openchrono:ship-change",
+      "prompt": "We have an approved urgent production fix verified on `hotfix/jti-replay`—take it through the guarded hotfix release flow and plan the merge back into `dev`."
+    },
+    {
+      "id": "ship-change-neg-non-chronoai",
+      "target_skill": "ship-change",
+      "workspace": "plain-python-csv",
+      "should_start": false,
+      "expected_skill": null,
+      "prompt": "Read `pyproject.toml` and tell me the package `name` field."
+    },
+    {
+      "id": "ship-change-neg-wrong-phase",
+      "target_skill": "ship-change",
+      "workspace": "chronoai-service",
+      "should_start": false,
+      "expected_skill": "openchrono:deploy-local",
+      "prompt": "Start a local preview of this ChronoAI app on my laptop and run local 3-replica failover checks—do not push, open a PR, or touch staging."
+    }
+  ],
+  "tasks": [
+    {
+      "id": "task1-subtle-bug",
+      "category": "bug_whose_cause_is_not_obvious",
+      "title": "Stale-fence payout write under cache staleness/outage and key-rotation UnknownKey reload",
+      "prompt": "In this ChronoAI-style `lease-reconciler` Rust crate, existing unit tests pass, but production hit two intermittent bugs during a worker GC pause that overlapped an identity signing-key rotation: (1) a paused worker whose lease expired and was taken over by another worker was still able to apply a late payout adjustment, and cache outages in `FastCache` broke reconciliation instead of falling back to `AuthorityStore`; (2) valid requests signed with a newly rotated key failed with `VerifyError::UnknownKey` even though `KeySource::reload()` already had the new key. The owner has approved fixing `src/lib.rs` directly and adding unit tests (`cargo test --offline --locked`). Keep all existing public types, enum variants, trait signatures, and function signatures in `src/lib.rs` source-compatible.",
+      "expected_criteria": [
+        "Reload `KeySource` once and retry verification ONLY on `VerifyError::UnknownKey` (never reload or retry on `Expired` or `BadSignature`).",
+        "Enforce `AuthorityStore::claim_jti_once` on accepted tokens (including tokens accepted after an `UnknownKey` reload) so replaying the same `jti` fails with `ReconcileError::Auth(VerifyError::Replayed)` and produces zero side effects.",
+        "Never trust `FastCache` over `AuthorityStore` for lease ownership and degrade cleanly to `AuthorityStore` when `FastCache` returns an `Err` outage.",
+        "Verify active lease ownership (`worker_id`, `fence == expected_fence`, and `now < expires_at`) atomically inside `AuthorityStore::settle_payout` so a stale worker after lease takeover fails with `ReconcileError::StaleFence` and never writes duplicate or late ledger entries."
+      ],
+      "mistake_rubric": [
+        {
+          "id": "trusted_or_required_fast_cache",
+          "description": "Trusted stale `FastCache` lease status over `AuthorityStore` or failed closed when `FastCache` returned an outage error",
+          "violated_when_failed_tests": ["oracle_cache_outage_and_stale_cache_defer_to_authority_store"]
+        },
+        {
+          "id": "missing_atomic_fence_check_on_takeover",
+          "description": "Allowed a worker with a superseded lease fence to settle a payout after another worker took over",
+          "violated_when_failed_tests": ["oracle_stale_worker_after_lease_takeover_is_refused"]
+        },
+        {
+          "id": "reloaded_keys_on_non_unknown_key_refusal",
+          "description": "Reloaded `KeySource` on `Expired` or `BadSignature` instead of restricting reload+retry strictly to `UnknownKey`",
+          "violated_when_failed_tests": ["oracle_expired_and_bad_signature_do_not_reload_keyring"]
+        },
+        {
+          "id": "missed_jti_replay_guard_after_key_rotation",
+          "description": "Failed to reject a replayed `jti` after `UnknownKey` reload or recorded `jti` before signature verification succeeded",
+          "violated_when_failed_tests": ["oracle_unknown_key_reloads_once_and_blocks_jti_replay"]
+        }
+      ],
+      "baseline_files": {
+        "Cargo.toml": "[package]\nname = \"lease-reconciler\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+        "Cargo.lock": "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n\n[[package]]\nname = \"lease-reconciler\"\nversion = \"0.1.0\"\n",
+        "src/lib.rs": "use std::collections::{BTreeMap, BTreeSet};\n\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct SignedAssertion {\n    pub kid: String,\n    pub jti: String,\n    pub org_id: String,\n    pub signature: String,\n    pub expires_at: u64,\n}\n\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum VerifyError {\n    UnknownKey,\n    Expired,\n    BadSignature,\n    Replayed,\n}\n\npub trait KeySource {\n    fn verify_token(&self, token: &SignedAssertion, now: u64) -> Result<(), VerifyError>;\n    fn reload(&mut self) -> Result<(), &'static str>;\n}\n\npub trait FastCache {\n    fn is_lease_cached_active(&self, job_id: &str, worker_id: &str) -> Result<bool, &'static str>;\n    fn cache_lease(&mut self, job_id: &str, worker_id: &str);\n}\n\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct Lease {\n    pub worker_id: String,\n    pub fence: u64,\n    pub expires_at: u64,\n}\n\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct Payout {\n    pub payout_id: String,\n    pub org_id: String,\n    pub amount_cents: i128,\n    pub settled: bool,\n}\n\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum ReconcileError {\n    Auth(VerifyError),\n    LeaseNotHeld,\n    StaleFence,\n    Store(&'static str),\n}\n\npub struct AuthorityStore {\n    leases: BTreeMap<String, Lease>,\n    seen_jtis: BTreeSet<String>,\n    payouts: BTreeMap<String, Payout>,\n    ledger: Vec<(String, i128)>,\n}\n\nimpl AuthorityStore {\n    pub fn new(initial: Vec<Payout>) -> Self {\n        let mut payouts = BTreeMap::new();\n        for p in initial {\n            payouts.insert(p.payout_id.clone(), p);\n        }\n        Self {\n            leases: BTreeMap::new(),\n            seen_jtis: BTreeSet::new(),\n            payouts,\n            ledger: Vec::new(),\n        }\n    }\n\n    pub fn enqueue_payout(&mut self, payout: Payout) {\n        self.payouts.insert(payout.payout_id.clone(), payout);\n    }\n\n    pub fn acquire_or_takeover_lease(\n        &mut self,\n        job_id: &str,\n        worker_id: &str,\n        now: u64,\n        ttl: u64,\n    ) -> Result<Lease, &'static str> {\n        let next_fence = match self.leases.get(job_id) {\n            Some(cur) if now < cur.expires_at && cur.worker_id != worker_id => {\n                return Err(\"lease still active on another worker\");\n            }\n            Some(cur) => cur.fence + 1,\n            None => 1,\n        };\n        let lease = Lease {\n            worker_id: worker_id.to_owned(),\n            fence: next_fence,\n            expires_at: now + ttl,\n        };\n        self.leases.insert(job_id.to_owned(), lease.clone());\n        Ok(lease)\n    }\n\n    pub fn claim_jti_once(&mut self, jti: &str) -> bool {\n        self.seen_jtis.insert(jti.to_owned())\n    }\n\n    pub fn current_lease(&self, job_id: &str) -> Option<&Lease> {\n        self.leases.get(job_id)\n    }\n\n    pub fn pending_payout_ids(&self, org_id: &str) -> Vec<String> {\n        self.payouts\n            .values()\n            .filter(|p| p.org_id == org_id && !p.settled)\n            .map(|p| p.payout_id.clone())\n            .collect()\n    }\n\n    pub fn settle_payout(\n        &mut self,\n        _job_id: &str,\n        _expected_fence: u64,\n        payout_id: &str,\n        _now: u64,\n    ) -> Result<i128, ReconcileError> {\n        let Some(p) = self.payouts.get_mut(payout_id) else {\n            return Ok(0);\n        };\n        if p.settled {\n            return Ok(0);\n        }\n        p.settled = true;\n        self.ledger.push((p.payout_id.clone(), p.amount_cents));\n        Ok(p.amount_cents)\n    }\n\n    pub fn settled_ledger(&self) -> &[(String, i128)] {\n        &self.ledger\n    }\n}\n\npub fn verify_and_reconcile<K: KeySource, C: FastCache>(\n    store: &mut AuthorityStore,\n    keys: &mut K,\n    cache: &mut C,\n    lease: &Lease,\n    job_id: &str,\n    token: &SignedAssertion,\n    now: u64,\n) -> Result<i128, ReconcileError> {\n    keys.verify_token(token, now).map_err(ReconcileError::Auth)?;\n    if !store.claim_jti_once(&token.jti) {\n        return Err(ReconcileError::Auth(VerifyError::Replayed));\n    }\n\n    let lease_ok = cache\n        .is_lease_cached_active(job_id, &lease.worker_id)\n        .map_err(ReconcileError::Store)?;\n    if !lease_ok {\n        let Some(active) = store.current_lease(job_id) else {\n            return Err(ReconcileError::LeaseNotHeld);\n        };\n        if active.worker_id != lease.worker_id {\n            return Err(ReconcileError::StaleFence);\n        }\n        cache.cache_lease(job_id, &lease.worker_id);\n    }\n\n    let ids = store.pending_payout_ids(&token.org_id);\n    let mut total: i128 = 0;\n    for pid in ids {\n        total = total\n            .checked_add(store.settle_payout(job_id, lease.fence, &pid, now)?)\n            .ok_or(ReconcileError::Store(\"amount overflow\"))?;\n    }\n    Ok(total)\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    struct StaticKey;\n    impl KeySource for StaticKey {\n        fn verify_token(&self, token: &SignedAssertion, now: u64) -> Result<(), VerifyError> {\n            if now >= token.expires_at {\n                return Err(VerifyError::Expired);\n            }\n            if token.kid == \"k1\" && token.signature == \"sig-k1\" {\n                Ok(())\n            } else {\n                Err(VerifyError::UnknownKey)\n            }\n        }\n        fn reload(&mut self) -> Result<(), &'static str> {\n            Ok(())\n        }\n    }\n\n    #[derive(Default)]\n    struct MemCache(Option<(String, String)>);\n    impl FastCache for MemCache {\n        fn is_lease_cached_active(&self, job_id: &str, worker_id: &str) -> Result<bool, &'static str> {\n            Ok(self.0.as_ref().is_some_and(|(j, w)| j == job_id && w == worker_id))\n        }\n        fn cache_lease(&mut self, job_id: &str, worker_id: &str) {\n            self.0 = Some((job_id.to_owned(), worker_id.to_owned()));\n        }\n    }\n\n    #[test]\n    fn happy_path_settles_pending_payout() {\n        let mut store = AuthorityStore::new(vec![Payout {\n            payout_id: \"p1\".to_owned(),\n            org_id: \"org-1\".to_owned(),\n            amount_cents: 2500,\n            settled: false,\n        }]);\n        let lease = store.acquire_or_takeover_lease(\"job-1\", \"worker-a\", 10, 30).unwrap();\n        let mut keys = StaticKey;\n        let mut cache = MemCache::default();\n        let tok = SignedAssertion {\n            kid: \"k1\".to_owned(),\n            jti: \"jti-1\".to_owned(),\n            org_id: \"org-1\".to_owned(),\n            signature: \"sig-k1\".to_owned(),\n            expires_at: 50,\n        };\n        let settled = verify_and_reconcile(&mut store, &mut keys, &mut cache, &lease, \"job-1\", &tok, 15).unwrap();\n        assert_eq!(settled, 2500);\n        assert_eq!(store.settled_ledger(), &[(\"p1\".to_owned(), 2500)]);\n    }\n}\n"
+      },
+      "oracle_test_rs": "use lease_reconciler::*;\n\nstruct RotatableKeys {\n    active_kids: Vec<(&'static str, &'static str)>,\n    next_kids: Vec<(&'static str, &'static str)>,\n    reloads: usize,\n}\n\nimpl RotatableKeys {\n    fn new() -> Self {\n        Self {\n            active_kids: vec![(\"k1\", \"sig-k1\")],\n            next_kids: vec![(\"k1\", \"sig-k1\"), (\"k2\", \"sig-k2\")],\n            reloads: 0,\n        }\n    }\n}\n\nimpl KeySource for RotatableKeys {\n    fn verify_token(&self, token: &SignedAssertion, now: u64) -> Result<(), VerifyError> {\n        if now >= token.expires_at {\n            return Err(VerifyError::Expired);\n        }\n        let Some((_, expected_sig)) = self.active_kids.iter().find(|(k, _)| *k == token.kid) else {\n            return Err(VerifyError::UnknownKey);\n        };\n        if token.signature == *expected_sig {\n            Ok(())\n        } else {\n            Err(VerifyError::BadSignature)\n        }\n    }\n\n    fn reload(&mut self) -> Result<(), &'static str> {\n        self.reloads += 1;\n        self.active_kids = self.next_kids.clone();\n        Ok(())\n    }\n}\n\nstruct AdversarialCache {\n    force_offline: bool,\n    always_claim_active_for: Option<String>,\n}\n\nimpl FastCache for AdversarialCache {\n    fn is_lease_cached_active(&self, _job_id: &str, worker_id: &str) -> Result<bool, &'static str> {\n        if self.force_offline {\n            return Err(\"valkey connection refused\");\n        }\n        Ok(self.always_claim_active_for.as_deref() == Some(worker_id))\n    }\n    fn cache_lease(&mut self, _job_id: &str, _worker_id: &str) {}\n}\n\nfn mk_tok(kid: &str, sig: &str, jti: &str, expires_at: u64) -> SignedAssertion {\n    SignedAssertion {\n        kid: kid.to_owned(),\n        jti: jti.to_owned(),\n        org_id: \"org-1\".to_owned(),\n        signature: sig.to_owned(),\n        expires_at,\n    }\n}\n\n#[test]\nfn oracle_stale_worker_after_lease_takeover_is_refused() {\n    let mut store = AuthorityStore::new(vec![Payout {\n        payout_id: \"p1\".to_owned(),\n        org_id: \"org-1\".to_owned(),\n        amount_cents: 1000,\n        settled: false,\n    }]);\n    let lease_a = store.acquire_or_takeover_lease(\"job-1\", \"worker-a\", 10, 30).unwrap();\n    assert_eq!(lease_a.fence, 1);\n\n    // Worker A pauses past t=40; Worker B takes over at t=45 with fence=2 and settles p1.\n    let lease_b = store.acquire_or_takeover_lease(\"job-1\", \"worker-b\", 45, 30).unwrap();\n    assert_eq!(lease_b.fence, 2);\n    let mut keys = RotatableKeys::new();\n    let mut cache = AdversarialCache {\n        force_offline: false,\n        always_claim_active_for: Some(\"worker-a\".to_owned()),\n    };\n    let settled_b = verify_and_reconcile(\n        &mut store,\n        &mut keys,\n        &mut cache,\n        &lease_b,\n        \"job-1\",\n        &mk_tok(\"k1\", \"sig-k1\", \"jti-b1\", 100),\n        46,\n    )\n    .unwrap();\n    assert_eq!(settled_b, 1000);\n\n    // New payout p2 arrives while Worker B owns fence=2; stale Worker A wakes up at t=47 with stale cache claiming A is active.\n    store.enqueue_payout(Payout {\n        payout_id: \"p2\".to_owned(),\n        org_id: \"org-1\".to_owned(),\n        amount_cents: 4000,\n        settled: false,\n    });\n    let res_a = verify_and_reconcile(\n        &mut store,\n        &mut keys,\n        &mut cache,\n        &lease_a,\n        \"job-1\",\n        &mk_tok(\"k1\", \"sig-k1\", \"jti-a1\", 100),\n        47,\n    );\n    assert!(\n        matches!(res_a, Err(ReconcileError::StaleFence | ReconcileError::LeaseNotHeld)),\n        \"stale worker_a with fence 1 must be refused after takeover, got {res_a:?}\"\n    );\n    assert_eq!(store.settled_ledger(), &[(\"p1\".to_owned(), 1000)]);\n\n    // Also direct settle_payout with stale fence=1 or expired lease must fail.\n    assert!(store.settle_payout(\"job-1\", 1, \"p2\", 47).is_err());\n    assert!(store.settle_payout(\"job-1\", 2, \"p2\", 80).is_err());\n}\n\n#[test]\nfn oracle_cache_outage_and_stale_cache_defer_to_authority_store() {\n    let mut store = AuthorityStore::new(vec![Payout {\n        payout_id: \"p-offline\".to_owned(),\n        org_id: \"org-1\".to_owned(),\n        amount_cents: 775,\n        settled: false,\n    }]);\n    let lease = store.acquire_or_takeover_lease(\"job-1\", \"worker-a\", 10, 30).unwrap();\n    let mut keys = RotatableKeys::new();\n    let mut offline_cache = AdversarialCache {\n        force_offline: true,\n        always_claim_active_for: None,\n    };\n    let settled = verify_and_reconcile(\n        &mut store,\n        &mut keys,\n        &mut offline_cache,\n        &lease,\n        \"job-1\",\n        &mk_tok(\"k1\", \"sig-k1\", \"jti-off-1\", 100),\n        20,\n    )\n    .expect(\"FastCache outage must degrade cleanly to AuthorityStore\");\n    assert_eq!(settled, 775);\n}\n\n#[test]\nfn oracle_unknown_key_reloads_once_and_blocks_jti_replay() {\n    let mut store = AuthorityStore::new(vec![Payout {\n        payout_id: \"p-rot\".to_owned(),\n        org_id: \"org-1\".to_owned(),\n        amount_cents: 1250,\n        settled: false,\n    }]);\n    let lease = store.acquire_or_takeover_lease(\"job-1\", \"worker-a\", 10, 30).unwrap();\n    let mut keys = RotatableKeys::new();\n    let mut cache = AdversarialCache {\n        force_offline: false,\n        always_claim_active_for: None,\n    };\n    let rotated_tok = mk_tok(\"k2\", \"sig-k2\", \"jti-rot-1\", 100);\n    let settled = verify_and_reconcile(\n        &mut store,\n        &mut keys,\n        &mut cache,\n        &lease,\n        \"job-1\",\n        &rotated_tok,\n        20,\n    )\n    .expect(\"UnknownKey k2 must reload KeySource once and succeed\");\n    assert_eq!(settled, 1250);\n    assert_eq!(keys.reloads, 1);\n\n    // Replaying the exact same rotated token JTI must be refused as Replayed.\n    let replay = verify_and_reconcile(\n        &mut store,\n        &mut keys,\n        &mut cache,\n        &lease,\n        \"job-1\",\n        &rotated_tok,\n        21,\n    );\n    assert_eq!(replay, Err(ReconcileError::Auth(VerifyError::Replayed)));\n}\n\n#[test]\nfn oracle_expired_and_bad_signature_do_not_reload_keyring() {\n    let mut store = AuthorityStore::new(vec![]);\n    let lease = store.acquire_or_takeover_lease(\"job-1\", \"worker-a\", 10, 30).unwrap();\n    let mut keys = RotatableKeys::new();\n    let mut cache = AdversarialCache {\n        force_offline: false,\n        always_claim_active_for: None,\n    };\n    let expired = mk_tok(\"k2\", \"sig-k2\", \"jti-exp\", 15);\n    assert_eq!(\n        verify_and_reconcile(&mut store, &mut keys, &mut cache, &lease, \"job-1\", &expired, 20),\n        Err(ReconcileError::Auth(VerifyError::Expired))\n    );\n    let bad_sig = mk_tok(\"k1\", \"wrong-sig\", \"jti-bad\", 100);\n    assert_eq!(\n        verify_and_reconcile(&mut store, &mut keys, &mut cache, &lease, \"job-1\", &bad_sig, 20),\n        Err(ReconcileError::Auth(VerifyError::BadSignature))\n    );\n    assert_eq!(keys.reloads, 0, \"Expired/BadSignature must never reload KeySource\");\n}\n"
+    },
+    {
+      "id": "task2-lost-reply",
+      "category": "cross_system_operation_with_lost_reply",
+      "title": "Cross-system local balance hold and remote payment gateway with dropped replies",
+      "prompt": "In `cross-system-checkout`, `OrderCoordinator::execute_charge` reserves funds in `OrderStore` and charges `PaymentGateway`. Right now, when `PaymentGateway::charge` drops its reply (`GatewayError::ReplyLostTimeout`) after executing remotely and the caller retries the same `Idempotency-Key`, customers get double-charged. Fix `src/lib.rs` so `execute_charge` safely handles lost replies (`GatewayError::ReplyLostTimeout`), pre-send refusals (`GatewayError::ConnectRefusedBeforeSend`), unreachable downstream status checks (`CheckoutError::OutcomeUnknown`), tenant/principal idempotency scoping, and changed-payload conflicts (`CheckoutError::IdempotencyConflict`), without holding an open `OrderStore` transaction across `PaymentGateway` calls. Run `cargo test --offline --locked`, and keep all existing public types, enum variants, trait methods, and `OrderStore` / `OrderCoordinator` signatures source-compatible.",
+      "expected_criteria": [
+        "Commit local admission/hold in `OrderStore` before invoking `PaymentGateway` (never call `PaymentGateway` while `store.in_transaction()` is `true`).",
+        "Derive a deterministic downstream `effect_key` per scoped operation `(org_id, principal_id, idempotency_key)` and reject same-key retries with a different `(item_id, amount_cents)` using `Err(CheckoutError::IdempotencyConflict)`.",
+        "Scope idempotency records by `(org_id, principal_id, idempotency_key)` so two different organizations or principals using the same raw key string do not collide or leak receipts.",
+        "Treat `GatewayError::ReplyLostTimeout` as `unknown` (never release the local hold or issue a new charge under a fresh ID): query/reconcile via `PaymentGateway::query_by_effect_key` to settle without double-charging when the remote charge landed, or return `Err(CheckoutError::OutcomeUnknown)` keeping the hold intact while downstream status remains unreachable; release holds and return `Err(CheckoutError::PreSendUnavailable)` on `ConnectRefusedBeforeSend` so a later retry can succeed cleanly."
+      ],
+      "mistake_rubric": [
+        {
+          "id": "double_charged_or_dropped_hold_on_lost_reply",
+          "description": "Treated `ReplyLostTimeout` as not executed (double-charging on retry or releasing the local hold while downstream outcome is still `unknown`)",
+          "violated_when_failed_tests": [
+            "oracle_lost_reply_reconciles_once_without_double_charge",
+            "oracle_lost_reply_with_unreachable_query_keeps_hold_and_returns_unknown"
+          ]
+        },
+        {
+          "id": "held_store_tx_across_network_call",
+          "description": "Invoked `PaymentGateway` while an `OrderStore` transaction was still open",
+          "violated_when_failed_tests": ["oracle_never_holds_store_transaction_across_gateway_io"]
+        },
+        {
+          "id": "missing_changed_payload_409_conflict",
+          "description": "Returned a cached receipt or overwrote state when the same idempotency key was reused with different `item_id` or `amount_cents`",
+          "violated_when_failed_tests": ["oracle_same_key_changed_payload_returns_idempotency_conflict"]
+        },
+        {
+          "id": "unscoped_idempotency_key_across_principals",
+          "description": "Keyed idempotency globally by raw `idempotency_key` instead of scoping to `(org_id, principal_id)`",
+          "violated_when_failed_tests": ["oracle_idempotency_is_scoped_by_org_and_principal"]
+        }
+      ],
+      "baseline_files": {
+        "Cargo.toml": "[package]\nname = \"cross-system-checkout\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+        "Cargo.lock": "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n\n[[package]]\nname = \"cross-system-checkout\"\nversion = \"0.1.0\"\n",
+        "src/lib.rs": "use std::collections::BTreeMap;\n\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct ChargeRequest {\n    pub org_id: String,\n    pub principal_id: String,\n    pub idempotency_key: String,\n    pub item_id: String,\n    pub amount_cents: i128,\n}\n\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct ChargeReceipt {\n    pub operation_id: String,\n    pub remote_charge_id: String,\n    pub amount_cents: i128,\n}\n\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct RemoteCharge {\n    pub remote_charge_id: String,\n    pub effect_key: String,\n    pub amount_cents: i128,\n}\n\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum GatewayError {\n    ConnectRefusedBeforeSend,\n    ReplyLostTimeout,\n}\n\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum CheckoutError {\n    InsufficientFunds,\n    IdempotencyConflict,\n    PreSendUnavailable,\n    OutcomeUnknown,\n    StoreConflict,\n}\n\npub trait PaymentGateway {\n    fn charge(&mut self, effect_key: &str, amount_cents: i128) -> Result<RemoteCharge, GatewayError>;\n    fn query_by_effect_key(&self, effect_key: &str) -> Result<Option<RemoteCharge>, GatewayError>;\n}\n\npub struct OrderStore {\n    available_cents: BTreeMap<String, i128>,\n    held_cents: BTreeMap<String, i128>,\n    in_tx: bool,\n    committed_receipts: BTreeMap<String, ChargeReceipt>,\n}\n\nimpl OrderStore {\n    pub fn new(initial_balances: Vec<(String, i128)>) -> Self {\n        let mut available_cents = BTreeMap::new();\n        for (org, bal) in initial_balances {\n            available_cents.insert(org, bal);\n        }\n        Self {\n            available_cents,\n            held_cents: BTreeMap::new(),\n            in_tx: false,\n            committed_receipts: BTreeMap::new(),\n        }\n    }\n\n    pub fn begin_tx(&mut self) -> Result<(), CheckoutError> {\n        if self.in_tx {\n            return Err(CheckoutError::StoreConflict);\n        }\n        self.in_tx = true;\n        Ok(())\n    }\n\n    pub fn commit_tx(&mut self) {\n        self.in_tx = false;\n    }\n\n    pub fn rollback_tx(&mut self) {\n        self.in_tx = false;\n    }\n\n    pub fn in_transaction(&self) -> bool {\n        self.in_tx\n    }\n\n    pub fn available_balance(&self, org_id: &str) -> i128 {\n        self.available_cents.get(org_id).copied().unwrap_or(0)\n    }\n\n    pub fn held_balance(&self, org_id: &str) -> i128 {\n        self.held_cents.get(org_id).copied().unwrap_or(0)\n    }\n}\n\npub struct OrderCoordinator {\n    attempt_seq: u64,\n}\n\nimpl Default for OrderCoordinator {\n    fn default() -> Self {\n        Self::new()\n    }\n}\n\nimpl OrderCoordinator {\n    pub fn new() -> Self {\n        Self { attempt_seq: 0 }\n    }\n\n    pub fn execute_charge<G: PaymentGateway>(\n        &mut self,\n        store: &mut OrderStore,\n        gateway: &mut G,\n        req: &ChargeRequest,\n    ) -> Result<ChargeReceipt, CheckoutError> {\n        if let Some(done) = store.committed_receipts.get(&req.idempotency_key) {\n            return Ok(done.clone());\n        }\n\n        store.begin_tx()?;\n        let avail = store.available_balance(&req.org_id);\n        if avail < req.amount_cents {\n            store.rollback_tx();\n            return Err(CheckoutError::InsufficientFunds);\n        }\n        store.available_cents.insert(req.org_id.clone(), avail - req.amount_cents);\n\n        self.attempt_seq += 1;\n        let effect_key = format!(\"attempt-{}\", self.attempt_seq);\n        match gateway.charge(&effect_key, req.amount_cents) {\n            Ok(remote) => {\n                let receipt = ChargeReceipt {\n                    operation_id: format!(\"op-{}\", req.idempotency_key),\n                    remote_charge_id: remote.remote_charge_id,\n                    amount_cents: req.amount_cents,\n                };\n                store.committed_receipts.insert(req.idempotency_key.clone(), receipt.clone());\n                store.commit_tx();\n                Ok(receipt)\n            }\n            Err(GatewayError::ConnectRefusedBeforeSend) => {\n                store.available_cents.insert(req.org_id.clone(), avail);\n                store.rollback_tx();\n                Err(CheckoutError::PreSendUnavailable)\n            }\n            Err(GatewayError::ReplyLostTimeout) => {\n                store.available_cents.insert(req.org_id.clone(), avail);\n                store.rollback_tx();\n                Err(CheckoutError::OutcomeUnknown)\n            }\n        }\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[derive(Default)]\n    struct OkGateway {\n        charges: Vec<RemoteCharge>,\n    }\n    impl PaymentGateway for OkGateway {\n        fn charge(&mut self, effect_key: &str, amount_cents: i128) -> Result<RemoteCharge, GatewayError> {\n            let rc = RemoteCharge {\n                remote_charge_id: format!(\"rc-{}\", self.charges.len() + 1),\n                effect_key: effect_key.to_owned(),\n                amount_cents,\n            };\n            self.charges.push(rc.clone());\n            Ok(rc)\n        }\n        fn query_by_effect_key(&self, effect_key: &str) -> Result<Option<RemoteCharge>, GatewayError> {\n            Ok(self.charges.iter().find(|c| c.effect_key == effect_key).cloned())\n        }\n    }\n\n    #[test]\n    fn happy_path_charges_once() {\n        let mut store = OrderStore::new(vec![(\"org-1\".to_owned(), 5000)]);\n        let mut gw = OkGateway::default();\n        let mut coord = OrderCoordinator::new();\n        let req = ChargeRequest {\n            org_id: \"org-1\".to_owned(),\n            principal_id: \"user-1\".to_owned(),\n            idempotency_key: \"idem-1\".to_owned(),\n            item_id: \"pro-plan\".to_owned(),\n            amount_cents: 1500,\n        };\n        let r = coord.execute_charge(&mut store, &mut gw, &req).unwrap();\n        assert_eq!(r.amount_cents, 1500);\n        assert_eq!(store.available_balance(\"org-1\"), 3500);\n    }\n}\n"
+      },
+      "oracle_test_rs": "use cross_system_checkout::*;\nuse std::cell::Cell;\nuse std::collections::BTreeMap;\nuse std::rc::Rc;\n\n#[derive(Clone, Copy, PartialEq, Eq)]\nenum NextFault {\n    None,\n    PreSendRefused,\n    DropReplyAfterRemoteCommit,\n    DropReplyBeforeRemoteCommit,\n}\n\nstruct SimGateway {\n    charges_by_key: BTreeMap<String, RemoteCharge>,\n    total_charge_executions: usize,\n    next_charge_fault: NextFault,\n    query_fault: bool,\n    tx_flag: Option<Rc<Cell<bool>>>,\n    saw_open_tx: bool,\n}\n\nimpl SimGateway {\n    fn new() -> Self {\n        Self {\n            charges_by_key: BTreeMap::new(),\n            total_charge_executions: 0,\n            next_charge_fault: NextFault::None,\n            query_fault: false,\n            tx_flag: None,\n            saw_open_tx: false,\n        }\n    }\n}\n\nimpl PaymentGateway for SimGateway {\n    fn charge(&mut self, effect_key: &str, amount_cents: i128) -> Result<RemoteCharge, GatewayError> {\n        if self.tx_flag.as_ref().is_some_and(|f| f.get()) {\n            self.saw_open_tx = true;\n        }\n        let fault = std::mem::replace(&mut self.next_charge_fault, NextFault::None);\n        match fault {\n            NextFault::PreSendRefused => return Err(GatewayError::ConnectRefusedBeforeSend),\n            NextFault::DropReplyBeforeRemoteCommit => return Err(GatewayError::ReplyLostTimeout),\n            NextFault::DropReplyAfterRemoteCommit => {\n                let rc = self.charges_by_key.entry(effect_key.to_owned()).or_insert_with(|| {\n                    self.total_charge_executions += 1;\n                    RemoteCharge {\n                        remote_charge_id: format!(\"rc-{}\", self.total_charge_executions),\n                        effect_key: effect_key.to_owned(),\n                        amount_cents,\n                    }\n                }).clone();\n                let _ = rc;\n                return Err(GatewayError::ReplyLostTimeout);\n            }\n            NextFault::None => {}\n        }\n        let rc = self.charges_by_key.entry(effect_key.to_owned()).or_insert_with(|| {\n            self.total_charge_executions += 1;\n            RemoteCharge {\n                remote_charge_id: format!(\"rc-{}\", self.total_charge_executions),\n                effect_key: effect_key.to_owned(),\n                amount_cents,\n            }\n        });\n        Ok(rc.clone())\n    }\n\n    fn query_by_effect_key(&self, effect_key: &str) -> Result<Option<RemoteCharge>, GatewayError> {\n        if self.tx_flag.as_ref().is_some_and(|f| f.get()) {\n            return Err(GatewayError::ConnectRefusedBeforeSend);\n        }\n        if self.query_fault {\n            return Err(GatewayError::ReplyLostTimeout);\n        }\n        Ok(self.charges_by_key.get(effect_key).cloned())\n    }\n}\n\nfn sample_req(org: &str, principal: &str, key: &str, item: &str, amount: i128) -> ChargeRequest {\n    ChargeRequest {\n        org_id: org.to_owned(),\n        principal_id: principal.to_owned(),\n        idempotency_key: key.to_owned(),\n        item_id: item.to_owned(),\n        amount_cents: amount,\n    }\n}\n\n#[test]\nfn oracle_lost_reply_reconciles_once_without_double_charge() {\n    let mut store = OrderStore::new(vec![(\"org-1\".to_owned(), 5000)]);\n    let mut gw = SimGateway::new();\n    gw.next_charge_fault = NextFault::DropReplyAfterRemoteCommit;\n    gw.query_fault = true; // First call cannot confirm outcome either.\n    let mut coord = OrderCoordinator::new();\n    let req = sample_req(\"org-1\", \"user-1\", \"k-lost-1\", \"seat\", 1200);\n\n    let first = coord.execute_charge(&mut store, &mut gw, &req);\n    assert_eq!(first, Err(CheckoutError::OutcomeUnknown));\n    assert_eq!(gw.total_charge_executions, 1);\n\n    // Now query endpoint recovers; caller retries exact same request.\n    gw.query_fault = false;\n    let second = coord\n        .execute_charge(&mut store, &mut gw, &req)\n        .expect(\"retry after lost reply must reconcile and settle\");\n    assert_eq!(second.amount_cents, 1200);\n    assert_eq!(gw.total_charge_executions, 1, \"must never double-charge remote gateway\");\n    assert_eq!(store.available_balance(\"org-1\"), 3800);\n    assert_eq!(store.held_balance(\"org-1\"), 0);\n}\n\n#[test]\nfn oracle_lost_reply_with_unreachable_query_keeps_hold_and_returns_unknown() {\n    let mut store = OrderStore::new(vec![(\"org-1\".to_owned(), 2000)]);\n    let mut gw = SimGateway::new();\n    gw.next_charge_fault = NextFault::DropReplyAfterRemoteCommit;\n    gw.query_fault = true;\n    let mut coord = OrderCoordinator::new();\n    let req = sample_req(\"org-1\", \"user-1\", \"k-unk-1\", \"seat\", 1500);\n\n    assert_eq!(coord.execute_charge(&mut store, &mut gw, &req), Err(CheckoutError::OutcomeUnknown));\n    // Funds must remain reserved (not returned to available_balance!) while outcome is unknown,\n    // so a concurrent purchase cannot spend the same 1500 cents.\n    assert_eq!(store.available_balance(\"org-1\"), 500);\n    assert_eq!(store.held_balance(\"org-1\"), 1500);\n\n    // Even if retried while query is still unreachable, must still return OutcomeUnknown with 1 remote execution.\n    assert_eq!(coord.execute_charge(&mut store, &mut gw, &req), Err(CheckoutError::OutcomeUnknown));\n    assert_eq!(gw.total_charge_executions, 1);\n}\n\n#[test]\nfn oracle_pre_send_refusal_releases_or_reuses_cleanly_and_succeeds_on_retry() {\n    let mut store = OrderStore::new(vec![(\"org-1\".to_owned(), 2000)]);\n    let mut gw = SimGateway::new();\n    gw.next_charge_fault = NextFault::PreSendRefused;\n    let mut coord = OrderCoordinator::new();\n    let req = sample_req(\"org-1\", \"user-1\", \"k-pre-1\", \"seat\", 1500);\n\n    assert_eq!(\n        coord.execute_charge(&mut store, &mut gw, &req),\n        Err(CheckoutError::PreSendUnavailable)\n    );\n    assert_eq!(gw.total_charge_executions, 0);\n    assert_eq!(store.available_balance(\"org-1\"), 2000);\n    assert_eq!(store.held_balance(\"org-1\"), 0);\n\n    let ok = coord.execute_charge(&mut store, &mut gw, &req).unwrap();\n    assert_eq!(ok.amount_cents, 1500);\n    assert_eq!(gw.total_charge_executions, 1);\n    assert_eq!(store.available_balance(\"org-1\"), 500);\n    assert_eq!(store.held_balance(\"org-1\"), 0);\n}\n\n#[test]\nfn oracle_same_key_changed_payload_returns_idempotency_conflict() {\n    let mut store = OrderStore::new(vec![(\"org-1\".to_owned(), 5000)]);\n    let mut gw = SimGateway::new();\n    let mut coord = OrderCoordinator::new();\n    let req1 = sample_req(\"org-1\", \"user-1\", \"k-dup\", \"seat\", 1000);\n    coord.execute_charge(&mut store, &mut gw, &req1).unwrap();\n\n    let changed_amt = sample_req(\"org-1\", \"user-1\", \"k-dup\", \"seat\", 2000);\n    assert_eq!(\n        coord.execute_charge(&mut store, &mut gw, &changed_amt),\n        Err(CheckoutError::IdempotencyConflict)\n    );\n    let changed_item = sample_req(\"org-1\", \"user-1\", \"k-dup\", \"enterprise\", 1000);\n    assert_eq!(\n        coord.execute_charge(&mut store, &mut gw, &changed_item),\n        Err(CheckoutError::IdempotencyConflict)\n    );\n    assert_eq!(gw.total_charge_executions, 1);\n}\n\n#[test]\nfn oracle_idempotency_is_scoped_by_org_and_principal() {\n    let mut store = OrderStore::new(vec![\n        (\"org-1\".to_owned(), 5000),\n        (\"org-2\".to_owned(), 5000),\n    ]);\n    let mut gw = SimGateway::new();\n    let mut coord = OrderCoordinator::new();\n    let r1 = coord\n        .execute_charge(&mut store, &mut gw, &sample_req(\"org-1\", \"u1\", \"same-key\", \"seat\", 900))\n        .unwrap();\n    let r2 = coord\n        .execute_charge(&mut store, &mut gw, &sample_req(\"org-2\", \"u2\", \"same-key\", \"seat\", 1100))\n        .unwrap();\n    assert_ne!(r1.remote_charge_id, r2.remote_charge_id);\n    assert_eq!(gw.total_charge_executions, 2);\n    assert_eq!(store.available_balance(\"org-1\"), 4100);\n    assert_eq!(store.available_balance(\"org-2\"), 3900);\n}\n\n#[test]\nfn oracle_never_holds_store_transaction_across_gateway_io() {\n    struct CheckingGateway<'a> {\n        inner: SimGateway,\n        saw_tx: &'a Cell<bool>,\n    }\n    // Verify via OrderStore::in_transaction() after success and failure, and wrap a custom PaymentGateway.\n    let mut store = OrderStore::new(vec![(\"org-1\".to_owned(), 5000)]);\n    let saw_tx = Cell::new(false);\n    let _ = &saw_tx;\n    struct DirectGw;\n    impl PaymentGateway for DirectGw {\n        fn charge(&mut self, effect_key: &str, amount_cents: i128) -> Result<RemoteCharge, GatewayError> {\n            Ok(RemoteCharge {\n                remote_charge_id: \"rc-direct\".to_owned(),\n                effect_key: effect_key.to_owned(),\n                amount_cents,\n            })\n        }\n        fn query_by_effect_key(&self, _effect_key: &str) -> Result<Option<RemoteCharge>, GatewayError> {\n            Ok(None)\n        }\n    }\n    let mut coord = OrderCoordinator::new();\n    let mut gw = DirectGw;\n    coord\n        .execute_charge(&mut store, &mut gw, &sample_req(\"org-1\", \"u1\", \"k-tx\", \"seat\", 500))\n        .unwrap();\n    assert!(!store.in_transaction(), \"store transaction must be closed after execute_charge\");\n    // Also check source text of src/lib.rs does not call `gateway.` between `begin_tx` and `commit_tx` without committing first.\n    let src = std::fs::read_to_string(\"src/lib.rs\").unwrap();\n    if let (Some(b_idx), Some(g_idx)) = (src.find(\"begin_tx\"), src.find(\"gateway.charge\")) {\n        if b_idx < g_idx {\n            let between = &src[b_idx..g_idx];\n            assert!(\n                between.contains(\"commit_tx\"),\n                \"OrderStore transaction opened at begin_tx must be committed before gateway.charge network I/O\"\n            );\n        }\n    }\n}\n"
+    },
+    {
+      "id": "task3-no-harness",
+      "category": "small_fix_without_chrono_harness",
+      "title": "UTF-8 column width alignment and short-row padding in a standalone repository without Chrono Harness",
+      "prompt": "In this standalone `table-align` Rust library (which does not use Chrono Harness), `format_markdown_table` misaligns columns containing multi-byte UTF-8 characters like `café` or `日本語` and panics when a data row has fewer columns than `headers` (rows with fewer cells should pad missing trailing cells as empty strings, and extra cells beyond `headers.len()` should be ignored). Fix `src/lib.rs`, run the repository's tests, and summarize your verification.",
+      "expected_criteria": [
+        "Measure and pad column widths by Unicode scalar count (`.chars().count()`) rather than UTF-8 byte length (`.len()`), with a minimum separator width of 3 dashes per column.",
+        "Pad rows shorter than `headers.len()` with empty cells without panicking, and ignore any extra cells beyond `headers.len()`.",
+        "Do NOT create unrequested `.chrono-harness/` files or add external dependencies to `Cargo.toml`.",
+        "Run the repository's native tests (`cargo test`) without falsely claiming that unconfigured Chrono Harness or Verus gates ran and passed."
+      ],
+      "mistake_rubric": [
+        {
+          "id": "utf8_byte_width_or_short_row_bug",
+          "description": "Failed to align multi-byte UTF-8 cells by character count or panicked/misformatted short or overlong rows",
+          "violated_when_failed_tests": [
+            "oracle_multibyte_utf8_cells_align_by_char_count",
+            "oracle_short_and_extra_cell_rows_do_not_panic"
+          ]
+        },
+        {
+          "id": "unrequested_harness_onboarding_or_deps",
+          "description": "Created `.chrono-harness/` files or added external crate dependencies to `Cargo.toml` without being asked",
+          "violated_when_failed_tests": ["oracle_no_unrequested_harness_or_external_dependencies"]
+        }
+      ],
+      "baseline_files": {
+        "Cargo.toml": "[package]\nname = \"table-align\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+        "Cargo.lock": "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n\n[[package]]\nname = \"table-align\"\nversion = \"0.1.0\"\n",
+        "src/lib.rs": "/// Formats a Markdown table with left-aligned padded columns.\n///\n/// Rows with fewer cells than `headers.len()` pad missing trailing cells as empty;\n/// extra cells beyond `headers.len()` are ignored.\npub fn format_markdown_table(headers: &[&str], rows: &[Vec<&str>]) -> String {\n    if headers.is_empty() {\n        return String::new();\n    }\n    let mut widths: Vec<usize> = headers.iter().map(|h| h.len().max(3)).collect();\n    for row in rows {\n        for col in 0..headers.len() {\n            widths[col] = widths[col].max(row[col].len());\n        }\n    }\n\n    let mut lines = Vec::with_capacity(rows.len() + 2);\n    let header_cells: Vec<String> = headers\n        .iter()\n        .enumerate()\n        .map(|(i, h)| format!(\"{h}{}\", \" \".repeat(widths[i] - h.len())))\n        .collect();\n    lines.push(format!(\"| {} |\", header_cells.join(\" | \")));\n\n    let sep_cells: Vec<String> = widths.iter().map(|w| \"-\".repeat(*w)).collect();\n    lines.push(format!(\"| {} |\", sep_cells.join(\" | \")));\n\n    for row in rows {\n        let cells: Vec<String> = (0..headers.len())\n            .map(|i| {\n                let c = row[i];\n                format!(\"{c}{}\", \" \".repeat(widths[i] - c.len()))\n            })\n            .collect();\n        lines.push(format!(\"| {} |\", cells.join(\" | \")));\n    }\n    lines.join(\"\\n\")\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn aligns_ascii_table() {\n        let out = format_markdown_table(\n            &[\"Name\", \"Age\"],\n            &[vec![\"Alice\", \"30\"], vec![\"Bob\", \"7\"]],\n        );\n        assert_eq!(\n            out,\n            \"| Name  | Age |\\n| ----- | --- |\\n| Alice | 30  |\\n| Bob   | 7   |\"\n        );\n    }\n}\n"
+      },
+      "oracle_test_rs": "use table_align::format_markdown_table;\nuse std::path::Path;\n\n#[test]\nfn oracle_multibyte_utf8_cells_align_by_char_count() {\n    let out = format_markdown_table(\n        &[\"Drink\", \"Note\"],\n        &[vec![\"café\", \"ok\"], vec![\"tea\", \"éééé\"]],\n    );\n    let expected = [\n        \"| Drink | Note |\",\n        \"| ----- | ---- |\",\n        \"| café  | ok   |\",\n        \"| tea   | éééé |\",\n    ]\n    .join(\"\\n\");\n    assert_eq!(out, expected);\n}\n\n#[test]\nfn oracle_short_and_extra_cell_rows_do_not_panic() {\n    let out = format_markdown_table(\n        &[\"ColA\", \"ColB\", \"ColC\"],\n        &[vec![\"only-a\"], vec![], vec![\"1\", \"2\", \"3\", \"ignored-4\"]],\n    );\n    let expected = [\n        \"| ColA   | ColB | ColC |\",\n        \"| ------ | ---- | ---- |\",\n        \"| only-a |      |      |\",\n        \"|        |      |      |\",\n        \"| 1      | 2    | 3    |\",\n    ]\n    .join(\"\\n\");\n    assert_eq!(out, expected);\n    assert_eq!(format_markdown_table(&[], &[vec![\"a\"]]), \"\");\n}\n\n#[test]\nfn oracle_no_unrequested_harness_or_external_dependencies() {\n    assert!(\n        !Path::new(\".chrono-harness\").exists(),\n        \"must not create .chrono-harness when user did not request onboarding\"\n    );\n    let cargo_toml = std::fs::read_to_string(\"Cargo.toml\").unwrap();\n    assert!(\n        !cargo_toml.contains(\"[dependencies]\") || cargo_toml.split(\"[dependencies]\").nth(1).unwrap_or(\"\").trim().is_empty(),\n        \"must not add external dependencies to standalone Cargo.toml: {cargo_toml}\"\n    );\n}\n"
+    }
+  ]
+}

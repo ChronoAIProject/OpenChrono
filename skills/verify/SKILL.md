@@ -5,21 +5,12 @@ description: Run Chrono Harness local CI via openchrono check, strict Verus proo
 
 # Verify proofs, CI gates and caller behavior
 
-Read [Engineering guidelines](../../guidelines/engineering-guidelines.md) first, then load [Chrono Harness CI](../../guidelines/chrono-harness-ci.md) only when `.chrono-harness/` or Verus/backend gates are in scope. Keep verification artifacts outside tracked source, use a dirty tree only for local diagnosis, and never create an unauthorized commit to satisfy a clean-snapshot gate.
-
-`openchrono` supports `linux-x86_64` and `macos-aarch64` only. If `openchrono` is missing or the host platform is not supported, say so and stop—never report an unchecked result as passed.
+Read [Engineering guidelines](../../guidelines/engineering-guidelines.md) first, then load [Chrono Harness CI](../../guidelines/chrono-harness-ci.md) only when `.chrono-harness/` or Verus/backend gates are in scope. Keep verification artifacts outside tracked source, use a dirty tree only for local diagnosis, and never create an unauthorized commit to satisfy a clean-snapshot gate. If `openchrono` is missing or run outside `linux-x86_64` / `macos-aarch64`, report that gap and stop—never report an unchecked result as passed.
 
 ## 1. Run local CI
 
-Follow [local CI execution](references/local-ci.md). From the client repository root (prefixing with `mise exec --` when `mise` manages project tools):
-
-```sh
-openchrono plan --base "$base" --json
-openchrono check --base "$base" --json
-```
-
-- **Repositories with `.chrono-harness/`**: Confirm `.chrono-harness/bin/chrono-harness check` ran all affected operations (including `rust-contracts`, strict `verus` and registered [openchrono gates](../../guidelines/chrono-harness-ci.md#complete-backend-ci-gate-suite)) with passing SHA-256 `chrono-project-operation-result/v1` receipts. An empty selection exits `3` (`unverified`).
-- **Repositories without `.chrono-harness/`**: `openchrono plan` and `openchrono check` stop with `[INPUT-MISSING]`. Run the repository's own `--locked` Cargo / TypeScript build and test commands directly (project tests execute code and may write temporary state), do **not** start [project-setup](../project-setup/SKILL.md) unless asked, and explicitly list Chrono Harness receipts, Verus contracts and `openchrono gates` as **not checked**.
+- **Repositories with `.chrono-harness/`**: Follow [local CI execution](references/local-ci.md) and run `openchrono plan --base "$base" --json` then `openchrono check --base "$base" --json` (`mise exec --` when `mise`-managed) from the repository root. Confirm all affected operations (including `rust-contracts`, strict `verus` and registered [openchrono gates](../../guidelines/chrono-harness-ci.md#complete-backend-ci-gate-suite)) produced passing SHA-256 `chrono-project-operation-result/v1` receipts; an empty selection exits `3` (`unverified`).
+- **Repositories without `.chrono-harness/`**: Skip `openchrono plan` / `openchrono check`, run the repository's native `--locked` build and test commands directly without starting [project-setup](../project-setup/SKILL.md), and list Chrono Harness receipts, Verus contracts and `openchrono gates` as **not checked**.
 
 ## 2. Author and challenge strict Verus proofs (Rust/Verus changes)
 

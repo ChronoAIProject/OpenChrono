@@ -30,3 +30,7 @@ path = "tests/local_ci.rs"
 [[test]]
 name = "kit_and_subcommands"
 path = "tests/kit_and_subcommands.rs"
+
+[[test]]
+name = "plugin_eval"
+path = "tests/plugin_eval.rs"

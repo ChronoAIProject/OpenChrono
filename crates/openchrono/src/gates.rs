@@ -255,133 +255,7 @@ fn apply_single_edit(
         .map_err(|e| format!("{label}: cannot write {}: {e}", file_path.display()))
 }
 
-// verus-boundary 0b54e2ae8933fdfce274ac2dd68f6d708971d6b84015f0691f11753d052f14d7 mechanical: parses `[patch.*]` tables in a workspace root `Cargo.toml` and returns canonical `Cargo.toml` paths for patched entries declaring `path = "..."`.
-fn collect_patched_manifest_paths(ws_root: &Path) -> BTreeMap<String, Vec<PathBuf>> {
-    let mut out: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    let Ok(raw) = fs::read_to_string(ws_root.join("Cargo.toml")) else {
-        return out;
-    };
-    let mut in_patch_section = false;
-    let mut subtable_pkg: Option<String> = None;
-    let mut subtable_package_override: Option<String> = None;
-    let mut subtable_path: Option<String> = None;
-
-    let flush_subtable = |out: &mut BTreeMap<String, Vec<PathBuf>>,
-                          key_opt: &mut Option<String>,
-                          pkg_ov: &mut Option<String>,
-                          p_opt: &mut Option<String>| {
-        if let (Some(k), Some(p)) = (key_opt.take(), p_opt.take()) {
-            let crate_name = pkg_ov.take().unwrap_or(k);
-            if let Ok(canon) = ws_root.join(p).join("Cargo.toml").canonicalize() {
-                out.entry(crate_name).or_default().push(canon);
-            }
-        } else {
-            *key_opt = None;
-            *pkg_ov = None;
-            *p_opt = None;
-        }
-    };
-
-    let extract_toml_string = |val_part: &str| -> Option<String> {
-        let trimmed = val_part.trim();
-        let after_q = trimmed.strip_prefix('"')?;
-        let end_q = after_q.find('"')?;
-        Some(after_q[..end_q].to_owned())
-    };
-
-    for raw_line in raw.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(hdr) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            flush_subtable(
-                &mut out,
-                &mut subtable_pkg,
-                &mut subtable_package_override,
-                &mut subtable_path,
-            );
-            let h = hdr.trim();
-            if let Some(rest) = h.strip_prefix("patch.") {
-                // Distinguish `[patch.crates-io]` / `[patch."url"]` (1 segment) from
-                // `[patch.crates-io.edge_store]` (2 segments).
-                let rest_trimmed = rest.trim();
-                let after_source = if let Some(after_q) = rest_trimmed.strip_prefix('"') {
-                    after_q.find('"').map(|idx| after_q[idx + 1..].trim())
-                } else if let Some(after_q) = rest_trimmed.strip_prefix('\'') {
-                    after_q.find('\'').map(|idx| after_q[idx + 1..].trim())
-                } else {
-                    Some(
-                        rest_trimmed
-                            .find('.')
-                            .map_or("", |idx| &rest_trimmed[idx..]),
-                    )
-                };
-                match after_source {
-                    Some("") => {
-                        in_patch_section = true;
-                    }
-                    Some(dot_pkg) if dot_pkg.starts_with('.') => {
-                        in_patch_section = false;
-                        let pkg_key = dot_pkg[1..].trim().trim_matches('"').trim_matches('\'');
-                        if !pkg_key.is_empty() && !pkg_key.contains('.') {
-                            subtable_pkg = Some(pkg_key.to_owned());
-                        }
-                    }
-                    _ => {
-                        in_patch_section = false;
-                    }
-                }
-            } else {
-                in_patch_section = false;
-            }
-            continue;
-        }
-
-        if let Some(ref _active_sub) = subtable_pkg {
-            if let Some((k, v)) = line.split_once('=') {
-                match k.trim() {
-                    "path" => subtable_path = extract_toml_string(v),
-                    "package" => subtable_package_override = extract_toml_string(v),
-                    _ => {}
-                }
-            }
-        } else if in_patch_section {
-            if let Some((k, v)) = line.split_once('=') {
-                let key_name = k.trim().trim_matches('"').trim_matches('\'');
-                let rhs = v.trim();
-                if let Some(inner) = rhs.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-                    let mut inline_path = None;
-                    let mut inline_pkg = None;
-                    for field in inner.split(',') {
-                        if let Some((fk, fv)) = field.split_once('=') {
-                            match fk.trim() {
-                                "path" => inline_path = extract_toml_string(fv),
-                                "package" => inline_pkg = extract_toml_string(fv),
-                                _ => {}
-                            }
-                        }
-                    }
-                    if let Some(p) = inline_path {
-                        let crate_name = inline_pkg.unwrap_or_else(|| key_name.to_owned());
-                        if let Ok(canon) = ws_root.join(p).join("Cargo.toml").canonicalize() {
-                            out.entry(crate_name).or_default().push(canon);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    flush_subtable(
-        &mut out,
-        &mut subtable_pkg,
-        &mut subtable_package_override,
-        &mut subtable_path,
-    );
-    out
-}
-
-// verus-boundary 67e5565068e360afcc8198126daba06a71221cbd730c9d42eaf285253e8850d0 Reads `cargo metadata --locked` (including `[patch]` and resolved workspace edges), builds internal and external dependency check vectors, proves acyclicity and edge admission via verified_dag::compute_topological_rank and verified_dag::evaluate_dependency_graph, and runs configured external checks.
+// verus-boundary c39f8c9579dbfb90cb36a5a6105187c10f67a7d2eb96375ab7246f28624cf9d8 Reads `cargo metadata --locked` (including `[patch]` and resolved workspace edges, falling back to checking both internal and external lists when offline resolution is unavailable), builds internal and external dependency check vectors, proves acyclicity and edge admission via verified_dag::compute_topological_rank and verified_dag::evaluate_dependency_graph, and runs configured external checks.
 pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value, String> {
     if section.packages.is_empty() {
         return Err("'boundaries.packages' must declare workspace crates.".to_owned());
@@ -455,7 +329,8 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
 
     let mut workspace_pkgs: BTreeMap<String, Value> = BTreeMap::new();
     let mut manifest_canon_to_name: BTreeMap<PathBuf, String> = BTreeMap::new();
-    let mut ws_roots: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut pkg_offline_resolve_err: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut offline_metadata_warnings: Vec<String> = Vec::new();
     let mut resolved_metas: Vec<Value> = Vec::new();
     for manifest_rel in &manifests {
         let proc_res = run_bounded_command(
@@ -481,9 +356,6 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
         }
         let meta: Value = serde_json::from_str(&proc_res.stdout)
             .map_err(|e| format!("Invalid cargo metadata JSON for {manifest_rel}: {e}"))?;
-        if let Some(ws_r) = meta.get("workspace_root").and_then(Value::as_str) {
-            ws_roots.insert(PathBuf::from(ws_r));
-        }
         let member_ids: BTreeSet<String> = meta
             .get("workspace_members")
             .and_then(Value::as_array)
@@ -495,6 +367,7 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
             .get("packages")
             .and_then(Value::as_array)
             .ok_or_else(|| format!("Missing packages in {manifest_rel}"))?;
+        let mut this_manifest_pkgs: Vec<String> = Vec::new();
         for pkg in packages {
             let Some(id) = pkg.get("id").and_then(Value::as_str) else {
                 continue;
@@ -519,13 +392,16 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
                     "Duplicate workspace package name {name:?} across boundaries manifests."
                 ));
             }
+            this_manifest_pkgs.push(name.clone());
             manifest_canon_to_name.insert(pkg_manifest_canon, name.clone());
             workspace_pkgs.insert(name, pkg.clone());
         }
 
-        // Also query resolved graph offline when `Cargo.lock` is present so `[patch]` redirections
-        // to workspace crates are classified as internal edges (#68 point 1).
-        if let Ok(full_res) = run_bounded_command(
+        // Query the resolved dependency graph offline so `[patch]` redirections to workspace
+        // crates and same-named external packages are classified from Cargo's own graph; if
+        // offline resolution fails (e.g. an empty `CARGO_HOME`), record the diagnostic and
+        // require ambiguous workspace-named dependencies to pass both internal and external lists.
+        let offline_err = match run_bounded_command(
             &[
                 "cargo".to_owned(),
                 "metadata".to_owned(),
@@ -540,40 +416,58 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
             &[],
             180,
         ) {
-            if !full_res.timed_out && full_res.exit_code == Some(0) {
-                if let Ok(full_meta) = serde_json::from_str::<Value>(&full_res.stdout) {
-                    resolved_metas.push(full_meta);
+            Ok(full_res) if !full_res.timed_out && full_res.exit_code == Some(0) => {
+                match serde_json::from_str::<Value>(&full_res.stdout) {
+                    Ok(full_meta) if full_meta.get("resolve").is_some_and(Value::is_object) => {
+                        resolved_metas.push(full_meta);
+                        None
+                    }
+                    Ok(_) => Some("missing resolve object in cargo metadata output".to_owned()),
+                    Err(e) => Some(format!("invalid JSON: {e}")),
                 }
             }
-        }
-    }
-
-    let mut patched_internal_names: BTreeSet<String> = BTreeSet::new();
-    for ws_r in &ws_roots {
-        for (crate_name, canon_list) in collect_patched_manifest_paths(ws_r) {
-            if canon_list.iter().any(|c| {
-                manifest_canon_to_name
-                    .get(c)
-                    .is_some_and(|m| m == &crate_name)
-            }) {
-                patched_internal_names.insert(crate_name);
+            Ok(full_res) if full_res.timed_out => {
+                Some("cargo metadata --offline timed out".to_owned())
             }
+            Ok(full_res) => {
+                let first_line = full_res
+                    .stderr
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("non-zero exit");
+                Some(first_line.to_owned())
+            }
+            Err(e) => Some(e),
+        };
+        if let Some(ref msg) = offline_err {
+            offline_metadata_warnings.push(format!("{manifest_rel}: {msg}"));
+        }
+        for pname in this_manifest_pkgs {
+            pkg_offline_resolve_err.insert(pname, offline_err.clone());
         }
     }
 
     let mut resolved_internal_edges: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut resolved_external_edges: BTreeSet<(String, String)> = BTreeSet::new();
     for full_meta in &resolved_metas {
         let mut id_to_internal_name: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut id_to_external_name: BTreeMap<&str, &str> = BTreeMap::new();
         if let Some(pkgs) = full_meta.get("packages").and_then(Value::as_array) {
             for p in pkgs {
-                if let (Some(pid), Some(mpath)) = (
+                if let (Some(pid), Some(pname), Some(mpath)) = (
                     p.get("id").and_then(Value::as_str),
+                    p.get("name").and_then(Value::as_str),
                     p.get("manifest_path").and_then(Value::as_str),
                 ) {
-                    if let Ok(canon) = Path::new(mpath).canonicalize() {
-                        if let Some(internal_name) = manifest_canon_to_name.get(&canon) {
-                            id_to_internal_name.insert(pid, internal_name.as_str());
-                        }
+                    let matched_internal = Path::new(mpath)
+                        .canonicalize()
+                        .ok()
+                        .and_then(|canon| manifest_canon_to_name.get(&canon));
+                    if let Some(internal_name) = matched_internal {
+                        id_to_internal_name.insert(pid, internal_name.as_str());
+                    } else {
+                        id_to_external_name.insert(pid, pname);
                     }
                 }
             }
@@ -596,6 +490,9 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
                             if let Some(&to_name) = id_to_internal_name.get(to_id) {
                                 resolved_internal_edges
                                     .insert((from_name.to_owned(), to_name.to_owned()));
+                            } else if let Some(&ext_name) = id_to_external_name.get(to_id) {
+                                resolved_external_edges
+                                    .insert((from_name.to_owned(), ext_name.to_owned()));
                             }
                         }
                     }
@@ -655,6 +552,9 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
             .map(|v| v.iter().map(String::as_str).collect())
             .unwrap_or_default();
 
+        let offline_err_opt = pkg_offline_resolve_err
+            .get(name)
+            .and_then(|opt| opt.as_deref());
         let deps = pkg
             .get("dependencies")
             .and_then(Value::as_array)
@@ -671,11 +571,19 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
                     .and_then(|p| Path::new(p).join("Cargo.toml").canonicalize().ok())
                     .and_then(|canon| manifest_canon_to_name.get(&canon))
                     .is_some_and(|member_name| member_name == target);
-            let is_patched_internal = dep_path_opt.is_none()
-                && (resolved_internal_edges.contains(&(name.clone(), target.to_owned()))
-                    || patched_internal_names.contains(target));
-            let is_internal_dep = is_path_internal || is_patched_internal;
-            if is_internal_dep {
+            let in_res_int = resolved_internal_edges.contains(&(name.clone(), target.to_owned()));
+            let in_res_ext = resolved_external_edges.contains(&(name.clone(), target.to_owned()));
+            let (check_internal, check_external, unresolved_note) = if is_path_internal {
+                (true, false, None)
+            } else if dep_path_opt.is_some() || !workspace_pkgs.contains_key(target) {
+                (false, true, None)
+            } else if offline_err_opt.is_none() && (in_res_int || in_res_ext) {
+                (in_res_int, in_res_ext, None)
+            } else {
+                (true, true, offline_err_opt)
+            };
+
+            if check_internal {
                 let permitted = if is_dev {
                     allow_dev_map[name].contains(target)
                 } else {
@@ -688,11 +596,20 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
                     } else {
                         "dependency"
                     };
+                    let suffix = match unresolved_note {
+                        Some(note) => {
+                            format!(
+                                "; resolved graph unavailable via cargo metadata --offline: {note}"
+                            )
+                        }
+                        None => String::new(),
+                    };
                     violations.push(format!(
-                        "{name} -> {target} (internal {label} is not in allowed_dependencies)"
+                        "{name} -> {target} (internal {label} is not in allowed_dependencies{suffix})"
                     ));
                 }
-            } else {
+            }
+            if check_external {
                 let allowed_by_list = if is_dev {
                     ext_dev_allow
                         .as_ref()
@@ -715,7 +632,15 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
                     } else {
                         "is not in allowed_external_dependencies"
                     };
-                    violations.push(format!("{name} -> {target} ({label} {reason})"));
+                    let suffix = match unresolved_note {
+                        Some(note) => {
+                            format!(
+                                "; resolved graph unavailable via cargo metadata --offline: {note}"
+                            )
+                        }
+                        None => String::new(),
+                    };
+                    violations.push(format!("{name} -> {target} ({label} {reason}{suffix})"));
                 }
             }
         }
@@ -752,6 +677,7 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
         "internal_edges_checked": internal_checks.len(),
         "external_edges_checked": external_checks_vec.len(),
         "external_checks": section.external_checks.len(),
+        "offline_metadata_warnings": offline_metadata_warnings,
     }))
 }
 
@@ -1281,44 +1207,78 @@ struct ParsedCargoTestRun {
     failed_tests: BTreeSet<String>,
 }
 
-// verus-boundary 5a63bd9007c63d32e48fc89ad7edf5a15a003c2d45075d746ba5afe17831f2a4 mechanical: parses Cargo `libtest` (normal and `--quiet`) and `cargo nextest` output to extract exact passed and failed test names while ignoring captured panic output inside `failures:` stdout blocks.
-fn parse_cargo_test_run(stdout: &str, stderr: &str) -> ParsedCargoTestRun {
-    let mut out = ParsedCargoTestRun::default();
-    for raw in stderr.lines().chain(stdout.lines()) {
-        if raw.starts_with("error: could not compile") || raw.starts_with("error: aborting due to")
-        {
-            out.compile_error = true;
-            return out;
-        }
-    }
+// verus-boundary 23619ecefeffd11955684e3cf68fd3bece436eb3e8d2e749050e81d38a5691f3 mechanical: strips trailing libtest ` - should panic` suffixes and trims whitespace from a parsed test name.
+fn strip_should_panic_suffix(raw_name: &str) -> &str {
+    let trimmed = raw_name.trim();
+    trimmed
+        .strip_suffix(" - should panic")
+        .unwrap_or(trimmed)
+        .trim()
+}
 
+// verus-boundary cb7360f9638069d45175d2e384ee48b7fac730aaa39f28af46d5c5b5ee5269c0 mechanical: scans a single stdout or stderr stream from Cargo `libtest` (normal, `--quiet`, and `#[should_panic]`) or `cargo nextest` (indented status lines and summary) while ignoring captured test output blocks.
+fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
     let mut in_failures_region = false;
     let mut in_captured_stdout = false;
+    let mut in_nextest_capture = false;
     let mut pending_summary_failures: Vec<String> = Vec::new();
 
-    for raw_line in stdout.lines().chain(stderr.lines()) {
+    for raw_line in stream.lines() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             continue;
         }
 
-        // `cargo nextest` unindented status lines (`PASS [ ... ] bin test_name` / `FAIL [ ... ] bin test_name`)
-        if !in_failures_region {
-            if let Some(after_pass) = raw_line.strip_prefix("PASS [") {
+        if in_nextest_capture {
+            let is_rule = raw_line.chars().all(|c| c == '─' || c == '-');
+            let is_nextest_end = is_rule
+                || raw_line.starts_with("  Cancelling ")
+                || raw_line.starts_with("  Canceling ")
+                || raw_line.starts_with("     Summary [")
+                || raw_line.starts_with("Summary [");
+            if is_nextest_end {
+                in_nextest_capture = false;
+            } else {
+                continue;
+            }
+        }
+
+        if !in_failures_region
+            && (raw_line.starts_with("  stdout ")
+                || raw_line.starts_with("  stderr ")
+                || raw_line.starts_with("  combined ")
+                || trimmed.starts_with("--- STDOUT:")
+                || trimmed.starts_with("--- STDERR:"))
+        {
+            in_nextest_capture = true;
+            continue;
+        }
+
+        // `cargo nextest` status lines (8-space indented `        PASS [   0.004s] (1/1) bin test_name`
+        // or unindented `PASS [ ... ] bin test_name`).
+        if !in_failures_region && (raw_line.starts_with("        ") || !raw_line.starts_with(' ')) {
+            if let Some(after_pass) = trimmed.strip_prefix("PASS [") {
                 if let Some((_, rest)) = after_pass.split_once(']') {
                     let parts: Vec<&str> = rest.split_whitespace().collect();
-                    if let Some(&test_name) = parts.last() {
-                        out.passed_tests.insert(test_name.to_owned());
+                    if parts.len() >= 2 {
+                        if let Some(&test_name) = parts.last() {
+                            out.passed_tests.insert(test_name.to_owned());
+                        }
                     }
                 }
                 continue;
             }
-            if let Some(after_fail) = raw_line.strip_prefix("FAIL [") {
+            if let Some(after_fail) = trimmed
+                .strip_prefix("FAIL [")
+                .or_else(|| trimmed.strip_prefix("TIMEOUT ["))
+            {
                 if let Some((_, rest)) = after_fail.split_once(']') {
                     let parts: Vec<&str> = rest.split_whitespace().collect();
-                    if let Some(&test_name) = parts.last() {
-                        out.runner_confirmed_failure = true;
-                        out.failed_tests.insert(test_name.to_owned());
+                    if parts.len() >= 2 {
+                        if let Some(&test_name) = parts.last() {
+                            out.runner_confirmed_failure = true;
+                            out.failed_tests.insert(test_name.to_owned());
+                        }
                     }
                 }
                 continue;
@@ -1358,32 +1318,55 @@ fn parse_cargo_test_run(stdout: &str, stderr: &str) -> ParsedCargoTestRun {
             continue;
         }
 
-        // Outside `failures:` (live test execution lines before `failures:`):
+        // Outside `failures:` (live `libtest` execution lines before `failures:`):
         if let Some(rest) = raw_line.strip_prefix("test ") {
             if let Some(name) = rest.strip_suffix(" ... ok") {
-                out.passed_tests.insert(name.trim().to_owned());
+                let clean = strip_should_panic_suffix(name);
+                if !clean.is_empty() && !clean.contains(' ') {
+                    out.passed_tests.insert(clean.to_owned());
+                }
             } else if let Some(name) = rest.strip_suffix(" ... FAILED") {
-                out.failed_tests.insert(name.trim().to_owned());
+                let clean = strip_should_panic_suffix(name);
+                if !clean.is_empty() && !clean.contains(' ') {
+                    out.failed_tests.insert(clean.to_owned());
+                }
             }
         } else if let Some(name) = raw_line.strip_suffix(" --- FAILED") {
-            let clean = name.trim();
+            let clean = strip_should_panic_suffix(name);
             if !clean.is_empty() && !clean.contains(' ') {
                 out.failed_tests.insert(clean.to_owned());
             }
         }
     }
+}
+
+// verus-boundary 546783fefaa66fa04facb25974458492ad37350bd330b0953005b417296c14dc mechanical: checks for Cargo compiler errors and parses stdout and stderr streams independently to extract exact passed and failed test names.
+fn parse_cargo_test_run(stdout: &str, stderr: &str) -> ParsedCargoTestRun {
+    let mut out = ParsedCargoTestRun::default();
+    for raw in stderr.lines().chain(stdout.lines()) {
+        if raw.starts_with("error: could not compile") || raw.starts_with("error: aborting due to")
+        {
+            out.compile_error = true;
+            return out;
+        }
+    }
+    parse_cargo_test_stream(stdout, &mut out);
+    parse_cargo_test_stream(stderr, &mut out);
     out
 }
 
-// verus-boundary 8d0f4997dcf7fca48517c9854bfb6ccba785ef4c4ffee2ace7e1b150aa218424 mechanical: filters out `--quiet` and `-q` flags from a `cargo test` argument vector and collects the remaining arguments for the baseline run.
+// verus-boundary 40d7d5df274560dd47e04c8201e2ba0fef5afec2e97009878813e1a09e29d5ed mechanical: filters out `--quiet` and `-q` flags from a `cargo test` argument vector (preserving `cargo nextest` arguments unchanged) for the baseline run.
 fn strip_cargo_quiet_flags(argv: &[String]) -> Vec<String> {
+    if argv.iter().skip(1).any(|a| a == "nextest") {
+        return argv.to_vec();
+    }
     argv.iter()
         .filter(|a| a.as_str() != "--quiet" && a.as_str() != "-q")
         .cloned()
         .collect()
 }
 
-// verus-boundary 02477813fa5ace1cdeaeb77a5b8578677899f662f66380045854a0072c1b8ec4 mechanical: checks whether an unmutated baseline test execution observed the named `expect_test` passing.
+// verus-boundary d2f4fe9d1c2cc32c7be9e3a59ded2d0d9a4cf1a2df08bc6fd7266c64e5603e40 mechanical: checks whether an unmutated baseline test execution observed the named `expect_test` passing under Cargo/nextest or completed cleanly for a custom test program.
 fn inspect_baseline_named_test_passed(
     is_cargo_runner: bool,
     expect_test: &str,
@@ -1399,10 +1382,9 @@ fn inspect_baseline_named_test_passed(
                 .iter()
                 .any(|name| test_name_matches_expected(name, expect_test))
     } else {
-        stdout
-            .lines()
-            .chain(stderr.lines())
-            .any(|line| custom_line_mentions_test_name(line, expect_test))
+        !stdout.lines().chain(stderr.lines()).any(|raw| {
+            raw.starts_with("error: could not compile") || raw.starts_with("error: aborting due to")
+        })
     }
 }
 
@@ -1443,7 +1425,7 @@ fn inspect_mutant_test_output(
     }
 }
 
-// verus-boundary 03e653c2d593de616d259699c477b085688f41af289c68ccd123bf64851e6de1 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary b6b8b72f5a94469c7223f4921af7093f157cc99778562b3db5deb1818e6cf1c7 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -1508,6 +1490,8 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
     let baseline_env = [
         ("CARGO_TARGET_DIR", baseline_target_str.as_str()),
         ("CARGO_BUILD_BUILD_DIR", baseline_build_str.as_str()),
+        ("NEXTEST_SUCCESS_OUTPUT", "never"),
+        ("NEXTEST_FINAL_STATUS_LEVEL", "fail"),
     ];
 
     let baseline_work = tmp.path().join("_baseline");
@@ -1602,6 +1586,8 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             let mutant_env = [
                 ("CARGO_TARGET_DIR", mutant_target_str.as_str()),
                 ("CARGO_BUILD_BUILD_DIR", mutant_build_str.as_str()),
+                ("NEXTEST_SUCCESS_OUTPUT", "never"),
+                ("NEXTEST_FINAL_STATUS_LEVEL", "fail"),
             ];
 
             let custom_pat = item

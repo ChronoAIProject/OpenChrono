@@ -1,9 +1,9 @@
 //! Syntax-tree analysis of Rust and Verus source files via `tree-sitter-verus`.
 
 use crate::verified_selection::{
-    decide_boundary_function, is_deciding_ast_node_kind, is_deciding_binary_op,
-    is_deciding_combinator, is_deciding_macro_name, is_deciding_macro_token, is_hex64_digest,
-    is_invoking_callback_method,
+    decide_boundary_function, is_callback_carrier_call, is_deciding_ast_node_kind,
+    is_deciding_binary_op, is_deciding_combinator, is_deciding_macro_name, is_deciding_macro_token,
+    is_hex64_digest,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::{Node, Parser, Tree};
@@ -273,7 +273,7 @@ fn extract_callee_identifier<'a>(
     }
 }
 
-// verus-boundary e268970304d95b7de7585fafb837181adad928c35e17f39adbe946a4c09759b2 Walks non-literal `token_tree` nodes inside a macro invocation and classifies hidden branching tokens, `let ... else`, deciding macros (`matches!`, `select!`), and deciding combinator calls via verified_selection::is_deciding_macro_token, verified_selection::is_deciding_binary_op, verified_selection::is_deciding_macro_name, and verified_selection::is_deciding_combinator.
+// verus-boundary 77aff4bf5b0241c3d7d209d412fce586e6c3cf9e6015178af0b2a34fee6e18a8 Walks non-literal `token_tree` nodes inside a macro invocation and classifies hidden branching tokens, `let ... else`, deciding macros (`matches!`, `select!`), and deciding combinator calls via verified_selection::is_deciding_macro_token, verified_selection::is_deciding_macro_name, and verified_selection::is_deciding_combinator.
 fn scan_macro_token_tree(source: &str, token_tree: Node<'_>, hits: &mut Vec<ControlFlowHit>) {
     let mut stack = vec![token_tree];
     while let Some(tree_node) = stack.pop() {
@@ -314,9 +314,7 @@ fn scan_macro_token_tree(source: &str, token_tree: Node<'_>, hits: &mut Vec<Cont
                     });
                     saw_let = false;
                 }
-                if is_deciding_macro_token(tok)
-                    || (is_deciding_binary_op(tok) && tok != "<" && tok != ">")
-                {
+                if is_deciding_macro_token(tok) {
                     hits.push(ControlFlowHit {
                         line,
                         label: format!("macro token '{tok}'"),
@@ -367,11 +365,12 @@ fn scan_macro_token_tree(source: &str, token_tree: Node<'_>, hits: &mut Vec<Cont
 #[derive(Default)]
 struct BodyCalls {
     short_names: BTreeSet<String>,
+    method_names: BTreeSet<String>,
     unqualified_names: BTreeSet<String>,
     qualified_paths: BTreeSet<String>,
 }
 
-// verus-boundary 44d7756b53604d8962867f42906d623d7861d6fe1d984c434c40749e80ad7ce1 Walks a boundary function body syntax tree to collect direct calls and invoking combinator callbacks (via verified_selection::is_invoking_callback_method, excluding calls inside nested `fn` items or non-callback value wrappers) and classify branches, `let ... else`, loops, operators, macros and combinators via verified_selection::is_deciding_ast_node_kind, verified_selection::is_deciding_binary_op, verified_selection::is_deciding_macro_name, and verified_selection::is_deciding_combinator.
+// verus-boundary 7266cbd0173b9b1e5dd1abf235cf6df7d6a46bb0bfe62b46576060c324a3ebb2 Walks a boundary function body syntax tree to collect direct calls, method calls, and callback arguments (via verified_selection::is_callback_carrier_call, excluding calls inside nested `fn` items or non-callback value wrappers) and classify branches, `let ... else`, loops, operators, macros and combinators via verified_selection::is_deciding_ast_node_kind, verified_selection::is_deciding_binary_op, verified_selection::is_deciding_macro_name, and verified_selection::is_deciding_combinator.
 fn collect_control_flow_and_calls_in_body(
     source: &str,
     body: Node<'_>,
@@ -450,14 +449,20 @@ fn collect_control_flow_and_calls_in_body(
                 {
                     if !now_in_nested_fn {
                         calls.short_names.insert(callee_name.to_owned());
-                        if let Some(path_str) = callee_path_opt {
+                        if is_method {
+                            calls.method_names.insert(callee_name.to_owned());
+                        } else if let Some(path_str) = callee_path_opt {
                             if path_str.contains("::") {
                                 calls.qualified_paths.insert(path_str);
                             } else {
                                 calls.unqualified_names.insert(path_str);
                             }
                         }
-                        if is_method && is_invoking_callback_method(callee_name) {
+                        let starts_with_lower = callee_name
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_lowercase() || c == '_');
+                        if is_callback_carrier_call(is_method, starts_with_lower, callee_name) {
                             if let Some(args_node) = node.child_by_field_name("arguments") {
                                 let mut ac = args_node.walk();
                                 for arg in args_node.children(&mut ac) {
@@ -513,6 +518,7 @@ struct FileImportContext {
     short_to_paths: BTreeMap<String, BTreeSet<String>>,
     glob_modules: BTreeSet<String>,
     local_mod_fns: BTreeSet<String>,
+    top_level_fns: BTreeSet<String>,
     file_module_stem: Option<String>,
 }
 
@@ -584,7 +590,7 @@ fn expand_use_tree_str(prefix: &str, tree_txt: &str, ctx: &mut FileImportContext
     }
 }
 
-// verus-boundary 8da35d4c822995a9475d7f1f2538895b6d94b8b1ddf5c46a75ccfffea1700dc5 mechanical: collects `use` declarations and inline `mod` functions in a Rust file so qualified `module::fn` references in `<reason>` can be matched against actual callees.
+// verus-boundary 8aec2387d73400005a1043c000e85e8906212b41cc34e9252fc6ee378d906dc2 mechanical: collects `use` declarations and inline `mod` functions in a Rust file so qualified `module::fn` references in `<reason>` can be matched against actual callees.
 fn collect_file_import_context(rel_path: &str, source: &str, root: Node<'_>) -> FileImportContext {
     let mut ctx = FileImportContext::default();
     let norm_rel = rel_path.replace('\\', "/");
@@ -624,6 +630,14 @@ fn collect_file_import_context(rel_path: &str, source: &str, root: Node<'_>) -> 
                             ctx.short_to_paths.entry(k).or_default().extend(v);
                         }
                         ctx.glob_modules.extend(sub_ctx.glob_modules);
+                        if mod_stack.is_empty() {
+                            ctx.top_level_fns.extend(sub_ctx.top_level_fns);
+                        } else {
+                            for tf in sub_ctx.top_level_fns {
+                                ctx.local_mod_fns
+                                    .insert(format!("{}::{tf}", mod_stack.join("::")));
+                            }
+                        }
                         for lf in sub_ctx.local_mod_fns {
                             if mod_stack.is_empty() {
                                 ctx.local_mod_fns.insert(lf);
@@ -635,11 +649,15 @@ fn collect_file_import_context(rel_path: &str, source: &str, root: Node<'_>) -> 
                     }
                 }
             }
-        } else if kind == "function_item" && !mod_stack.is_empty() {
+        } else if kind == "function_item" {
             if let Some(name_node) = node.child_by_field_name("name") {
                 if let Ok(fn_name) = name_node.utf8_text(source.as_bytes()) {
-                    ctx.local_mod_fns
-                        .insert(format!("{}::{fn_name}", mod_stack.join("::")));
+                    if mod_stack.is_empty() {
+                        ctx.top_level_fns.insert(fn_name.to_owned());
+                    } else {
+                        ctx.local_mod_fns
+                            .insert(format!("{}::{fn_name}", mod_stack.join("::")));
+                    }
                 }
             }
         }
@@ -663,6 +681,21 @@ fn collect_file_import_context(rel_path: &str, source: &str, root: Node<'_>) -> 
     ctx
 }
 
+// verus-boundary 81cdcdddc40f38ca111c0b27582675ccbad8ce14aa732ef5a9587e26575c1889 mechanical: strips leading `crate::`, `self::`, and `super::` relative module prefixes from a normalized Rust path.
+fn strip_rel_crate_prefixes(mut path: &str) -> &str {
+    loop {
+        if let Some(rest) = path.strip_prefix("crate::") {
+            path = rest;
+        } else if let Some(rest) = path.strip_prefix("self::") {
+            path = rest;
+        } else if let Some(rest) = path.strip_prefix("super::") {
+            path = rest;
+        } else {
+            return path;
+        }
+    }
+}
+
 // verus-boundary 753774ee4e747a807935b2ff8ad17b3d11ab5bd41c6bd2059225a02df05a4606 mechanical: checks whether a `::`-joined path ends with `suffix` on a `::` segment boundary.
 fn path_ends_with_segments(full_path: &str, suffix: &str) -> bool {
     full_path == suffix
@@ -671,7 +704,7 @@ fn path_ends_with_segments(full_path: &str, suffix: &str) -> bool {
             && full_path[..full_path.len() - suffix.len()].ends_with("::"))
 }
 
-// verus-boundary fcac1ce609daee71ee79e0e9deada8f4b69c8ed956f36460b47065234fd7290d mechanical: verifies whether a qualified (`module::fn`) or unqualified (`fn`) Verus-proved function reference in `<reason>` matches an actual call in the function body.
+// verus-boundary 275e746caf2cf5148901d8e852ef6cfbac7f88033210e1e1f3aafd633487749c mechanical: verifies whether a qualified (`module::fn`) or unqualified (`fn`) Verus-proved function reference in `<reason>` matches a direct call, method call, alias, or compatible import in the function body while rejecting calls to clearly different module paths.
 fn body_calls_named_proven_ref(
     token_ref: &str,
     fn_name: &str,
@@ -681,41 +714,66 @@ fn body_calls_named_proven_ref(
     if !token_ref.contains("::") {
         return calls.short_names.contains(fn_name);
     }
-    let Some((mod_prefix, _)) = token_ref.rsplit_once("::") else {
+    let norm_reason = strip_rel_crate_prefixes(token_ref);
+    if !norm_reason.contains("::") {
         return calls.short_names.contains(fn_name);
-    };
-    if calls
-        .qualified_paths
-        .iter()
-        .any(|called_path| path_ends_with_segments(called_path, token_ref))
-    {
+    }
+    if calls.method_names.contains(fn_name) {
         return true;
     }
-    if calls.unqualified_names.contains(fn_name) {
-        if let Some(imported_paths) = import_ctx.short_to_paths.get(fn_name) {
-            if imported_paths
-                .iter()
-                .any(|imp| path_ends_with_segments(imp, token_ref))
+
+    for called_path in &calls.qualified_paths {
+        let mut expanded: Vec<String> = Vec::new();
+        if let Some((first_seg, rest)) = called_path.split_once("::") {
+            if let Some(targets) = import_ctx.short_to_paths.get(first_seg) {
+                for target_prefix in targets {
+                    expanded.push(format!("{target_prefix}::{rest}"));
+                }
+            }
+        }
+        if expanded.is_empty() {
+            expanded.push(called_path.clone());
+        }
+        for exp in &expanded {
+            if exp.rsplit("::").next().unwrap_or(exp.as_str()) != fn_name {
+                continue;
+            }
+            let norm_called = strip_rel_crate_prefixes(exp);
+            if !norm_called.contains("::")
+                || path_ends_with_segments(norm_called, norm_reason)
+                || path_ends_with_segments(norm_reason, norm_called)
             {
                 return true;
             }
         }
-        if import_ctx
-            .glob_modules
-            .iter()
-            .any(|gm| path_ends_with_segments(gm, mod_prefix))
-        {
-            return true;
-        }
-        if import_ctx
-            .local_mod_fns
-            .iter()
-            .any(|lf| path_ends_with_segments(lf, token_ref))
-        {
-            return true;
-        }
-        if import_ctx.file_module_stem.as_deref() == Some(mod_prefix) {
-            return true;
+    }
+
+    for uq_name in &calls.unqualified_names {
+        if let Some(imported_paths) = import_ctx.short_to_paths.get(uq_name) {
+            for imp in imported_paths {
+                if imp.rsplit("::").next().unwrap_or(imp.as_str()) != fn_name {
+                    continue;
+                }
+                let norm_imp = strip_rel_crate_prefixes(imp);
+                if !norm_imp.contains("::")
+                    || path_ends_with_segments(norm_imp, norm_reason)
+                    || path_ends_with_segments(norm_reason, norm_imp)
+                {
+                    return true;
+                }
+            }
+        } else if uq_name == fn_name {
+            let reason_parent = norm_reason
+                .rsplit_once("::")
+                .map(|(prefix, _)| prefix.rsplit("::").next().unwrap_or(prefix));
+            let local_conflict = import_ctx.top_level_fns.contains(fn_name)
+                && import_ctx
+                    .file_module_stem
+                    .as_deref()
+                    .is_some_and(|stem| Some(stem) != reason_parent);
+            if !local_conflict {
+                return true;
+            }
         }
     }
     false

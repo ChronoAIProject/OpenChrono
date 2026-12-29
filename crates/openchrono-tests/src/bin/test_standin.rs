@@ -100,6 +100,7 @@ fn run_direct_mode(flag: &str, rest: &[String]) -> ExitCode {
             let unmutated = fs::read_to_string("crates/adapter/src/lib.rs")
                 .is_ok_and(|s| s.contains("store.write_balance(account, remaining)"));
             if unmutated {
+                println!("test persists_verified_remainder ... ok");
                 return ExitCode::SUCCESS;
             }
             let exe = std::env::current_exe().expect("current_exe");

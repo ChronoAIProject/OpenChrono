@@ -11,7 +11,8 @@ use openchrono::verified_logs::{
     is_valid_declared_event_list, is_valid_declared_route_list, verify_log_accounting,
 };
 use openchrono::verified_mutants::{
-    MutantRunOutcome, ProofControlOutcome, is_mutant_killed, is_proof_control_verified,
+    MutantRunOutcome, ProofControlOutcome, admit_baseline_mutant_run, is_expected_test_name_match,
+    is_mutant_killed, is_proof_control_verified, pos_in_span,
 };
 use openchrono::verified_paths::{is_valid_relative_path, is_valid_safe_id};
 use openchrono::verified_platform::{
@@ -217,6 +218,13 @@ fn selection_and_boundary_decisions_reject_empty_checks_unlisted_files_and_unexp
 fn mutant_and_proof_control_verdicts_require_exact_target_failures() {
     assert!(is_mutant_killed(true, MutantRunOutcome::NamedTestFailed));
     assert!(!is_mutant_killed(false, MutantRunOutcome::NamedTestFailed));
+    assert!(admit_baseline_mutant_run(false, true, true));
+    assert!(!admit_baseline_mutant_run(true, true, true));
+    assert!(!admit_baseline_mutant_run(false, false, true));
+    assert!(!admit_baseline_mutant_run(false, true, false));
+    assert!(pos_in_span(3, 10, 3, 1, 3, 46));
+    assert!(!pos_in_span(3, 71, 3, 1, 3, 46));
+    assert!(pos_in_span(3, 71, 3, 47, 3, 91));
     for bad in [
         MutantRunOutcome::Passed,
         MutantRunOutcome::OtherTestFailed,
@@ -259,6 +267,25 @@ fn mutant_and_proof_control_verdicts_require_exact_target_failures() {
     ] {
         assert!(!is_proof_control_verified(true, true, bad, true));
     }
+
+    assert!(is_expected_test_name_match("target", "target"));
+    assert!(!is_expected_test_name_match("target::different", "target"));
+    assert!(is_expected_test_name_match(
+        "target::different",
+        "different"
+    ));
+    assert!(is_expected_test_name_match(
+        "target::different",
+        "target::different"
+    ));
+    assert!(!is_expected_test_name_match(
+        "other::different",
+        "target::different"
+    ));
+    assert!(!is_expected_test_name_match("épreuve", "é"));
+    assert!(is_expected_test_name_match("mod::épreuve", "épreuve"));
+    assert!(!is_expected_test_name_match("", "target"));
+    assert!(!is_expected_test_name_match("target", ""));
 }
 
 #[test]

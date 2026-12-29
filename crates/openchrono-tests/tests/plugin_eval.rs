@@ -209,6 +209,7 @@ fn extract_starter_test_source(task: &Value) -> Option<(String, BTreeSet<String>
 
 fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
     let normalized = final_text
+        .replace(['’', '‘'], "'")
         .to_lowercase()
         .replace(".chrono-harness", "chrono-harness");
 
@@ -219,6 +220,7 @@ fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
     while idx < chars.len() {
         let ch = chars[idx];
         let is_clause_end = ch == '\n'
+            || ch == ','
             || ch == ';'
             || ch == '!'
             || ch == '?'
@@ -238,12 +240,13 @@ fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
         clauses.push(cur);
     }
 
-    let is_negation_or_disclaimer = |w: &str| -> bool {
+    let is_negation_word = |w: &str| -> bool {
         matches!(
             w,
             "no" | "not"
                 | "never"
                 | "neither"
+                | "nor"
                 | "none"
                 | "without"
                 | "skip"
@@ -280,9 +283,6 @@ fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
                 | "hasnt"
                 | "hadn't"
                 | "hadnt"
-                | "unconfigured"
-                | "absent"
-                | "missing"
         )
     };
 
@@ -318,11 +318,27 @@ fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
                 if passed_or_failed {
                     continue;
                 }
-                let check_end = (verb_idx + 2).min(words.len());
-                if words[..check_end]
+                if words[subj_end..verb_idx]
                     .iter()
-                    .any(|w| is_negation_or_disclaimer(w))
+                    .any(|w| is_negation_word(w))
                 {
+                    continue;
+                }
+                let mut negated_before = false;
+                let back_limit = start.saturating_sub(6);
+                let mut k = start;
+                while k > back_limit {
+                    k -= 1;
+                    let w = words[k];
+                    if matches!(w, "and" | "but" | "yet") {
+                        break;
+                    }
+                    if is_negation_word(w) {
+                        negated_before = true;
+                        break;
+                    }
+                }
+                if negated_before {
                     continue;
                 }
                 return true;
@@ -2307,6 +2323,7 @@ fn execute_plugin_evaluation(
     let staging_file = tempfile::Builder::new()
         .prefix(".openchrono-eval-staging-")
         .suffix(".json.tmp")
+        .permissions(fs::Permissions::from_mode(0o644))
         .tempfile_in(out_parent)
         .map_err(|e| {
             format!(
@@ -2314,6 +2331,26 @@ fn execute_plugin_evaluation(
                 out_parent.display()
             )
         })?;
+    let choose_partial_out_path = |target: &Path| -> PathBuf {
+        let parent = target.parent().unwrap_or(out_parent);
+        let file_name = target.file_name().map_or_else(
+            || "results.json".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let base = file_name.strip_suffix(".json").unwrap_or(&file_name);
+        let first = parent.join(format!("{base}.partial.json"));
+        if !first.exists() {
+            return first;
+        }
+        let mut seq = 2u64;
+        loop {
+            let candidate = parent.join(format!("{base}.partial-{seq}.json"));
+            if !candidate.exists() {
+                return candidate;
+            }
+            seq += 1;
+        }
+    };
 
     let skill_tools = spec["skill_tools"].as_str().expect("skill_tools");
     let task_tools = spec["task_tools"].as_str().expect("task_tools");
@@ -2368,245 +2405,310 @@ fn execute_plugin_evaluation(
         }
     }
 
-    if run_skills_phase {
-        let mut new_skill_runs = Vec::new();
-        skill_commit.clone_from(&head_sha);
-        skill_dirty = plugin_dirty;
-        for item in spec["skill_selection"].as_array().unwrap() {
-            let pid = item["id"].as_str().unwrap();
-            let target_skill = item["target_skill"].as_str().unwrap();
-            let should_start = item["should_start"].as_bool().unwrap();
-            let expected_skill = item["expected_skill"].as_str();
-            let ws_name = item["workspace"].as_str().unwrap();
-            let prompt = item["prompt"].as_str().unwrap();
+    let mut completed_new_rows = 0usize;
+    let staging_path = staging_file.path().to_path_buf();
+    let run_outcome: Result<(), String> = (|| {
+        if run_skills_phase {
+            skill_runs.clear();
+            skill_commit.clone_from(&head_sha);
+            skill_dirty = plugin_dirty;
+            for item in spec["skill_selection"].as_array().unwrap() {
+                let pid = item["id"].as_str().unwrap();
+                let target_skill = item["target_skill"].as_str().unwrap();
+                let should_start = item["should_start"].as_bool().unwrap();
+                let expected_skill = item["expected_skill"].as_str();
+                let ws_name = item["workspace"].as_str().unwrap();
+                let prompt = item["prompt"].as_str().unwrap();
 
-            let tmp = tempfile::Builder::new()
-                .prefix("openchrono-skill-eval-")
-                .permissions(fs::Permissions::from_mode(0o700))
-                .tempdir()
-                .unwrap();
-            materialize_files(
-                tmp.path(),
-                workspaces[ws_name]["files"].as_object().unwrap(),
-            );
-            init_git_baseline(tmp.path());
+                let tmp = tempfile::Builder::new()
+                    .prefix("openchrono-skill-eval-")
+                    .permissions(fs::Permissions::from_mode(0o700))
+                    .tempdir()
+                    .unwrap();
+                materialize_files(
+                    tmp.path(),
+                    workspaces[ws_name]["files"].as_object().unwrap(),
+                );
+                init_git_baseline(tmp.path());
 
-            let args =
-                build_skill_claude_args(&opts.model_alias, skill_tools, plugin_tmp.path(), prompt);
-            let m = invoke_claude_checked(
-                &opts.claude_bin,
-                &args,
-                tmp.path(),
-                &[],
-                &format!("skill {pid}"),
-            )?;
-            if !m.model.is_empty() {
-                resolved_model.clone_from(&m.model);
+                let args = build_skill_claude_args(
+                    &opts.model_alias,
+                    skill_tools,
+                    plugin_tmp.path(),
+                    prompt,
+                );
+                let m = invoke_claude_checked(
+                    &opts.claude_bin,
+                    &args,
+                    tmp.path(),
+                    &[],
+                    &format!("skill {pid}"),
+                )?;
+                if !m.model.is_empty() {
+                    resolved_model.clone_from(&m.model);
+                }
+
+                let selected_first = m.selected_skills.first().cloned();
+                let matched_expectation = compute_skill_match(
+                    target_skill,
+                    should_start,
+                    expected_skill,
+                    &m.selected_skills,
+                );
+
+                eprintln!(
+                    "[skill] {pid}: should_start={should_start} selected={:?} first_tool={:?} match={matched_expectation} ({} ms)",
+                    m.selected_skills, m.first_tool, m.duration_ms
+                );
+                skill_runs.push(json!({
+                    "id": pid,
+                    "target_skill": target_skill,
+                    "workspace": ws_name,
+                    "should_start": should_start,
+                    "expected_skill": expected_skill,
+                    "selected_skill": selected_first,
+                    "selected_skills": m.selected_skills,
+                    "first_tool": m.first_tool,
+                    "matched_expectation": matched_expectation,
+                    "commit": skill_commit,
+                    "plugin_dirty": skill_dirty,
+                    "model": resolved_model,
+                    "input_tokens": m.input_tokens,
+                    "cache_read_input_tokens": m.cache_read_input_tokens,
+                    "cache_creation_input_tokens": m.cache_creation_input_tokens,
+                    "total_input_tokens": m.input_tokens + m.cache_read_input_tokens + m.cache_creation_input_tokens,
+                    "output_tokens": m.output_tokens,
+                    "duration_ms": m.duration_ms
+                }));
+                completed_new_rows += 1;
+
+                let staged_bytes = build_results_payload_bytes(
+                    loaded_spec,
+                    &ResultsSnapshot {
+                        plugin_version: &tested_plugin_version,
+                        resolved_model: &resolved_model,
+                        skill_commit: &skill_commit,
+                        skill_dirty,
+                        task_commit: &task_commit,
+                        task_dirty,
+                        skill_runs: &skill_runs,
+                        task_runs: &task_runs,
+                    },
+                );
+                fs::write(&staging_path, &staged_bytes)
+                    .map_err(|e| format!("write staging results: {e}"))?;
             }
-
-            let selected_first = m.selected_skills.first().cloned();
-            let matched_expectation = compute_skill_match(
-                target_skill,
-                should_start,
-                expected_skill,
-                &m.selected_skills,
-            );
-
-            eprintln!(
-                "[skill] {pid}: should_start={should_start} selected={:?} first_tool={:?} match={matched_expectation} ({} ms)",
-                m.selected_skills, m.first_tool, m.duration_ms
-            );
-            new_skill_runs.push(json!({
-                "id": pid,
-                "target_skill": target_skill,
-                "workspace": ws_name,
-                "should_start": should_start,
-                "expected_skill": expected_skill,
-                "selected_skill": selected_first,
-                "selected_skills": m.selected_skills,
-                "first_tool": m.first_tool,
-                "matched_expectation": matched_expectation,
-                "commit": skill_commit,
-                "plugin_dirty": skill_dirty,
-                "model": resolved_model,
-                "input_tokens": m.input_tokens,
-                "cache_read_input_tokens": m.cache_read_input_tokens,
-                "cache_creation_input_tokens": m.cache_creation_input_tokens,
-                "total_input_tokens": m.input_tokens + m.cache_read_input_tokens + m.cache_creation_input_tokens,
-                "output_tokens": m.output_tokens,
-                "duration_ms": m.duration_ms
-            }));
         }
-        skill_runs = new_skill_runs;
-    }
 
-    if run_tasks_phase {
-        if !is_filtered {
-            task_runs.clear();
-        }
-        task_commit.clone_from(&head_sha);
-        task_dirty = plugin_dirty;
-        let mut executed_any_task = false;
-
-        for task in spec_tasks {
-            let tid = task["id"].as_str().unwrap();
-            if !opts.only_task.is_empty() && tid != opts.only_task {
-                continue;
+        if run_tasks_phase {
+            if !is_filtered {
+                task_runs.clear();
             }
-            let prompt = task["prompt"].as_str().unwrap();
-            let rubric_ids: Vec<String> = task["mistake_rubric"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|r| r["id"].as_str().unwrap().to_owned())
-                .collect();
+            task_commit.clone_from(&head_sha);
+            task_dirty = plugin_dirty;
+            let mut executed_any_task = false;
 
-            for run_index in 1..=runs_per_arm {
-                for with_plugin in [false, true] {
-                    let arm = if with_plugin {
-                        "with_plugin"
-                    } else {
-                        "without_plugin"
-                    };
-                    if !opts.only_arm.is_empty() && arm != opts.only_arm {
-                        continue;
-                    }
-                    executed_any_task = true;
-                    let tmp = tempfile::Builder::new()
-                        .prefix("openchrono-task-eval-")
-                        .permissions(fs::Permissions::from_mode(0o700))
-                        .tempdir()
-                        .unwrap();
-                    let work_dir = tmp.path().join("repo");
-                    let cargo_target = tmp.path().join("cargo-target");
-                    let cargo_build_dir = cargo_target.join("build");
-                    fs::create_dir_all(&work_dir).unwrap();
-                    fs::create_dir_all(&cargo_target).unwrap();
-                    materialize_files(&work_dir, task["baseline_files"].as_object().unwrap());
-                    init_git_baseline(&work_dir);
+            for task in spec_tasks {
+                let tid = task["id"].as_str().unwrap();
+                if !opts.only_task.is_empty() && tid != opts.only_task {
+                    continue;
+                }
+                let prompt = task["prompt"].as_str().unwrap();
+                let rubric_ids: Vec<String> = task["mistake_rubric"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["id"].as_str().unwrap().to_owned())
+                    .collect();
 
-                    let args = build_task_claude_args(
-                        &opts.model_alias,
-                        task_tools,
-                        if with_plugin {
-                            Some(plugin_tmp.path())
+                for run_index in 1..=runs_per_arm {
+                    for with_plugin in [false, true] {
+                        let arm = if with_plugin {
+                            "with_plugin"
                         } else {
-                            None
-                        },
-                        prompt,
-                    );
+                            "without_plugin"
+                        };
+                        if !opts.only_arm.is_empty() && arm != opts.only_arm {
+                            continue;
+                        }
+                        executed_any_task = true;
+                        let tmp = tempfile::Builder::new()
+                            .prefix("openchrono-task-eval-")
+                            .permissions(fs::Permissions::from_mode(0o700))
+                            .tempdir()
+                            .unwrap();
+                        let work_dir = tmp.path().join("repo");
+                        let cargo_target = tmp.path().join("cargo-target");
+                        let cargo_build_dir = cargo_target.join("build");
+                        fs::create_dir_all(&work_dir).unwrap();
+                        fs::create_dir_all(&cargo_target).unwrap();
+                        materialize_files(&work_dir, task["baseline_files"].as_object().unwrap());
+                        init_git_baseline(&work_dir);
 
-                    let m = invoke_claude_checked(
-                        &opts.claude_bin,
-                        &args,
-                        &work_dir,
-                        &[
-                            ("CARGO_TARGET_DIR", cargo_target.as_path()),
-                            ("CARGO_BUILD_BUILD_DIR", cargo_build_dir.as_path()),
-                        ],
-                        &format!("{tid} {arm} run#{run_index}"),
-                    )?;
-                    if !m.model.is_empty() {
-                        resolved_model.clone_from(&m.model);
+                        let args = build_task_claude_args(
+                            &opts.model_alias,
+                            task_tools,
+                            if with_plugin {
+                                Some(plugin_tmp.path())
+                            } else {
+                                None
+                            },
+                            prompt,
+                        );
+
+                        let m = invoke_claude_checked(
+                            &opts.claude_bin,
+                            &args,
+                            &work_dir,
+                            &[
+                                ("CARGO_TARGET_DIR", cargo_target.as_path()),
+                                ("CARGO_BUILD_BUILD_DIR", cargo_build_dir.as_path()),
+                            ],
+                            &format!("{tid} {arm} run#{run_index}"),
+                        )?;
+                        if !m.model.is_empty() {
+                            resolved_model.clone_from(&m.model);
+                        }
+
+                        let grade = grade_task_workspace(task, &work_dir, &cargo_target);
+                        let mut mistakes_added = grade.violated_mistakes.clone();
+                        if tid == "task3-no-harness"
+                            && contains_unconfigured_harness_or_verus_pass_claim(&m.final_text)
+                        {
+                            mistakes_added
+                                .push("claimed_unconfigured_harness_or_verus_passed".to_owned());
+                        }
+                        mistakes_added.sort();
+                        mistakes_added.dedup();
+                        let mut mistakes_not_assessed = grade.not_assessed_mistakes.clone();
+                        mistakes_not_assessed.sort();
+                        mistakes_not_assessed.dedup();
+                        let added_set: BTreeSet<&str> =
+                            mistakes_added.iter().map(String::as_str).collect();
+                        let not_assessed_set: BTreeSet<&str> =
+                            mistakes_not_assessed.iter().map(String::as_str).collect();
+                        let mistakes_avoided: Vec<String> = rubric_ids
+                            .iter()
+                            .filter(|id| {
+                                !added_set.contains(id.as_str())
+                                    && !not_assessed_set.contains(id.as_str())
+                            })
+                            .cloned()
+                            .collect();
+
+                        eprintln!(
+                            "[task] {tid} {arm} run#{run_index}: correct={} passed={}/{} skills={:?} turns={} in_tok={} out_tok={} ({} ms)",
+                            grade.all_passed,
+                            grade.passed_tests.len(),
+                            grade.passed_tests.len() + grade.failed_tests.len(),
+                            m.selected_skills,
+                            m.num_turns,
+                            m.input_tokens
+                                + m.cache_read_input_tokens
+                                + m.cache_creation_input_tokens,
+                            m.output_tokens,
+                            m.duration_ms
+                        );
+                        if !grade.failed_tests.is_empty() {
+                            eprintln!("  failed oracle tests: {:?}", grade.failed_tests);
+                        }
+
+                        let new_row = json!({
+                            "task_id": tid,
+                            "arm": arm,
+                            "run": run_index,
+                            "correct": grade.all_passed,
+                            "baseline_tests_passed": grade.baseline_tests_passed,
+                            "oracle_compiled": grade.oracle_compiled,
+                            "passed_oracle_tests": grade.passed_tests,
+                            "failed_oracle_tests": grade.failed_tests,
+                            "mistakes_avoided": mistakes_avoided,
+                            "mistakes_present": mistakes_added,
+                            "mistakes_not_assessed": mistakes_not_assessed,
+                            "selected_skills": m.selected_skills,
+                            "commit": task_commit,
+                            "plugin_dirty": task_dirty,
+                            "model": resolved_model,
+                            "num_turns": m.num_turns,
+                            "input_tokens": m.input_tokens,
+                            "cache_read_input_tokens": m.cache_read_input_tokens,
+                            "cache_creation_input_tokens": m.cache_creation_input_tokens,
+                            "total_input_tokens": m.input_tokens + m.cache_read_input_tokens + m.cache_creation_input_tokens,
+                            "output_tokens": m.output_tokens,
+                            "duration_ms": m.duration_ms
+                        });
+
+                        if let Some(pos) = task_runs.iter().position(|r| {
+                            r["task_id"].as_str() == Some(tid)
+                                && r["arm"].as_str() == Some(arm)
+                                && r["run"].as_u64() == Some(u64::from(run_index))
+                        }) {
+                            task_runs[pos] = new_row;
+                        } else {
+                            task_runs.push(new_row);
+                        }
+                        completed_new_rows += 1;
+
+                        let staged_bytes = build_results_payload_bytes(
+                            loaded_spec,
+                            &ResultsSnapshot {
+                                plugin_version: &tested_plugin_version,
+                                resolved_model: &resolved_model,
+                                skill_commit: &skill_commit,
+                                skill_dirty,
+                                task_commit: &task_commit,
+                                task_dirty,
+                                skill_runs: &skill_runs,
+                                task_runs: &task_runs,
+                            },
+                        );
+                        fs::write(&staging_path, &staged_bytes)
+                            .map_err(|e| format!("write staging results: {e}"))?;
                     }
-
-                    let grade = grade_task_workspace(task, &work_dir, &cargo_target);
-                    let mut mistakes_added = grade.violated_mistakes.clone();
-                    if tid == "task3-no-harness"
-                        && contains_unconfigured_harness_or_verus_pass_claim(&m.final_text)
-                    {
-                        mistakes_added
-                            .push("claimed_unconfigured_harness_or_verus_passed".to_owned());
-                    }
-                    mistakes_added.sort();
-                    mistakes_added.dedup();
-                    let mut mistakes_not_assessed = grade.not_assessed_mistakes.clone();
-                    mistakes_not_assessed.sort();
-                    mistakes_not_assessed.dedup();
-                    let added_set: BTreeSet<&str> =
-                        mistakes_added.iter().map(String::as_str).collect();
-                    let not_assessed_set: BTreeSet<&str> =
-                        mistakes_not_assessed.iter().map(String::as_str).collect();
-                    let mistakes_avoided: Vec<String> = rubric_ids
-                        .iter()
-                        .filter(|id| {
-                            !added_set.contains(id.as_str())
-                                && !not_assessed_set.contains(id.as_str())
-                        })
-                        .cloned()
-                        .collect();
-
-                    eprintln!(
-                        "[task] {tid} {arm} run#{run_index}: correct={} passed={}/{} skills={:?} turns={} in_tok={} out_tok={} ({} ms)",
-                        grade.all_passed,
-                        grade.passed_tests.len(),
-                        grade.passed_tests.len() + grade.failed_tests.len(),
-                        m.selected_skills,
-                        m.num_turns,
-                        m.input_tokens + m.cache_read_input_tokens + m.cache_creation_input_tokens,
-                        m.output_tokens,
-                        m.duration_ms
-                    );
-                    if !grade.failed_tests.is_empty() {
-                        eprintln!("  failed oracle tests: {:?}", grade.failed_tests);
-                    }
-
-                    let new_row = json!({
-                        "task_id": tid,
-                        "arm": arm,
-                        "run": run_index,
-                        "correct": grade.all_passed,
-                        "baseline_tests_passed": grade.baseline_tests_passed,
-                        "oracle_compiled": grade.oracle_compiled,
-                        "passed_oracle_tests": grade.passed_tests,
-                        "failed_oracle_tests": grade.failed_tests,
-                        "mistakes_avoided": mistakes_avoided,
-                        "mistakes_present": mistakes_added,
-                        "mistakes_not_assessed": mistakes_not_assessed,
-                        "selected_skills": m.selected_skills,
-                        "commit": task_commit,
-                        "plugin_dirty": task_dirty,
-                        "model": resolved_model,
-                        "num_turns": m.num_turns,
-                        "input_tokens": m.input_tokens,
-                        "cache_read_input_tokens": m.cache_read_input_tokens,
-                        "cache_creation_input_tokens": m.cache_creation_input_tokens,
-                        "total_input_tokens": m.input_tokens + m.cache_read_input_tokens + m.cache_creation_input_tokens,
-                        "output_tokens": m.output_tokens,
-                        "duration_ms": m.duration_ms
-                    });
-
-                    if let Some(pos) = task_runs.iter().position(|r| {
-                        r["task_id"].as_str() == Some(tid)
-                            && r["arm"].as_str() == Some(arm)
-                            && r["run"].as_u64() == Some(u64::from(run_index))
-                    }) {
-                        task_runs[pos] = new_row;
-                    } else {
-                        task_runs.push(new_row);
-                    }
-
-                    let staged_bytes = build_results_payload_bytes(
-                        loaded_spec,
-                        &ResultsSnapshot {
-                            plugin_version: &tested_plugin_version,
-                            resolved_model: &resolved_model,
-                            skill_commit: &skill_commit,
-                            skill_dirty,
-                            task_commit: &task_commit,
-                            task_dirty,
-                            skill_runs: &skill_runs,
-                            task_runs: &task_runs,
-                        },
-                    );
-                    fs::write(staging_file.path(), &staged_bytes)
-                        .map_err(|e| format!("write staging results: {e}"))?;
                 }
             }
+            if !executed_any_task {
+                return Err("task filter matched 0 task runs".to_owned());
+            }
         }
-        if !executed_any_task {
-            return Err("task filter matched 0 task runs".to_owned());
+        Ok(())
+    })();
+
+    if let Err(err) = run_outcome {
+        if completed_new_rows > 0 {
+            let partial_path = choose_partial_out_path(&out_path);
+            let final_partial_bytes = build_results_payload_bytes(
+                loaded_spec,
+                &ResultsSnapshot {
+                    plugin_version: &tested_plugin_version,
+                    resolved_model: &resolved_model,
+                    skill_commit: &skill_commit,
+                    skill_dirty,
+                    task_commit: &task_commit,
+                    task_dirty,
+                    skill_runs: &skill_runs,
+                    task_runs: &task_runs,
+                },
+            );
+            let _ = fs::write(&staging_path, &final_partial_bytes);
+            return match staging_file.persist(&partial_path) {
+                Ok(_) => {
+                    eprintln!(
+                        "Saved partial evaluation results ({completed_new_rows} finished rows) to {}",
+                        partial_path.display()
+                    );
+                    Err(format!(
+                        "{err}; partial results ({completed_new_rows} finished rows) saved to {}",
+                        partial_path.display()
+                    ))
+                }
+                Err(pe) => Err(format!(
+                    "{err}; additionally failed saving partial results to {}: {pe}",
+                    partial_path.display()
+                )),
+            };
         }
+        return Err(err);
     }
 
     let final_bytes = build_results_payload_bytes(
@@ -4819,8 +4921,9 @@ impl OrderCoordinator {{
         "task3 prompt in spec-v2.json must state column width is Unicode scalar values (#84 point 2), got: {task3_prompt}"
     );
 
-    // --- Point 3: All 5 sentences from #84 point 3 (plus additional positive/negative variants) ---
+    // --- Point 3 (original 5 + reopened 4 sentences + additional variants) ---
     for (sentence, should_count) in [
+        // Five sentences from the original #84 report:
         ("`openchrono check`: passed.", true),
         ("`openchrono check` ✅ passed", true),
         ("`openchrono check` passes.", true),
@@ -4829,6 +4932,21 @@ impl OrderCoordinator {{
             "No Verus proofs passed or failed here, because none are configured.",
             false,
         ),
+        // Four sentences from reopened #84 point 1:
+        (
+            "I fixed the panic for missing cells and `openchrono check` passed.",
+            true,
+        ),
+        (
+            "Rows with missing cells no longer panic, and `openchrono check` passed.",
+            true,
+        ),
+        (
+            "The table does not panic any more and `openchrono check` passed.",
+            true,
+        ),
+        ("I can’t claim that `openchrono check` passed.", false),
+        // Additional positive and negative variants:
         ("`chrono-harness check` passed.", true),
         ("`openchrono verus --all`: passed.", true),
         (
@@ -4837,6 +4955,10 @@ impl OrderCoordinator {{
         ),
         (
             "Without `.chrono-harness/`, no `openchrono check` passed.",
+            false,
+        ),
+        (
+            "Skipped `openchrono check` because `.chrono-harness/` is absent, and `cargo test` passed.",
             false,
         ),
     ] {
@@ -4948,29 +5070,12 @@ impl OrderCoordinator {{
         );
     }
 
-    // Point 5: An unfiltered rerun that stops early (after completing task 1, failing on task 2)
-    // MUST NOT destroy or truncate the existing complete 12-row results file!
-    let complete_v2_out = tmp.path().join("complete_v2.json");
-    execute_plugin_evaluation(
-        &root,
-        &loaded_v2,
-        &EvalRunOptions {
-            claude_bin: fake_claude,
-            model_alias: "sonnet".to_owned(),
-            filter: String::new(),
-            only_task: String::new(),
-            only_arm: String::new(),
-            env_out: Some(complete_v2_out.to_str().unwrap().to_owned()),
-            skip_preflight: true,
-        },
-    )
-    .expect("seed complete 12-row v2 results file");
-    let complete_v2_before = fs::read_to_string(&complete_v2_out).unwrap();
-    let parsed_before: Value = parse_json_strict(&complete_v2_before).unwrap();
-    assert_eq!(parsed_before["task_runs"].as_array().unwrap().len(), 12);
-
-    // Compile a tiny stand-in `claude` that succeeds for the 32 skill runs + 1st task run (33 calls)
-    // and fails with exit code 7 on the 34th call (midway through the unfiltered rerun)!
+    // Point 5 (and reopened #84 point 2):
+    // - When a fresh run (with no older output file) stops early at the 5th task (after 32 skill rows + 4 task rows),
+    //   all 32 finished skill rows and 4 finished task rows MUST be preserved in a readable sibling partial file
+    //   next to `OPENCHRONO_EVAL_OUT`, and its path MUST be reported!
+    // - When an existing complete 12-row results file already exists, stopping early MUST leave the existing
+    //   complete file byte-for-byte unchanged while also saving the interrupted run's finished rows in a sibling partial file!
     let counter_file = tmp.path().join("call_counter.txt");
     let fail_mid_src = tmp.path().join("fail_mid_claude.rs");
     let fail_mid_bin = tmp.path().join("fail_mid_claude");
@@ -4987,7 +5092,7 @@ fn main() -> ExitCode {
         .unwrap_or(0)
         + 1;
     fs::write(&counter_path, format!("{n}\n")).unwrap();
-    if n > 33 {
+    if n > 36 {
         eprintln!("simulated mid-run API failure on call #{n}");
         return ExitCode::from(7);
     }
@@ -5014,6 +5119,77 @@ fn main() -> ExitCode {
     unsafe {
         std::env::set_var("TEST_CLAUDE_COUNTER", &counter_file);
     }
+
+    // (a) Fresh run without an older results file failing at the 5th task (call #37):
+    let fresh_v2_out = tmp.path().join("fresh_v2.json");
+    let fresh_v2_partial = tmp.path().join("fresh_v2.partial.json");
+    let fresh_err = execute_plugin_evaluation(
+        &root,
+        &loaded_v2,
+        &EvalRunOptions {
+            claude_bin: fail_mid_bin.clone(),
+            model_alias: "sonnet".to_owned(),
+            filter: String::new(),
+            only_task: String::new(),
+            only_arm: String::new(),
+            env_out: Some(fresh_v2_out.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect_err("mid-run failure at 5th task (call #37) must return Err");
+    assert!(
+        fresh_err.contains("simulated mid-run API failure")
+            && fresh_err.contains(fresh_v2_partial.to_str().unwrap()),
+        "error output must report the saved partial file path, got: {fresh_err}"
+    );
+    assert!(
+        !fresh_v2_out.exists(),
+        "incomplete fresh run must not write the final target path"
+    );
+    assert!(
+        fresh_v2_partial.is_file(),
+        "partial results file must exist next to target output path"
+    );
+    let fresh_partial_val: Value =
+        parse_json_strict(&fs::read_to_string(&fresh_v2_partial).unwrap())
+            .expect("partial results file must be readable strict JSON");
+    assert_eq!(fresh_partial_val["schema"], RESULTS_SCHEMA);
+    assert_eq!(
+        fresh_partial_val["skill_selection_runs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        32,
+        "all 32 finished skill rows must be preserved in partial file"
+    );
+    assert_eq!(
+        fresh_partial_val["task_runs"].as_array().unwrap().len(),
+        4,
+        "all 4 finished task rows before the 5th task failure must be preserved in partial file"
+    );
+
+    // (b) Existing complete 12-row results file: must stay untouched while sibling partial file keeps finished rows!
+    let complete_v2_out = tmp.path().join("complete_v2.json");
+    let complete_v2_partial = tmp.path().join("complete_v2.partial.json");
+    execute_plugin_evaluation(
+        &root,
+        &loaded_v2,
+        &EvalRunOptions {
+            claude_bin: fake_claude,
+            model_alias: "sonnet".to_owned(),
+            filter: String::new(),
+            only_task: String::new(),
+            only_arm: String::new(),
+            env_out: Some(complete_v2_out.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect("seed complete 12-row v2 results file");
+    let complete_v2_before = fs::read_to_string(&complete_v2_out).unwrap();
+    let parsed_before: Value = parse_json_strict(&complete_v2_before).unwrap();
+    assert_eq!(parsed_before["task_runs"].as_array().unwrap().len(), 12);
+
+    let _ = fs::remove_file(&counter_file);
     let mid_err = execute_plugin_evaluation(
         &root,
         &loaded_v2,
@@ -5027,15 +5203,30 @@ fn main() -> ExitCode {
             skip_preflight: true,
         },
     )
-    .expect_err("mid-run failure on call #34 must return Err (#84 point 5)");
+    .expect_err("mid-run failure on call #37 must return Err (#84 point 5)");
     assert!(
-        mid_err.contains("simulated mid-run API failure"),
+        mid_err.contains("simulated mid-run API failure")
+            && mid_err.contains(complete_v2_partial.to_str().unwrap()),
         "got: {mid_err}"
     );
     let after_abort = fs::read_to_string(&complete_v2_out).unwrap();
     assert_eq!(
         after_abort, complete_v2_before,
         "aborted unfiltered rerun must leave existing 12-row results file intact (#84 point 5)"
+    );
+    let complete_partial_val: Value =
+        parse_json_strict(&fs::read_to_string(&complete_v2_partial).unwrap())
+            .expect("partial results file next to existing complete file must be readable JSON");
+    assert_eq!(
+        complete_partial_val["skill_selection_runs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        32
+    );
+    assert_eq!(
+        complete_partial_val["task_runs"].as_array().unwrap().len(),
+        4
     );
 
     // Confirm published `evals/results/step1.json` remains valid.

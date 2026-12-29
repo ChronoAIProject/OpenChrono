@@ -1,14 +1,12 @@
 //! Thin command-line entry point for OpenChrono.
 
 use openchrono::ci_cmd::display_version;
-use openchrono::process_runner::{install_signal_handlers, interrupted_signal};
+use openchrono::process_runner::interrupted_signal;
 use openchrono::verified_platform::{CommandRoute, classify_top_command, is_supported_platform};
 use std::process::ExitCode;
 
-// verus-boundary 51f44861e6184ee95b633297e0029abb5784934e796de1b3e8e21ca44b43ff77 Checks host OS/architecture via verified_platform::is_supported_platform, validates UTF-8 CLI arguments via `args_os` without printing raw bytes, and dispatches subcommands via verified_platform::classify_top_command.
+// verus-boundary 7e87569031c8c214d2342033d76db6a4e5443ba4b9b1480b45f09c8166646b47 Checks host OS/architecture via verified_platform::is_supported_platform, validates UTF-8 CLI arguments via `args_os` without printing raw bytes, and dispatches subcommands via verified_platform::classify_top_command.
 fn main() -> ExitCode {
-    install_signal_handlers();
-
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
     if !is_supported_platform(os, arch) {

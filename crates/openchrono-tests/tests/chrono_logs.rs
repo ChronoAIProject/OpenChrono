@@ -1859,3 +1859,53 @@ fn live_pod_attribution_and_route_secret_prefixes_match_history_issue_55() {
     assert_eq!(sec_out["withheld_fields"]["route"], 1);
     assert_eq!(sec_out["withheld_fields"]["event"], 1);
 }
+
+#[test]
+fn single_sigint_or_sigterm_immediately_ends_logs_waiting_for_stdin_issue_69() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let bin = openchrono_tests::openchrono_test_binary();
+    for sig_name in ["INT", "TERM"] {
+        let mut child = Command::new(bin)
+            .args(["logs", "check", "--environment", "lab"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn openchrono logs waiting on stdin");
+        // Keep the pipe's write handle open so `openchrono logs` blocks waiting for input,
+        // just like an interactive terminal without a piped target.
+        let _held_stdin = child.stdin.take().expect("piped stdin handle");
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "openchrono logs should still be waiting for stdin before SIG{sig_name}"
+        );
+
+        let kill_st = Command::new("kill")
+            .args(["-s", sig_name, &child.id().to_string()])
+            .status()
+            .expect("invoke POSIX kill utility");
+        assert!(kill_st.success(), "kill -s {sig_name} failed");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let status = loop {
+            if let Some(st) = child.try_wait().unwrap() {
+                break st;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "single SIG{sig_name} failed to end `openchrono logs` waiting for stdin (#69 point 7)"
+                );
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        assert!(
+            !status.success(),
+            "interrupted `openchrono logs` must not report success (status: {status:?})"
+        );
+    }
+}

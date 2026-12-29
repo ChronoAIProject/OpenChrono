@@ -2503,9 +2503,33 @@ fn every_extracted_fact_in_rehearse_kit_and_verus_is_enforced_issue_34() {
             "mongo_registry_slash",
             "Expected the isolated development recipe with fake backends",
         ),
+        (
+            "mongo_healthcheck_external_host",
+            "services.mongo.healthcheck.test",
+        ),
     ] {
         let _ = fs::remove_file(state_dir.join("docker_up_ran"));
         fs::write(state_dir.join("docker_mode"), dmode).unwrap();
+        let bad_plan = Command::new(&bin)
+            .args(["rehearse", "--plan", cd_canon.to_str().unwrap()])
+            .env("PATH", &test_path)
+            .env("TMPDIR", stage_tmp.path())
+            .env_remove("DOCKER_HOST")
+            .env_remove("BUILDX_BUILDER")
+            .output()
+            .unwrap();
+        assert_eq!(
+            bad_plan.status.code(),
+            Some(2),
+            "{dmode} --plan must exit 2"
+        );
+        assert!(
+            String::from_utf8_lossy(&bad_plan.stderr).contains(expected_err_part),
+            "{dmode} --plan expected '{expected_err_part}', got: {}",
+            String::from_utf8_lossy(&bad_plan.stderr)
+        );
+        clean_rehearsal_evidence(stage_tmp.path());
+
         let bad_compose = Command::new(&bin)
             .args(["rehearse", "--run", cd_canon.to_str().unwrap(), &image])
             .env("PATH", &test_path)
@@ -2528,7 +2552,8 @@ fn every_extracted_fact_in_rehearse_kit_and_verus_is_enforced_issue_34() {
     }
     let _ = fs::remove_file(state_dir.join("docker_mode"));
 
-    // All 3 `admit_rehearsal_readiness` conditions + all 20 `RehearsalExchangeFacts` conditions.
+    // All 3 `admit_rehearsal_readiness` conditions + all `RehearsalExchangeFacts` conditions
+    // (including #69 point 4 `org:unrelated` owner and #69 point 5 no `PUT`/`PATCH` when pre-write checks fail!).
     for (cmode, expected_substr) in [
         ("jwks_fail", "did not report readiness"),
         ("ready_exit_fail", "did not report readiness"),
@@ -2540,6 +2565,7 @@ fn every_extracted_fact_in_rehearse_kit_and_verus_is_enforced_issue_34() {
         ("created_owner_missing", "failed contract verification"),
         ("owner_missing_in_both", "failed contract verification"),
         ("owner_blank_in_both", "failed contract verification"),
+        ("owner_wrong_org_in_both", "failed contract verification"),
         ("created_project_bad", "failed contract verification"),
         ("created_name_bad", "failed contract verification"),
         ("updated_gen_bad", "failed contract verification"),
@@ -2557,6 +2583,7 @@ fn every_extracted_fact_in_rehearse_kit_and_verus_is_enforced_issue_34() {
         ("status_pods_not_array", "failed contract verification"),
     ] {
         let _ = fs::remove_file(state_dir.join("get_seen"));
+        let _ = fs::remove_file(state_dir.join("put_seen"));
         let _ = fs::remove_file(state_dir.join("patch_seen"));
         fs::write(state_dir.join("curl_mode"), cmode).unwrap();
         let bad_run = Command::new(&bin)
@@ -2572,6 +2599,15 @@ fn every_extracted_fact_in_rehearse_kit_and_verus_is_enforced_issue_34() {
             Some(2),
             "rehearse curl_mode {cmode} must exit 2"
         );
+        if matches!(
+            cmode,
+            "account_cannot_deploy" | "account_is_admin" | "missing_wrong_error"
+        ) {
+            assert!(
+                !state_dir.join("put_seen").exists() && !state_dir.join("patch_seen").exists(),
+                "pre-write failure `{cmode}` must stop BEFORE sending PUT or PATCH (#69 point 5)"
+            );
+        }
         let err = String::from_utf8_lossy(&bad_run.stderr);
         assert!(
             err.contains(expected_substr),
@@ -3752,4 +3788,18 @@ fn documented_verus_proved_functions_sample_configs_and_zero_shell_scripts_issue
         scanned_rs >= 7,
         "expected all test and stand-in .rs files scanned"
     );
+
+    // 5. Issue #69 point 3: `skills/verify/SKILL.md` and `skills/implement/SKILL.md` agree with
+    //    `skills/verify/references/local-ci.md` on omitting `--base` for a root commit without parents.
+    for skill_rel in ["skills/verify/SKILL.md", "skills/implement/SKILL.md"] {
+        let skill_txt = fs::read_to_string(ws.join(skill_rel)).unwrap();
+        assert!(
+            skill_txt.contains("omitting `--base` for a root commit without parents"),
+            "{skill_rel} must document omitting --base on a root commit (#69 point 3)"
+        );
+        assert!(
+            !skill_txt.contains("openchrono check --base \"$base\""),
+            "{skill_rel} must not hardcode unconditional `--base \"$base\"` (#69 point 3)"
+        );
+    }
 }

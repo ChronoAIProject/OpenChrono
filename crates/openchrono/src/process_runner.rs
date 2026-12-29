@@ -74,14 +74,14 @@ extern "C" fn termination_signal_handler(sig: libc::c_int) {
     }
 }
 
-// verus-boundary 386a21f441cb8497dc6d3ab1dea61bfe46872c3fa604999953177c5ee1724251 mechanical: iterates SIGINT, SIGTERM and SIGHUP once per process to install the async-signal-safe POSIX signal handler.
+// verus-boundary 5655dd2caa8d622fee411d986598bd30bef3b88dbdf60cee2f44d0c31ce92bf7 mechanical: iterates SIGINT, SIGTERM and SIGHUP once per process (without `SA_RESTART` so blocking reads wake immediately on `EINTR`) to install the async-signal-safe POSIX child-cleanup signal handler.
 pub fn install_signal_handlers() {
     SIGNAL_INIT.call_once(|| {
         for &sig in &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
             unsafe {
                 let mut sa: libc::sigaction = std::mem::zeroed();
                 sa.sa_sigaction = termination_signal_handler as *const () as libc::sighandler_t;
-                sa.sa_flags = libc::SA_RESTART;
+                sa.sa_flags = 0;
                 let _ = libc::sigemptyset(&mut sa.sa_mask);
                 let _ = libc::sigaction(sig, &sa, std::ptr::null_mut());
             }
@@ -104,7 +104,7 @@ fn current_term_grace() -> Duration {
     }
 }
 
-// verus-boundary 702f4f87555863f57591a2e780d54c77c3f9ba6c00ae3d3f7ea46de632c54c0d mechanical: dispatches POSIX SIGTERM to `-pid`, polls `try_wait` and `kill(-pid, 0)` across `grace`, and escalates to SIGKILL only if members of the process group remain alive.
+// verus-boundary d9652df2843f328515ef6fa424523ba033da145f9630f1d8a9ed8b9fc5c24085 mechanical: dispatches POSIX SIGTERM to `-pid`, polls `try_wait` and `kill(-pid, 0)` across `grace`, and escalates to SIGKILL only if members of the process group remain alive.
 fn terminate_child_and_group(mut child: Option<&mut Child>, pgid: u32, grace: Duration) {
     let Ok(pid) = i32::try_from(pgid) else {
         return;
@@ -139,7 +139,11 @@ fn terminate_child_and_group(mut child: Option<&mut Child>, pgid: u32, grace: Du
     }
     if let Some(c) = child {
         let _ = c.kill();
-        let _ = c.wait();
+        while let Err(e) = c.wait() {
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                break;
+            }
+        }
     }
 }
 

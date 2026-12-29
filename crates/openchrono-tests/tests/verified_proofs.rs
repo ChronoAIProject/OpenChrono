@@ -429,6 +429,31 @@ fn local_check_receipt_adjudication_distinguishes_passed_unverified_and_failed()
     for bad_tag in *b"hSsMRCK" {
         assert!(!is_clean_ls_files_v_tag(bad_tag));
     }
+    for hidden_tag in *b"Shsmrckz" {
+        assert!(openchrono::verified_receipts::is_hidden_ls_files_v_tag(
+            hidden_tag
+        ));
+    }
+    for non_hidden_tag in *b"HMRCK?" {
+        assert!(!openchrono::verified_receipts::is_hidden_ls_files_v_tag(
+            non_hidden_tag
+        ));
+    }
+    assert!(openchrono::verified_receipts::admit_driver_passthrough(
+        false, false
+    ));
+    assert!(openchrono::verified_receipts::admit_driver_passthrough(
+        true, true
+    ));
+    assert!(!openchrono::verified_receipts::admit_driver_passthrough(
+        true, false
+    ));
+    assert!(openchrono::verified_receipts::admit_rehearsal_pre_write(
+        true, true, true
+    ));
+    assert!(!openchrono::verified_receipts::admit_rehearsal_pre_write(
+        true, true, false
+    ));
 
     let clean_pre = HarnessPreflightFacts {
         has_committed_head: true,

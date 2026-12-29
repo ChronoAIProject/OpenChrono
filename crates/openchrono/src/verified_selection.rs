@@ -287,4 +287,61 @@ pub fn is_deciding_combinator(method_name: &str) -> (deciding: bool)
         || method_name == "saturating_sub"
 }
 
+/// Classifies whether a method call (`receiver.<method>(callback)`) is a standard
+/// `Option` / `Result` / `Iterator` combinator that invokes a function-item callback
+/// argument directly (as opposed to storing or wrapping it like `Some(f)`).
+pub fn is_invoking_callback_method(method_name: &str) -> (invoking: bool)
+    ensures
+        invoking
+            == (method_name@ == "map"@
+                || method_name@ == "map_or"@
+                || method_name@ == "map_or_else"@
+                || method_name@ == "map_err"@
+                || method_name@ == "and_then"@
+                || method_name@ == "or_else"@
+                || method_name@ == "unwrap_or_else"@
+                || method_name@ == "ok_or_else"@
+                || method_name@ == "filter"@
+                || method_name@ == "filter_map"@
+                || method_name@ == "flat_map"@
+                || method_name@ == "find"@
+                || method_name@ == "find_map"@
+                || method_name@ == "any"@
+                || method_name@ == "all"@
+                || method_name@ == "position"@
+                || method_name@ == "rposition"@
+                || method_name@ == "take_while"@
+                || method_name@ == "skip_while"@
+                || method_name@ == "is_some_and"@
+                || method_name@ == "is_none_or"@
+                || method_name@ == "is_ok_and"@
+                || method_name@ == "is_err_and"@
+                || method_name@ == "inspect"@),
+{
+    method_name == "map"
+        || method_name == "map_or"
+        || method_name == "map_or_else"
+        || method_name == "map_err"
+        || method_name == "and_then"
+        || method_name == "or_else"
+        || method_name == "unwrap_or_else"
+        || method_name == "ok_or_else"
+        || method_name == "filter"
+        || method_name == "filter_map"
+        || method_name == "flat_map"
+        || method_name == "find"
+        || method_name == "find_map"
+        || method_name == "any"
+        || method_name == "all"
+        || method_name == "position"
+        || method_name == "rposition"
+        || method_name == "take_while"
+        || method_name == "skip_while"
+        || method_name == "is_some_and"
+        || method_name == "is_none_or"
+        || method_name == "is_ok_and"
+        || method_name == "is_err_and"
+        || method_name == "inspect"
+}
+
 } // verus!

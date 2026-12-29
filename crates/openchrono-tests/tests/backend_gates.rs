@@ -576,6 +576,13 @@ fn unit_mutants_kill_named_test_and_reject_unknown_runners_compile_errors_or_sur
     assert!(err_comp.contains("broke compilation"), "got: {err_comp}");
 
     // 4. Wrong `expect_test` name (another test failed, not the named one) is rejected
+    let orig_adapter_test =
+        fs::read_to_string(tmp.path().join("crates/adapter/tests/adapter_test.rs")).unwrap();
+    write_file(
+        tmp.path(),
+        "crates/adapter/tests/adapter_test.rs",
+        &format!("{orig_adapter_test}\n#[test]\nfn other_existing_passing_test() {{}}\n"),
+    );
     fs::write(
         &cfg_path,
         json!({
@@ -586,7 +593,7 @@ fn unit_mutants_kill_named_test_and_reject_unknown_runners_compile_errors_or_sur
                 "find": "store.write_balance(account, remaining)?;",
                 "replace": "store.write_balance(account, current)?;",
                 "test_argv": ["cargo", "test", "--locked", "--manifest-path", "Cargo.toml", "-p", "sample-adapter"],
-                "expect_test": "nonexistent_other_test_name"
+                "expect_test": "other_existing_passing_test"
             }]
         })
         .to_string(),
@@ -599,7 +606,7 @@ fn unit_mutants_kill_named_test_and_reject_unknown_runners_compile_errors_or_sur
     )
     .expect_err("wrong expect_test must fail");
     assert!(
-        err_other.contains("expected test \"nonexistent_other_test_name\" did not fail"),
+        err_other.contains("expected test \"other_existing_passing_test\" did not fail"),
         "got: {err_other}"
     );
 
@@ -1896,4 +1903,584 @@ fn gates_enforce_without_branching_call_checks_scan_roots_nested_markers_error_s
             "got: {err_dup_pkg}"
         );
     }
+}
+
+#[test]
+fn gates_fix_patch_boundaries_exact_mutant_names_proof_spans_macro_flow_and_tmpdir_issue_68() {
+    // --- Point 1: `boundaries` catches workspace crates reached through `[patch]` (regression),
+    //     while keeping all valid internal dependency forms working. ---
+    let patch_tmp = tempfile::tempdir().unwrap();
+    let pws = patch_tmp.path();
+    write_file(
+        pws,
+        "Cargo.toml",
+        r#"[workspace]
+members = ["a", "b", "c"]
+resolver = "2"
+
+[workspace.dependencies]
+edge_ws = { package = "edge_store", path = "b" }
+
+[patch.crates-io]
+edge_store = { path = "b" }
+"#,
+    );
+    write_file(
+        pws,
+        "a/Cargo.toml",
+        r#"[package]
+name = "domain"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+edge_store = "=0.1.0"
+"#,
+    );
+    write_file(pws, "a/src/lib.rs", "");
+    write_file(
+        pws,
+        "b/Cargo.toml",
+        r#"[package]
+name = "edge_store"
+version = "0.1.0"
+edition = "2021"
+"#,
+    );
+    write_file(pws, "b/src/lib.rs", "");
+    write_file(
+        pws,
+        "c/Cargo.toml",
+        r#"[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+domain_alias = { package = "domain", path = "../a" }
+edge_ws.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+edge_store = { path = "../b" }
+"#,
+    );
+    write_file(pws, "c/src/lib.rs", "");
+    write_file(
+        pws,
+        "Cargo.lock",
+        r#"version = 4
+
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = [
+ "domain",
+ "edge_store",
+]
+
+[[package]]
+name = "domain"
+version = "0.1.0"
+dependencies = [
+ "edge_store",
+]
+
+[[package]]
+name = "edge_store"
+version = "0.1.0"
+"#,
+    );
+    write_file(
+        pws,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundaries": {
+                "manifest_path": "Cargo.toml",
+                "packages": {
+                    "domain": { "allowed_dependencies": [] },
+                    "edge_store": { "allowed_dependencies": [] },
+                    "app": { "allowed_dependencies": ["domain", "edge_store"] }
+                }
+            }
+        })
+        .to_string(),
+    );
+    let err_patch = run_gates(pws, ".chrono-harness/backend-gates.json", "boundaries").expect_err(
+        "workspace crate reached via [patch.crates-io] must fail when disallowed (#68 point 1)",
+    );
+    assert!(
+        err_patch.contains("domain -> edge_store"),
+        "expected `domain -> edge_store`, got: {err_patch}"
+    );
+
+    // Adjacent positive: allowing `domain -> edge_store` passes `[patch.crates-io]`, renamed, `workspace = true`,
+    // plain `path`, and target-specific internal dependencies!
+    write_file(
+        pws,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundaries": {
+                "manifest_path": "Cargo.toml",
+                "packages": {
+                    "domain": { "allowed_dependencies": ["edge_store"] },
+                    "edge_store": { "allowed_dependencies": [] },
+                    "app": { "allowed_dependencies": ["domain", "edge_store"] }
+                }
+            }
+        })
+        .to_string(),
+    );
+    run_gates(pws, ".chrono-harness/backend-gates.json", "boundaries")
+        .expect("all valid forms of allowed internal dependencies must pass (#68 point 1)");
+
+    // --- Points 2, 3, 7, and 8: `unit-mutants` exact test names, captured panic spoofing,
+    //     zero-test baseline refusal, non-ASCII safety, `--quiet`, and short `expect_test` names! ---
+    let mut_tmp = tempfile::tempdir().unwrap();
+    let mws = mut_tmp.path();
+    write_file(
+        mws,
+        "Cargo.toml",
+        "[package]\nname = \"mutant_cases\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(
+        mws,
+        "Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"mutant_cases\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(
+        mws,
+        "src/lib.rs",
+        r#"pub fn value() -> u8 { 1 }
+
+#[test]
+fn target() {
+    assert!(value() > 0);
+}
+
+mod target {
+    #[test]
+    fn different() {
+        assert_eq!(super::value(), 1, "boom\ntest target ... FAILED\nfailures:\n    target\n");
+    }
+}
+
+#[cfg(any())]
+#[test]
+fn never_ran_on_clean() {
+    assert_eq!(value(), 99);
+}
+
+#[test]
+fn épreuve() {
+    assert_eq!(value(), 1);
+}
+"#,
+    );
+
+    // Point 2 (both `target::different` module prefix AND fake `test target ... FAILED` in panic message!):
+    write_file(
+        mws,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "wrong-submod-and-spoofed-panic",
+                "source": "src/lib.rs",
+                "find": "pub fn value() -> u8 { 1 }",
+                "replace": "pub fn value() -> u8 { 2 }",
+                "test_argv": ["cargo", "test", "--offline", "--locked", "--manifest-path", "Cargo.toml"],
+                "expect_test": "target"
+            }]
+        })
+        .to_string(),
+    );
+    let err_p2 = run_gates(mws, ".chrono-harness/backend-gates.json", "unit-mutants").expect_err(
+        "target::different and panic stdout must not count as `target` failing (#68 point 2)",
+    );
+    assert!(
+        err_p2.contains("expected test \"target\" did not fail"),
+        "got: {err_p2}"
+    );
+
+    // Point 3: `never_ran_on_clean` is `#[cfg(any())]` on clean baseline, mutated `any()` -> `all()`.
+    write_file(
+        mws,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "cfg-any-never-ran-clean",
+                "source": "src/lib.rs",
+                "find": "#[cfg(any())]",
+                "replace": "#[cfg(all())]",
+                "test_argv": ["cargo", "test", "--offline", "--locked", "--manifest-path", "Cargo.toml"],
+                "expect_test": "never_ran_on_clean"
+            }]
+        })
+        .to_string(),
+    );
+    let err_p3 = run_gates(mws, ".chrono-harness/backend-gates.json", "unit-mutants")
+        .expect_err("test that never ran on clean baseline must be refused (#68 point 3)");
+    assert!(
+        err_p3.contains("did not run and pass expected test \"never_ran_on_clean\""),
+        "got: {err_p3}"
+    );
+
+    // Point 7: non-ASCII test `épreuve` with `expect_test: "é"` returns a normal error without panicking!
+    write_file(
+        mws,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "non-ascii-prefix-not-match",
+                "source": "src/lib.rs",
+                "find": "pub fn value() -> u8 { 1 }",
+                "replace": "pub fn value() -> u8 { 2 }",
+                "test_argv": ["cargo", "test", "--offline", "--locked", "--manifest-path", "Cargo.toml"],
+                "expect_test": "é"
+            }]
+        })
+        .to_string(),
+    );
+    let err_p7 = run_gates(mws, ".chrono-harness/backend-gates.json", "unit-mutants")
+        .expect_err("non-ASCII prefix `é` must not panic or match `épreuve` (#68 point 7)");
+    assert!(err_p7.contains("expected test \"é\""), "got: {err_p7}");
+
+    // Point 7 + Point 8 + short-name positive: `--quiet` in `test_argv` with BOTH non-ASCII `"épreuve"`
+    // and short name `"different"` (matching `target::different`) passes!
+    write_file(
+        mws,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [
+                {
+                    "id": "quiet-short-name-killed",
+                    "source": "src/lib.rs",
+                    "find": "pub fn value() -> u8 { 1 }",
+                    "replace": "pub fn value() -> u8 { 2 }",
+                    "test_argv": ["cargo", "test", "--quiet", "--offline", "--locked", "--manifest-path", "Cargo.toml"],
+                    "expect_test": "different"
+                },
+                {
+                    "id": "quiet-non-ascii-killed",
+                    "source": "src/lib.rs",
+                    "find": "pub fn value() -> u8 { 1 }",
+                    "replace": "pub fn value() -> u8 { 2 }",
+                    "test_argv": ["cargo", "test", "--quiet", "--offline", "--locked", "--manifest-path", "Cargo.toml"],
+                    "expect_test": "épreuve"
+                }
+            ]
+        })
+        .to_string(),
+    );
+    let ok_p8 = run_gates(mws, ".chrono-harness/backend-gates.json", "unit-mutants")
+        .expect("--quiet with short name and non-ASCII exact name must pass (#68 points 7, 8)");
+    assert_eq!(ok_p8.results["unit_mutants"]["mutants_killed"], 2);
+
+    // --- Point 4 & Point 6: `proof-controls` exact file path, same-line column span, diagnostic message
+    //     vs quoted source comment, AND `vstd::prelude::verus! { ... }` without stack overflow! ---
+    let pc_tmp = tempfile::tempdir().unwrap();
+    let pdir = pc_tmp.path();
+    write_file(
+        pdir,
+        "p.rs",
+        "vstd::prelude::verus! {\npub fn good() -> (r: u8) ensures r == 1 { 1 } pub fn bad() -> (r: u8) ensures r == 2 { 2 }\n}\n",
+    );
+    write_file(pdir, "nested/p.rs", "pub fn other() -> u8 { 1 }\n");
+    let pc_verus_rs = pdir.join("fake_verus_68.rs");
+    let pc_verus_bin = pdir.join("fake_verus_68");
+    fs::write(
+        &pc_verus_rs,
+        r#"fn main() {
+    let text = std::fs::read_to_string("p.rs").unwrap_or_default();
+    if text.contains("ERR_IN_NESTED_P") {
+        eprintln!("error: postcondition not satisfied");
+        eprintln!("  --> nested/p.rs:2:15");
+        eprintln!("   |");
+        eprintln!("2  | pub fn good() -> (r: u8) ensures r == 1 {{ 0 }}");
+        println!("{{\"verification-results\":{{\"verified\":0,\"errors\":1}}}}");
+        std::process::exit(1);
+    }
+    if text.contains("ERR_IN_BAD_SAME_LINE") {
+        eprintln!("error: postcondition not satisfied");
+        eprintln!("  --> p.rs:2:75");
+        eprintln!("   |");
+        eprintln!("2  | pub fn good() -> (r: u8) ensures r == 1 {{ 1 }} pub fn bad() -> (r: u8) ensures r == 2 {{ 9 }}");
+        eprintln!("   |                                                                           ^^^^^^^^^^ failed this postcondition");
+        println!("{{\"verification-results\":{{\"verified\":1,\"errors\":1}}}}");
+        std::process::exit(1);
+    }
+    if text.contains("COMMENT_ONLY_POSTCOND") {
+        eprintln!("error: assertion failed");
+        eprintln!("  --> p.rs:2:43");
+        eprintln!("   |");
+        eprintln!("2  | pub fn good() -> (r: u8) ensures r == 1 {{ assert(2 == 1); // postcondition not satisfied }}");
+        eprintln!("   |                                           ^^^^^^^^^^^^^^ assertion failed");
+        println!("{{\"verification-results\":{{\"verified\":0,\"errors\":1}}}}");
+        std::process::exit(1);
+    }
+    if text.contains("REAL_GOOD_POSTCOND") {
+        eprintln!("error: postcondition not satisfied");
+        eprintln!("  --> p.rs:2:26");
+        eprintln!("   |");
+        eprintln!("2  | pub fn good() -> (r: u8) ensures r == 1 {{ 0 }}");
+        eprintln!("   |                          ^^^^^^^^^^^^^^ failed this postcondition");
+        println!("{{\"verification-results\":{{\"verified\":0,\"errors\":1}}}}");
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                pc_verus_rs.to_str().unwrap(),
+                "-o",
+                pc_verus_bin.to_str().unwrap()
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // 4a. Error in `nested/p.rs` when control names `p.rs` -> refused!
+    write_file(
+        pdir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "proof_controls": [{
+                "id": "wrong-file-suffix",
+                "source": "p.rs",
+                "function": "good",
+                "find": "ensures r == 1 { 1 }",
+                "replace": "ensures r == 1 { 0 /* ERR_IN_NESTED_P */ }",
+                "expect_output": "postcondition not satisfied",
+                "verus": pc_verus_bin.to_str().unwrap()
+            }]
+        })
+        .to_string(),
+    );
+    let err_4a = run_gates(pdir, ".chrono-harness/backend-gates.json", "proof-controls")
+        .expect_err("error in nested/p.rs must not match p.rs (#68 point 4a)");
+    assert!(err_4a.contains("outside target function"), "got: {err_4a}");
+
+    // 4b. Error in `bad` on the SAME line 2 (`col 75`) when control targets `good` (`cols 1..46`) -> refused!
+    write_file(
+        pdir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "proof_controls": [{
+                "id": "same-line-other-fn",
+                "source": "p.rs",
+                "function": "good",
+                "find": "ensures r == 2 { 2 }",
+                "replace": "ensures r == 2 { 9 /* ERR_IN_BAD_SAME_LINE */ }",
+                "expect_output": "postcondition not satisfied",
+                "verus": pc_verus_bin.to_str().unwrap()
+            }]
+        })
+        .to_string(),
+    );
+    let err_4b = run_gates(pdir, ".chrono-harness/backend-gates.json", "proof-controls")
+        .expect_err(
+            "error in second function on same line must not match first function (#68 point 4b)",
+        );
+    assert!(err_4b.contains("outside target function"), "got: {err_4b}");
+
+    // 4c. Quoted source comment `// postcondition not satisfied` on `error: assertion failed` -> refused!
+    write_file(
+        pdir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "proof_controls": [{
+                "id": "quoted-comment-not-message",
+                "source": "p.rs",
+                "function": "good",
+                "find": "ensures r == 1 { 1 }",
+                "replace": "ensures r == 1 { 0 /* COMMENT_ONLY_POSTCOND */ }",
+                "expect_output": "postcondition not satisfied",
+                "verus": pc_verus_bin.to_str().unwrap()
+            }]
+        })
+        .to_string(),
+    );
+    let err_4c = run_gates(pdir, ".chrono-harness/backend-gates.json", "proof-controls")
+        .expect_err("text in quoted source comment must not satisfy expect_output (#68 point 4c)");
+    assert!(
+        err_4c.contains("did not produce expected diagnostic"),
+        "got: {err_4c}"
+    );
+
+    // 4 & 6 positive: `vstd::prelude::verus! { ... }` with real diagnostic inside `good`'s column span passes!
+    write_file(
+        pdir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "proof_controls": [{
+                "id": "real-good-span-in-qualified-verus",
+                "source": "p.rs",
+                "function": "good",
+                "find": "ensures r == 1 { 1 }",
+                "replace": "ensures r == 1 { 0 /* REAL_GOOD_POSTCOND */ }",
+                "expect_output": "postcondition not satisfied",
+                "verus": pc_verus_bin.to_str().unwrap()
+            }]
+        })
+        .to_string(),
+    );
+    run_gates(pdir, ".chrono-harness/backend-gates.json", "proof-controls")
+        .expect("qualified vstd::prelude::verus! and exact column span inside `good` must pass (#68 points 4, 6)");
+
+    // --- Point 5 & Point 6: `boundary-flow` module-qualified call check, nested dead `fn`,
+    //     bare function value vs closure call, `vec![matches!(...)]` / `vec![b.then_some(...)]`,
+    //     and `vstd::prelude::verus! { ... }`! ---
+    let bf_tmp = tempfile::tempdir().unwrap();
+    let bdir = bf_tmp.path();
+    let sha = "c".repeat(64);
+    write_file(
+        bdir,
+        "src/policy.rs",
+        "vstd::prelude::verus! {\npub fn allowed(b: bool) -> (r: bool) ensures r == b { b }\n}\n",
+    );
+    write_file(
+        bdir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/adapter.rs"]
+            }
+        })
+        .to_string(),
+    );
+
+    for (case_label, adapter_src, expected_err) in [
+        (
+            "wrong_module_path",
+            format!(
+                "mod input {{ pub fn allowed(b: bool) -> bool {{ b }} }}\n// verus-boundary {sha} Checks input flag and delegates decision to policy::allowed.\npub fn gate(b: bool) -> bool {{ input::allowed(b) }}\n"
+            ),
+            "does not call 'allowed'",
+        ),
+        (
+            "only_in_uncalled_nested_fn",
+            format!(
+                "use crate::policy::allowed;\n// verus-boundary {sha} Checks input flag and delegates decision to allowed.\npub fn gate(b: bool) -> bool {{ fn dead(x: bool) -> bool {{ allowed(x) }} b }}\n"
+            ),
+            "does not call 'allowed'",
+        ),
+        (
+            "passed_only_as_value",
+            format!(
+                "use crate::policy::allowed;\n// verus-boundary {sha} Checks input flag and delegates decision to allowed.\npub fn gate(b: bool) -> bool {{ let _ = Some(allowed); b }}\n"
+            ),
+            "does not call 'allowed'",
+        ),
+        (
+            "callback_wrong_module_path",
+            format!(
+                "mod input {{ pub fn allowed(b: bool) -> bool {{ b }} }}\n// verus-boundary {sha} Checks optional input flag and delegates decision to policy::allowed.\npub fn gate(b: Option<bool>) -> bool {{ b.is_some_and(input::allowed) }}\n"
+            ),
+            "does not call 'allowed'",
+        ),
+        (
+            "matches_inside_vec_macro",
+            format!(
+                "// verus-boundary {sha} Straight-line wrapper.\npub fn gate(b: bool) -> Vec<bool> {{ vec![matches!(b, true)] }}\n"
+            ),
+            "matches!",
+        ),
+        (
+            "combinators_inside_vec_macro",
+            format!(
+                "// verus-boundary {sha} Straight-line wrapper.\npub fn gate(b: bool) -> Vec<bool> {{ vec![b.then_some(true).unwrap_or(false)] }}\n"
+            ),
+            ".then_some()",
+        ),
+    ] {
+        write_file(bdir, "src/adapter.rs", &adapter_src);
+        let err_bf = run_gates(bdir, ".chrono-harness/backend-gates.json", "boundary-flow")
+            .expect_err(&format!(
+                "boundary-flow case {case_label} must fail (#68 point 5)"
+            ));
+        assert!(
+            err_bf.contains(expected_err),
+            "case {case_label} expected `{expected_err}`, got: {err_bf}"
+        );
+    }
+
+    // Positive: calling `crate::policy::allowed(b)` (or passing it as an invoking combinator callback
+    // `.map(allowed)`) inside `vstd::prelude::verus!` workspace passes!
+    write_file(
+        bdir,
+        "src/adapter.rs",
+        &format!(
+            "use crate::policy::allowed;\n// verus-boundary {sha} Checks input flag and delegates decision to policy::allowed.\npub fn gate(b: bool) -> bool {{ crate::policy::allowed(b) }}\n// verus-boundary {sha} Maps optional input flag by delegating callback decision to policy::allowed.\npub fn gate_cb(b: Option<bool>) -> Option<bool> {{ b.map(allowed) }}\n"
+        ),
+    );
+    run_gates(bdir, ".chrono-harness/backend-gates.json", "boundary-flow").expect(
+        "direct call and invoking combinator callback to policy::allowed with qualified vstd::prelude::verus! must pass",
+    );
+
+    // --- Point 9: `unit-mutants` and `proof-controls` succeed when `TMPDIR` is inside the project! ---
+    let bin = openchrono_tests::openchrono_test_binary();
+    let in_proj_sample = setup_sample();
+    let in_proj_tmp = in_proj_sample.path().join(".in-project-tmpdir");
+    fs::create_dir_all(&in_proj_tmp).unwrap();
+    let fake_verus_p9 = in_proj_sample.path().join("fake_verus_p9");
+    fs::copy(env!("CARGO_BIN_EXE_test_standin"), &fake_verus_p9).unwrap();
+    fs::set_permissions(&fake_verus_p9, fs::Permissions::from_mode(0o755)).unwrap();
+    write_file(
+        in_proj_sample.path(),
+        "fake_verus_p9.standin.json",
+        r#"{"kind":"gates_fake_verus"}"#,
+    );
+
+    let out_um_p9 = Command::new(bin)
+        .args([
+            "gates",
+            "unit-mutants",
+            "--root",
+            in_proj_sample.path().to_str().unwrap(),
+            "--config",
+            ".chrono-harness/backend-gates.json",
+        ])
+        .env("TMPDIR", &in_proj_tmp)
+        .output()
+        .unwrap();
+    assert!(
+        out_um_p9.status.success(),
+        "unit-mutants with TMPDIR inside project failed: {}",
+        String::from_utf8_lossy(&out_um_p9.stderr)
+    );
+
+    let out_pc_p9 = Command::new(bin)
+        .args([
+            "gates",
+            "proof-controls",
+            "--root",
+            in_proj_sample.path().to_str().unwrap(),
+            "--config",
+            ".chrono-harness/backend-gates.json",
+        ])
+        .env("TMPDIR", &in_proj_tmp)
+        .env("VERUS", &fake_verus_p9)
+        .output()
+        .unwrap();
+    assert!(
+        out_pc_p9.status.success(),
+        "proof-controls with TMPDIR inside project failed: {}",
+        String::from_utf8_lossy(&out_pc_p9.stderr)
+    );
 }

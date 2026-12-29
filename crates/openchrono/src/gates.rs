@@ -3,13 +3,14 @@
 use crate::json_strict::parse_json_strict;
 use crate::process_runner::run_bounded_process;
 use crate::rust_ast::{
-    collect_proven_functions_and_boundary_presence, find_function_line_span,
+    FunctionSpan, collect_proven_functions_and_boundary_presence, find_function_span,
     inspect_boundary_functions_in_file, parse_verus_source,
 };
 use crate::verified_dag::{compute_topological_rank, evaluate_dependency_graph};
 use crate::verified_mutants::{
-    MutantRunOutcome, ProofControlOutcome, classify_mutant_process, classify_proof_control_process,
-    is_mutant_killed, is_mutant_runner_admitted, is_proof_control_verified, line_in_span,
+    MutantRunOutcome, ProofControlOutcome, admit_baseline_mutant_run, classify_mutant_process,
+    classify_proof_control_process, is_expected_test_name_match, is_mutant_killed,
+    is_mutant_runner_admitted, is_proof_control_verified, pos_in_span,
 };
 use crate::verified_paths::{is_valid_relative_path, is_valid_safe_id, should_skip_workspace_dir};
 use crate::verified_selection::{decide_boundary_flow_coverage, decide_gate_coverage};
@@ -169,8 +170,20 @@ fn run_bounded_command(
     })
 }
 
-// verus-boundary 894ae2a82fffe85260e4a1b226df912e1c328524bdd268df2978ce6fd8b632e5 Walks workspace directories to copy regular files into a disposable directory while delegating directory skip decisions to verified_paths::should_skip_workspace_dir.
+// verus-boundary 2306413170739e5c37f94d5fb258b0d795a689c26f087e00482269ac377ee2dd mechanical: walks and dispatches a full workspace directory copy to copy_workspace_excluding with no extra in-tree exclusion path.
 pub fn copy_workspace(root: &Path, dst: &Path) -> Result<(), String> {
+    copy_workspace_excluding(root, dst, None)
+}
+
+// verus-boundary 4166a0ce39db8518bc9201925e2bdebdd0cd8c65c4df46ed4730a0b425132168 Walks workspace directories to copy regular files into `dst` while excluding `dst`, `extra_exclude` (such as a `TMPDIR` container inside the workspace), and directories skipped by verified_paths::should_skip_workspace_dir.
+fn copy_workspace_excluding(
+    root: &Path,
+    dst: &Path,
+    extra_exclude: Option<&Path>,
+) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("Failed creating {}: {e}", dst.display()))?;
+    let canon_dst = dst.canonicalize().ok();
+    let canon_extra = extra_exclude.and_then(|p| p.canonicalize().ok());
     let mut stack = vec![(root.to_path_buf(), PathBuf::new())];
     while let Some((src_dir, rel_dir)) = stack.pop() {
         let target_dir = dst.join(&rel_dir);
@@ -187,18 +200,29 @@ pub fn copy_workspace(root: &Path, dst: &Path) -> Result<(), String> {
             if ft.is_symlink() {
                 continue;
             }
+            let entry_path = entry.path();
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
             if ft.is_dir() {
-                let has_cachedir_tag = entry.path().join("CACHEDIR.TAG").is_file();
+                if entry_path == dst || extra_exclude == Some(entry_path.as_path()) {
+                    continue;
+                }
+                if let Ok(canon_entry) = entry_path.canonicalize() {
+                    if canon_dst.as_ref() == Some(&canon_entry)
+                        || canon_extra.as_ref() == Some(&canon_entry)
+                    {
+                        continue;
+                    }
+                }
+                let has_cachedir_tag = entry_path.join("CACHEDIR.TAG").is_file();
                 if should_skip_workspace_dir(&rel_parent, &name_str, has_cachedir_tag) {
                     continue;
                 }
-                stack.push((entry.path(), rel_dir.join(&name)));
+                stack.push((entry_path, rel_dir.join(&name)));
             } else if ft.is_file() {
                 let dest_file = target_dir.join(&name);
-                fs::copy(entry.path(), &dest_file)
-                    .map_err(|e| format!("Failed copying {}: {e}", entry.path().display()))?;
+                fs::copy(&entry_path, &dest_file)
+                    .map_err(|e| format!("Failed copying {}: {e}", entry_path.display()))?;
             }
         }
     }
@@ -231,7 +255,133 @@ fn apply_single_edit(
         .map_err(|e| format!("{label}: cannot write {}: {e}", file_path.display()))
 }
 
-// verus-boundary 53d712fbe91a828fac501f61fe061842e5d48a22e7f60587a6f0a573326465ab Reads `cargo metadata --locked`, builds internal and external dependency check vectors, proves acyclicity and edge admission via verified_dag::compute_topological_rank and verified_dag::evaluate_dependency_graph, and runs configured external checks.
+// verus-boundary 0b54e2ae8933fdfce274ac2dd68f6d708971d6b84015f0691f11753d052f14d7 mechanical: parses `[patch.*]` tables in a workspace root `Cargo.toml` and returns canonical `Cargo.toml` paths for patched entries declaring `path = "..."`.
+fn collect_patched_manifest_paths(ws_root: &Path) -> BTreeMap<String, Vec<PathBuf>> {
+    let mut out: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    let Ok(raw) = fs::read_to_string(ws_root.join("Cargo.toml")) else {
+        return out;
+    };
+    let mut in_patch_section = false;
+    let mut subtable_pkg: Option<String> = None;
+    let mut subtable_package_override: Option<String> = None;
+    let mut subtable_path: Option<String> = None;
+
+    let flush_subtable = |out: &mut BTreeMap<String, Vec<PathBuf>>,
+                          key_opt: &mut Option<String>,
+                          pkg_ov: &mut Option<String>,
+                          p_opt: &mut Option<String>| {
+        if let (Some(k), Some(p)) = (key_opt.take(), p_opt.take()) {
+            let crate_name = pkg_ov.take().unwrap_or(k);
+            if let Ok(canon) = ws_root.join(p).join("Cargo.toml").canonicalize() {
+                out.entry(crate_name).or_default().push(canon);
+            }
+        } else {
+            *key_opt = None;
+            *pkg_ov = None;
+            *p_opt = None;
+        }
+    };
+
+    let extract_toml_string = |val_part: &str| -> Option<String> {
+        let trimmed = val_part.trim();
+        let after_q = trimmed.strip_prefix('"')?;
+        let end_q = after_q.find('"')?;
+        Some(after_q[..end_q].to_owned())
+    };
+
+    for raw_line in raw.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(hdr) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            flush_subtable(
+                &mut out,
+                &mut subtable_pkg,
+                &mut subtable_package_override,
+                &mut subtable_path,
+            );
+            let h = hdr.trim();
+            if let Some(rest) = h.strip_prefix("patch.") {
+                // Distinguish `[patch.crates-io]` / `[patch."url"]` (1 segment) from
+                // `[patch.crates-io.edge_store]` (2 segments).
+                let rest_trimmed = rest.trim();
+                let after_source = if let Some(after_q) = rest_trimmed.strip_prefix('"') {
+                    after_q.find('"').map(|idx| after_q[idx + 1..].trim())
+                } else if let Some(after_q) = rest_trimmed.strip_prefix('\'') {
+                    after_q.find('\'').map(|idx| after_q[idx + 1..].trim())
+                } else {
+                    Some(
+                        rest_trimmed
+                            .find('.')
+                            .map_or("", |idx| &rest_trimmed[idx..]),
+                    )
+                };
+                match after_source {
+                    Some("") => {
+                        in_patch_section = true;
+                    }
+                    Some(dot_pkg) if dot_pkg.starts_with('.') => {
+                        in_patch_section = false;
+                        let pkg_key = dot_pkg[1..].trim().trim_matches('"').trim_matches('\'');
+                        if !pkg_key.is_empty() && !pkg_key.contains('.') {
+                            subtable_pkg = Some(pkg_key.to_owned());
+                        }
+                    }
+                    _ => {
+                        in_patch_section = false;
+                    }
+                }
+            } else {
+                in_patch_section = false;
+            }
+            continue;
+        }
+
+        if let Some(ref _active_sub) = subtable_pkg {
+            if let Some((k, v)) = line.split_once('=') {
+                match k.trim() {
+                    "path" => subtable_path = extract_toml_string(v),
+                    "package" => subtable_package_override = extract_toml_string(v),
+                    _ => {}
+                }
+            }
+        } else if in_patch_section {
+            if let Some((k, v)) = line.split_once('=') {
+                let key_name = k.trim().trim_matches('"').trim_matches('\'');
+                let rhs = v.trim();
+                if let Some(inner) = rhs.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                    let mut inline_path = None;
+                    let mut inline_pkg = None;
+                    for field in inner.split(',') {
+                        if let Some((fk, fv)) = field.split_once('=') {
+                            match fk.trim() {
+                                "path" => inline_path = extract_toml_string(fv),
+                                "package" => inline_pkg = extract_toml_string(fv),
+                                _ => {}
+                            }
+                        }
+                    }
+                    if let Some(p) = inline_path {
+                        let crate_name = inline_pkg.unwrap_or_else(|| key_name.to_owned());
+                        if let Ok(canon) = ws_root.join(p).join("Cargo.toml").canonicalize() {
+                            out.entry(crate_name).or_default().push(canon);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    flush_subtable(
+        &mut out,
+        &mut subtable_pkg,
+        &mut subtable_package_override,
+        &mut subtable_path,
+    );
+    out
+}
+
+// verus-boundary 67e5565068e360afcc8198126daba06a71221cbd730c9d42eaf285253e8850d0 Reads `cargo metadata --locked` (including `[patch]` and resolved workspace edges), builds internal and external dependency check vectors, proves acyclicity and edge admission via verified_dag::compute_topological_rank and verified_dag::evaluate_dependency_graph, and runs configured external checks.
 pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value, String> {
     if section.packages.is_empty() {
         return Err("'boundaries.packages' must declare workspace crates.".to_owned());
@@ -305,6 +455,8 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
 
     let mut workspace_pkgs: BTreeMap<String, Value> = BTreeMap::new();
     let mut manifest_canon_to_name: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut ws_roots: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut resolved_metas: Vec<Value> = Vec::new();
     for manifest_rel in &manifests {
         let proc_res = run_bounded_command(
             &[
@@ -329,6 +481,9 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
         }
         let meta: Value = serde_json::from_str(&proc_res.stdout)
             .map_err(|e| format!("Invalid cargo metadata JSON for {manifest_rel}: {e}"))?;
+        if let Some(ws_r) = meta.get("workspace_root").and_then(Value::as_str) {
+            ws_roots.insert(PathBuf::from(ws_r));
+        }
         let member_ids: BTreeSet<String> = meta
             .get("workspace_members")
             .and_then(Value::as_array)
@@ -366,6 +521,86 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
             }
             manifest_canon_to_name.insert(pkg_manifest_canon, name.clone());
             workspace_pkgs.insert(name, pkg.clone());
+        }
+
+        // Also query resolved graph offline when `Cargo.lock` is present so `[patch]` redirections
+        // to workspace crates are classified as internal edges (#68 point 1).
+        if let Ok(full_res) = run_bounded_command(
+            &[
+                "cargo".to_owned(),
+                "metadata".to_owned(),
+                "--format-version".to_owned(),
+                "1".to_owned(),
+                "--locked".to_owned(),
+                "--offline".to_owned(),
+                "--manifest-path".to_owned(),
+                manifest_rel.clone(),
+            ],
+            root,
+            &[],
+            180,
+        ) {
+            if !full_res.timed_out && full_res.exit_code == Some(0) {
+                if let Ok(full_meta) = serde_json::from_str::<Value>(&full_res.stdout) {
+                    resolved_metas.push(full_meta);
+                }
+            }
+        }
+    }
+
+    let mut patched_internal_names: BTreeSet<String> = BTreeSet::new();
+    for ws_r in &ws_roots {
+        for (crate_name, canon_list) in collect_patched_manifest_paths(ws_r) {
+            if canon_list.iter().any(|c| {
+                manifest_canon_to_name
+                    .get(c)
+                    .is_some_and(|m| m == &crate_name)
+            }) {
+                patched_internal_names.insert(crate_name);
+            }
+        }
+    }
+
+    let mut resolved_internal_edges: BTreeSet<(String, String)> = BTreeSet::new();
+    for full_meta in &resolved_metas {
+        let mut id_to_internal_name: BTreeMap<&str, &str> = BTreeMap::new();
+        if let Some(pkgs) = full_meta.get("packages").and_then(Value::as_array) {
+            for p in pkgs {
+                if let (Some(pid), Some(mpath)) = (
+                    p.get("id").and_then(Value::as_str),
+                    p.get("manifest_path").and_then(Value::as_str),
+                ) {
+                    if let Ok(canon) = Path::new(mpath).canonicalize() {
+                        if let Some(internal_name) = manifest_canon_to_name.get(&canon) {
+                            id_to_internal_name.insert(pid, internal_name.as_str());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(nodes) = full_meta
+            .get("resolve")
+            .and_then(|r| r.get("nodes"))
+            .and_then(Value::as_array)
+        {
+            for node in nodes {
+                let Some(from_id) = node.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(&from_name) = id_to_internal_name.get(from_id) else {
+                    continue;
+                };
+                if let Some(deps) = node.get("deps").and_then(Value::as_array) {
+                    for d in deps {
+                        if let Some(to_id) = d.get("pkg").and_then(Value::as_str) {
+                            if let Some(&to_name) = id_to_internal_name.get(to_id) {
+                                resolved_internal_edges
+                                    .insert((from_name.to_owned(), to_name.to_owned()));
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -430,13 +665,16 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
                 continue;
             };
             let is_dev = dep.get("kind").and_then(Value::as_str) == Some("dev");
-            let is_internal_dep = dep.get("source").is_none_or(Value::is_null)
-                && dep
-                    .get("path")
-                    .and_then(Value::as_str)
+            let dep_path_opt = dep.get("path").and_then(Value::as_str);
+            let is_path_internal = dep.get("source").is_none_or(Value::is_null)
+                && dep_path_opt
                     .and_then(|p| Path::new(p).join("Cargo.toml").canonicalize().ok())
                     .and_then(|canon| manifest_canon_to_name.get(&canon))
                     .is_some_and(|member_name| member_name == target);
+            let is_patched_internal = dep_path_opt.is_none()
+                && (resolved_internal_edges.contains(&(name.clone(), target.to_owned()))
+                    || patched_internal_names.contains(target));
+            let is_internal_dep = is_path_internal || is_patched_internal;
             if is_internal_dep {
                 let permitted = if is_dev {
                     allow_dev_map[name].contains(target)
@@ -721,11 +959,72 @@ fn parse_verus_verification_failed(stdout: &str, stderr: &str) -> bool {
         && combined.contains("error")
 }
 
-// verus-boundary 74f663c2a35ab58a3e77796ad120869910886e48105fef5e09e4b18ea7e63bd7 Splits Verus diagnostic output into individual error blocks and checks via verified_mutants::line_in_span whether a single error block both hits the target function's `(start_line, end_line)` span and contains `expect_output` (falling back to function-name attribution only when no `--> file:line:col` span is emitted).
+// verus-boundary 95ef64aa43704d32901e089c2f129266db3d16b644d7458cdfaa3e3cc72d195c mechanical: normalizes a Verus diagnostic file path relative to `work_dir` so suffix collisions (`nested/p.rs` vs `p.rs`) are rejected.
+fn diagnostic_file_matches_source(work_dir: &Path, raw_file: &str, source_rel: &str) -> bool {
+    let norm_source = source_rel.replace('\\', "/");
+    let norm_source = norm_source.strip_prefix("./").unwrap_or(&norm_source);
+    let cleaned = raw_file.trim().replace('\\', "/");
+    let cleaned = cleaned.strip_prefix("./").unwrap_or(&cleaned);
+    if cleaned == norm_source {
+        return true;
+    }
+    let p = Path::new(raw_file.trim());
+    if p.is_absolute() {
+        if let Ok(rel) = p.strip_prefix(work_dir) {
+            return rel.to_string_lossy().replace('\\', "/") == norm_source;
+        }
+        if let (Ok(cp), Ok(cw)) = (p.canonicalize(), work_dir.canonicalize()) {
+            if let Ok(rel) = cp.strip_prefix(&cw) {
+                return rel.to_string_lossy().replace('\\', "/") == norm_source;
+            }
+        }
+    }
+    false
+}
+
+// verus-boundary 8b2a4b56be86c85b7a3f6178a12737623017f2c8d2e84c3f93beae5a5b4e6402 mechanical: extracts non-source diagnostic message lines (error headers, `= note`/`= help` lines, and caret underline labels) from a single Verus error block, excluding quoted source code lines.
+fn extract_diagnostic_message_text(block: &[&str]) -> String {
+    let mut msg_lines: Vec<&str> = Vec::new();
+    for &raw_line in block {
+        let trimmed = raw_line.trim_start();
+        if trimmed.starts_with("-->") || trimmed.starts_with(":::") {
+            continue;
+        }
+        if let Some(pipe_idx) = raw_line.find('|') {
+            let gutter = raw_line[..pipe_idx].trim();
+            let after_pipe = raw_line[pipe_idx + 1..].trim_start();
+            if !gutter.is_empty() && gutter.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+                // Numbered quoted source line (`12 | assert(2 == 1); // ...`) — exclude!
+                continue;
+            }
+            if gutter.is_empty() {
+                if after_pipe.is_empty() {
+                    continue;
+                }
+                if after_pipe.starts_with('^') || after_pipe.starts_with('-') {
+                    let label = after_pipe
+                        .trim_start_matches(|c: char| c == '^' || c == '-' || c.is_whitespace());
+                    if !label.is_empty() {
+                        msg_lines.push(label);
+                    }
+                } else if let Some(eq_note) = after_pipe.strip_prefix('=') {
+                    msg_lines.push(eq_note.trim());
+                }
+                // Any other `<spaces> | ...` line is a multi-line quoted source continuation — exclude!
+                continue;
+            }
+        }
+        msg_lines.push(trimmed);
+    }
+    msg_lines.join("\n")
+}
+
+// verus-boundary 7a367e80c7bf7bae8aea30df5dc53a18fb96f5b51c2ac954382536694b56a88f Splits Verus diagnostic output into individual error blocks and checks via verified_mutants::pos_in_span whether a single error block matches the exact `source_rel` file, hits the target function's `(start_line, start_col, end_line, end_col)` span, and contains `expect_output` in its diagnostic message text (excluding quoted source comments).
 fn inspect_verus_target_errors(
+    work_dir: &Path,
     source_rel: &str,
     fn_name: &str,
-    span: Option<(usize, usize)>,
+    span: Option<FunctionSpan>,
     expect_output: &str,
     stdout: &str,
     stderr: &str,
@@ -738,7 +1037,10 @@ fn inspect_verus_target_errors(
         let trimmed_start = raw_line.trim_start();
         if let Some(loc) = trimmed_start.strip_prefix("-->") {
             let parts: Vec<&str> = loc.trim().rsplitn(3, ':').collect();
-            if parts.len() == 3 && parts[1].parse::<usize>().is_ok() {
+            if parts.len() == 3
+                && parts[0].parse::<usize>().is_ok()
+                && parts[1].parse::<usize>().is_ok()
+            {
                 saw_any_arrow_span = true;
             }
         }
@@ -777,7 +1079,7 @@ fn inspect_verus_target_errors(
     let mut hit_target = false;
     let mut matched_expect = false;
     for block in &error_blocks {
-        let block_text = block.join("\n");
+        let diag_messages = extract_diagnostic_message_text(block);
         let block_hits = if saw_any_arrow_span {
             block.iter().any(|raw_line| {
                 let Some(loc) = raw_line.trim_start().strip_prefix("-->") else {
@@ -787,21 +1089,32 @@ fn inspect_verus_target_errors(
                 if parts.len() != 3 {
                     return false;
                 }
+                let Ok(col_no) = parts[0].parse::<usize>() else {
+                    return false;
+                };
                 let Ok(line_no) = parts[1].parse::<usize>() else {
                     return false;
                 };
-                let file_part = parts[2].replace('\\', "/");
-                if file_part != source_rel && !file_part.ends_with(&format!("/{source_rel}")) {
+                if !diagnostic_file_matches_source(work_dir, parts[2], source_rel) {
                     return false;
                 }
-                span.is_some_and(|(s, e)| line_in_span(line_no, s, e))
+                span.is_some_and(|s| {
+                    pos_in_span(
+                        line_no,
+                        col_no,
+                        s.start_line,
+                        s.start_col,
+                        s.end_line,
+                        s.end_col,
+                    )
+                })
             })
         } else {
-            block_text.contains(fn_name)
+            diag_messages.contains(fn_name)
         };
         if block_hits {
             hit_target = true;
-            if block_text.contains(expect_output) {
+            if diag_messages.contains(expect_output) {
                 matched_expect = true;
             }
         }
@@ -809,7 +1122,7 @@ fn inspect_verus_target_errors(
     (hit_target, matched_expect)
 }
 
-// verus-boundary 72d53b690492e2b2bd55df83997c94866a866350b90b16ccc5e7c21dc0f1acbd Validates control IDs via verified_paths::is_valid_safe_id, mutates disposable workspace copies, attributes Verus failures to the target function span via verified_mutants::classify_proof_control_process, and verifies non-vacuous postconditions via verified_mutants::is_proof_control_verified.
+// verus-boundary b924b181e22525a6603163be3f51ff9c467a424e8ed9b2a525a6a3f0b9463a5e Validates control IDs via verified_paths::is_valid_safe_id, mutates disposable workspace copies, attributes Verus failures to the target function span via verified_mutants::classify_proof_control_process, and verifies non-vacuous postconditions via verified_mutants::is_proof_control_verified.
 pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Result<Value, String> {
     if controls.is_empty() {
         return Err("'proof_controls' must be a non-empty list.".to_owned());
@@ -860,7 +1173,7 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
         }
         let orig_text = fs::read_to_string(&orig_source_path)
             .map_err(|e| format!("Cannot read {}: {e}", item.source))?;
-        if find_function_line_span(&orig_text, &item.function).is_none() {
+        if find_function_span(&orig_text, &item.function).is_none() {
             return Err(format!(
                 "Proof control {:?}: target function {:?} not found in {}.",
                 item.id, item.function, item.source
@@ -868,7 +1181,7 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
         }
 
         let work = tmp.path().join(&item.id);
-        copy_workspace(root, &work)?;
+        copy_workspace_excluding(root, &work, Some(tmp.path()))?;
         let mutated_source_path = work.join(&item.source);
         apply_single_edit(
             &mutated_source_path,
@@ -877,7 +1190,7 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
             &format!("proof control {:?}", item.id),
         )?;
         let mutated_text = fs::read_to_string(&mutated_source_path).unwrap_or_default();
-        let mutated_span = find_function_line_span(&mutated_text, &item.function);
+        let mutated_span = find_function_span(&mutated_text, &item.function);
 
         let verus_bin = item
             .verus
@@ -901,6 +1214,7 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
         let res = run_bounded_command(&argv, &work, &[], timeout_secs)?;
         let verus_failed = parse_verus_verification_failed(&res.stdout, &res.stderr);
         let (hit_target, matched_expect) = inspect_verus_target_errors(
+            &work,
             &item.source,
             &item.function,
             mutated_span,
@@ -947,7 +1261,152 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
     Ok(json!({ "controls_verified": controls.len() }))
 }
 
-// verus-boundary ef5587225b818583388d476d7c543499e58aeac133e021a0df32286cd673638d mechanical: scans Cargo or custom test-runner output lines to reject compiler errors and check whether a single failure line names the target test.
+// verus-boundary b8dbe62b3df7e3afae3196e192b2d5bc3a6f314fcc6a0c9c0a1432b0e086d305 Trims leading and trailing whitespace and delegates exact or final-segment test-name matching to verified_mutants::is_expected_test_name_match.
+fn test_name_matches_expected(actual_name: &str, expect_test: &str) -> bool {
+    is_expected_test_name_match(actual_name.trim(), expect_test.trim())
+}
+
+// verus-boundary 37fd4f27b5aefdd546e7b5687a105cc919fd0baa3e089601f75e7b00d62c4ce5 mechanical: tokenizes a custom test-runner line into complete Unicode identifier/path tokens (`alphanumeric`, `_`, `:`) and checks whether any token matches `expect_test`.
+fn custom_line_mentions_test_name(line: &str, expect_test: &str) -> bool {
+    line.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| test_name_matches_expected(tok, expect_test))
+}
+
+#[derive(Default)]
+struct ParsedCargoTestRun {
+    compile_error: bool,
+    runner_confirmed_failure: bool,
+    passed_tests: BTreeSet<String>,
+    failed_tests: BTreeSet<String>,
+}
+
+// verus-boundary 5a63bd9007c63d32e48fc89ad7edf5a15a003c2d45075d746ba5afe17831f2a4 mechanical: parses Cargo `libtest` (normal and `--quiet`) and `cargo nextest` output to extract exact passed and failed test names while ignoring captured panic output inside `failures:` stdout blocks.
+fn parse_cargo_test_run(stdout: &str, stderr: &str) -> ParsedCargoTestRun {
+    let mut out = ParsedCargoTestRun::default();
+    for raw in stderr.lines().chain(stdout.lines()) {
+        if raw.starts_with("error: could not compile") || raw.starts_with("error: aborting due to")
+        {
+            out.compile_error = true;
+            return out;
+        }
+    }
+
+    let mut in_failures_region = false;
+    let mut in_captured_stdout = false;
+    let mut pending_summary_failures: Vec<String> = Vec::new();
+
+    for raw_line in stdout.lines().chain(stderr.lines()) {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        // `cargo nextest` unindented status lines (`PASS [ ... ] bin test_name` / `FAIL [ ... ] bin test_name`)
+        if !in_failures_region {
+            if let Some(after_pass) = raw_line.strip_prefix("PASS [") {
+                if let Some((_, rest)) = after_pass.split_once(']') {
+                    let parts: Vec<&str> = rest.split_whitespace().collect();
+                    if let Some(&test_name) = parts.last() {
+                        out.passed_tests.insert(test_name.to_owned());
+                    }
+                }
+                continue;
+            }
+            if let Some(after_fail) = raw_line.strip_prefix("FAIL [") {
+                if let Some((_, rest)) = after_fail.split_once(']') {
+                    let parts: Vec<&str> = rest.split_whitespace().collect();
+                    if let Some(&test_name) = parts.last() {
+                        out.runner_confirmed_failure = true;
+                        out.failed_tests.insert(test_name.to_owned());
+                    }
+                }
+                continue;
+            }
+        }
+
+        if trimmed == "failures:" && raw_line == "failures:" {
+            in_failures_region = true;
+            in_captured_stdout = false;
+            pending_summary_failures.clear();
+            continue;
+        }
+
+        if trimmed.starts_with("test result: ") && raw_line.starts_with("test result: ") {
+            if trimmed.starts_with("test result: FAILED.") {
+                out.runner_confirmed_failure = true;
+                for name in pending_summary_failures.drain(..) {
+                    out.failed_tests.insert(name);
+                }
+            } else {
+                pending_summary_failures.clear();
+            }
+            in_failures_region = false;
+            in_captured_stdout = false;
+            continue;
+        }
+
+        if in_failures_region {
+            if trimmed.starts_with("---- ") && trimmed.ends_with(" ----") {
+                in_captured_stdout = true;
+                pending_summary_failures.clear();
+                continue;
+            }
+            if !in_captured_stdout && raw_line.starts_with("    ") && !trimmed.contains(' ') {
+                pending_summary_failures.push(trimmed.to_owned());
+            }
+            continue;
+        }
+
+        // Outside `failures:` (live test execution lines before `failures:`):
+        if let Some(rest) = raw_line.strip_prefix("test ") {
+            if let Some(name) = rest.strip_suffix(" ... ok") {
+                out.passed_tests.insert(name.trim().to_owned());
+            } else if let Some(name) = rest.strip_suffix(" ... FAILED") {
+                out.failed_tests.insert(name.trim().to_owned());
+            }
+        } else if let Some(name) = raw_line.strip_suffix(" --- FAILED") {
+            let clean = name.trim();
+            if !clean.is_empty() && !clean.contains(' ') {
+                out.failed_tests.insert(clean.to_owned());
+            }
+        }
+    }
+    out
+}
+
+// verus-boundary 8d0f4997dcf7fca48517c9854bfb6ccba785ef4c4ffee2ace7e1b150aa218424 mechanical: filters out `--quiet` and `-q` flags from a `cargo test` argument vector and collects the remaining arguments for the baseline run.
+fn strip_cargo_quiet_flags(argv: &[String]) -> Vec<String> {
+    argv.iter()
+        .filter(|a| a.as_str() != "--quiet" && a.as_str() != "-q")
+        .cloned()
+        .collect()
+}
+
+// verus-boundary 02477813fa5ace1cdeaeb77a5b8578677899f662f66380045854a0072c1b8ec4 mechanical: checks whether an unmutated baseline test execution observed the named `expect_test` passing.
+fn inspect_baseline_named_test_passed(
+    is_cargo_runner: bool,
+    expect_test: &str,
+    stdout: &str,
+    stderr: &str,
+) -> bool {
+    if is_cargo_runner {
+        let parsed = parse_cargo_test_run(stdout, stderr);
+        !parsed.compile_error
+            && !parsed.runner_confirmed_failure
+            && parsed
+                .passed_tests
+                .iter()
+                .any(|name| test_name_matches_expected(name, expect_test))
+    } else {
+        stdout
+            .lines()
+            .chain(stderr.lines())
+            .any(|line| custom_line_mentions_test_name(line, expect_test))
+    }
+}
+
+// verus-boundary 4fbda3debe433e9e21324a388b6a0d812389abb0a50c63642056f36dfe59385e mechanical: inspects Cargo or custom test-runner output to reject compiler errors and check whether the exact named `expect_test` failed.
 fn inspect_mutant_test_output(
     is_cargo_runner: bool,
     custom_failure_pattern: Option<&str>,
@@ -955,59 +1414,36 @@ fn inspect_mutant_test_output(
     stdout: &str,
     stderr: &str,
 ) -> (bool, bool) {
-    let line_mentions_test_name = |line: &str| -> bool {
-        let is_ident_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-        let hay = line.as_bytes();
-        let needle = expect_test.as_bytes();
-        if needle.is_empty() || needle.len() > hay.len() {
-            return false;
-        }
-        let mut pos = 0usize;
-        while let Some(rel) = line[pos..].find(expect_test) {
-            let idx = pos + rel;
-            let before_ok = idx == 0 || !is_ident_byte(hay[idx - 1]);
-            let after_idx = idx + needle.len();
-            let after_ok = after_idx == hay.len() || !is_ident_byte(hay[after_idx]);
-            if before_ok && after_ok {
-                return true;
-            }
-            pos = idx + 1;
-        }
-        false
-    };
-
-    let combined = format!("{stdout}\n{stderr}");
-    let compile_err =
-        combined.contains("could not compile") || combined.contains("error: aborting due to");
-    if compile_err {
-        return (false, false);
-    }
     if is_cargo_runner {
-        let runner_confirmed = combined.lines().any(|line| {
-            let trimmed = line.trim();
-            trimmed.starts_with("test result: FAILED.") || trimmed.starts_with("FAIL [")
-        });
-        let named_failed = runner_confirmed
-            && combined.lines().any(|line| {
-                let trimmed = line.trim();
-                ((trimmed.starts_with("test ") && trimmed.ends_with("... FAILED"))
-                    || trimmed.starts_with("FAIL ["))
-                    && line_mentions_test_name(trimmed)
-            });
-        (runner_confirmed, named_failed)
+        let parsed = parse_cargo_test_run(stdout, stderr);
+        if parsed.compile_error {
+            return (false, false);
+        }
+        let named_failed = parsed.runner_confirmed_failure
+            && parsed
+                .failed_tests
+                .iter()
+                .any(|name| test_name_matches_expected(name, expect_test));
+        (parsed.runner_confirmed_failure, named_failed)
     } else if let Some(pattern) = custom_failure_pattern {
+        let combined = format!("{stdout}\n{stderr}");
+        if combined.contains("error: could not compile")
+            || combined.contains("error: aborting due to")
+        {
+            return (false, false);
+        }
         let runner_confirmed = combined.lines().any(|line| line.contains(pattern));
         let named_failed = runner_confirmed
-            && combined
-                .lines()
-                .any(|line| line.contains(pattern) && line_mentions_test_name(line));
+            && combined.lines().any(|line| {
+                line.contains(pattern) && custom_line_mentions_test_name(line, expect_test)
+            });
         (runner_confirmed, named_failed)
     } else {
         (false, false)
     }
 }
 
-// verus-boundary c2c31b60206ee7cbecb87686005ec64d98be2d7baa130c62031cdf6aa389e919 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, runs unchanged baseline tests first, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary 03e653c2d593de616d259699c477b085688f41af289c68ccd123bf64851e6de1 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -1075,8 +1511,8 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
     ];
 
     let baseline_work = tmp.path().join("_baseline");
-    copy_workspace(root, &baseline_work)?;
-    let mut baseline_outcomes: BTreeMap<Vec<String>, (bool, String)> = BTreeMap::new();
+    copy_workspace_excluding(root, &baseline_work, Some(tmp.path()))?;
+    let mut baseline_runs: BTreeMap<Vec<String>, ProcessResult> = BTreeMap::new();
     for item in mutants {
         let timeout_secs = item.timeout_seconds.unwrap_or(600);
         if timeout_secs == 0 {
@@ -1085,11 +1521,23 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
                 item.id
             ));
         }
-        if !baseline_outcomes.contains_key(&item.test_argv) {
-            let res =
-                run_bounded_command(&item.test_argv, &baseline_work, &baseline_env, timeout_secs)?;
-            let passed = !res.timed_out && res.exit_code == Some(0);
-            baseline_outcomes.insert(item.test_argv.clone(), (passed, res.stderr));
+        let prog_base = Path::new(&item.test_argv[0])
+            .file_name()
+            .map_or("", |n| n.to_str().unwrap_or(""));
+        let has_cargo_test = item
+            .test_argv
+            .iter()
+            .skip(1)
+            .any(|a| a == "test" || a == "nextest");
+        let is_cargo = prog_base == "cargo" && has_cargo_test;
+        let baseline_argv = if is_cargo {
+            strip_cargo_quiet_flags(&item.test_argv)
+        } else {
+            item.test_argv.clone()
+        };
+        if let std::collections::btree_map::Entry::Vacant(e) = baseline_runs.entry(baseline_argv) {
+            let res = run_bounded_command(e.key(), &baseline_work, &baseline_env, timeout_secs)?;
+            e.insert(res);
         }
     }
     let _ = fs::remove_dir_all(&baseline_work);
@@ -1097,14 +1545,45 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
     let _ = fs::remove_dir_all(&baseline_build);
 
     for (idx, item) in mutants.iter().enumerate() {
-        let (baseline_passed, baseline_stderr) = baseline_outcomes
-            .get(&item.test_argv)
-            .map(|(ok, err)| (*ok, err.as_str()))
-            .unwrap_or((false, ""));
+        let prog_base = Path::new(&item.test_argv[0])
+            .file_name()
+            .map_or("", |n| n.to_str().unwrap_or(""));
+        let has_cargo_test = item
+            .test_argv
+            .iter()
+            .skip(1)
+            .any(|a| a == "test" || a == "nextest");
+        let is_cargo = prog_base == "cargo" && has_cargo_test;
+        let baseline_key = if is_cargo {
+            strip_cargo_quiet_flags(&item.test_argv)
+        } else {
+            item.test_argv.clone()
+        };
+        let (baseline_cmd_ok, baseline_named_ok, baseline_stderr) = match baseline_runs
+            .get(&baseline_key)
+        {
+            Some(res) => {
+                let cmd_ok = !res.timed_out && res.exit_code == Some(0);
+                let named_ok = cmd_ok
+                    && inspect_baseline_named_test_passed(
+                        is_cargo,
+                        &item.expect_test,
+                        &res.stdout,
+                        &res.stderr,
+                    );
+                (
+                    cmd_ok,
+                    admit_baseline_mutant_run(res.timed_out, res.exit_code == Some(0), named_ok),
+                    res.stderr.as_str(),
+                )
+            }
+            None => (false, false, ""),
+        };
+        let baseline_passed = baseline_named_ok;
 
         let (outcome, mutant_stderr) = if baseline_passed {
             let work = tmp.path().join(format!("mutant-{idx}"));
-            copy_workspace(root, &work)?;
+            copy_workspace_excluding(root, &work, Some(tmp.path()))?;
             apply_single_edit(
                 &work.join(&item.source),
                 &item.find,
@@ -1125,21 +1604,12 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
                 ("CARGO_BUILD_BUILD_DIR", mutant_build_str.as_str()),
             ];
 
-            let prog_base = Path::new(&item.test_argv[0])
-                .file_name()
-                .map_or("", |n| n.to_str().unwrap_or(""));
-            let has_cargo_test = item
-                .test_argv
-                .iter()
-                .skip(1)
-                .any(|a| a == "test" || a == "nextest");
             let custom_pat = item
                 .expect_failure_output
                 .as_deref()
                 .filter(|s| !s.trim().is_empty());
             let admitted =
                 is_mutant_runner_admitted(prog_base, has_cargo_test, custom_pat.is_some());
-            let is_cargo = prog_base == "cargo" && has_cargo_test;
 
             let timeout_secs = item.timeout_seconds.unwrap_or(600);
             let res = run_bounded_command(&item.test_argv, &work, &mutant_env, timeout_secs);
@@ -1169,11 +1639,18 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
         };
 
         if !is_mutant_killed(baseline_passed, outcome) {
-            if !baseline_passed {
+            if !baseline_cmd_ok {
                 return Err(format!(
                     "Baseline unit tests failed before mutation ({}):\n{}",
                     item.test_argv.join(" "),
                     baseline_stderr.trim()
+                ));
+            }
+            if !baseline_passed {
+                return Err(format!(
+                    "Baseline unit tests before mutation did not run and pass expected test {:?} ({}).",
+                    item.expect_test,
+                    item.test_argv.join(" ")
                 ));
             }
             return Err(match outcome {

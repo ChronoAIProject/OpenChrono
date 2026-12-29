@@ -7,6 +7,7 @@
 use crate::json_strict::parse_json_strict;
 use crate::local_ci::sha256_hex;
 use crate::process_runner::run_bounded_process;
+use crate::verified_platform::is_matching_release_build;
 use crate::verified_receipts::{
     LandedCheckFacts, LandedCheckVerdict, LandedPollStep, ReleasePublishFacts,
     ReleasePublishVerdict, ReleaseTagFacts, ReleaseTagVerdict, admit_auto_merge_inputs,
@@ -831,4 +832,44 @@ pub fn cli_main(args: &[String]) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+// verus-boundary 60a1148256f29a97aeab49cd963820b95cff00f081df37833017958e0385f6fd Formats the `openchrono` display version by delegating release-tag tree matching to verified_platform::is_matching_release_build so builds differing from `v{version}` report `-dev` metadata instead of the released version.
+pub fn format_display_version(
+    version: &str,
+    github_ref: &str,
+    crate_tree: &str,
+    tag_tree: &str,
+    crate_clean: bool,
+    head_short: &str,
+) -> String {
+    let expected_ref = format!("refs/tags/v{version}");
+    let github_ref_matches = github_ref == expected_ref;
+    let trees_match = !crate_tree.is_empty() && crate_tree == tag_tree;
+    if is_matching_release_build(
+        github_ref_matches,
+        !crate_tree.is_empty(),
+        trees_match,
+        crate_clean,
+    ) {
+        version.to_owned()
+    } else if !head_short.is_empty() && crate_clean {
+        format!("{version}-dev+{head_short}")
+    } else if !head_short.is_empty() {
+        format!("{version}-dev+{head_short}.dirty")
+    } else {
+        format!("{version}-dev")
+    }
+}
+
+// verus-boundary a6ef1125e5df43cf95916b9d3d74c90bc2bbb7e819e47b9b2bf23e5b1e06110f mechanical: reads compile-time Git metadata exported by `build.rs` and formats the binary display version via `format_display_version`.
+pub fn display_version() -> String {
+    format_display_version(
+        crate::VERSION,
+        option_env!("OPENCHRONO_BUILD_GITHUB_REF").unwrap_or(""),
+        option_env!("OPENCHRONO_BUILD_CRATE_TREE").unwrap_or(""),
+        option_env!("OPENCHRONO_BUILD_TAG_TREE").unwrap_or(""),
+        matches!(option_env!("OPENCHRONO_BUILD_CRATE_CLEAN"), Some("true")),
+        option_env!("OPENCHRONO_BUILD_HEAD_SHORT").unwrap_or(""),
+    )
 }

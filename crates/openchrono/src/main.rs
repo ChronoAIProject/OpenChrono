@@ -1,11 +1,11 @@
 //! Thin command-line entry point for OpenChrono.
 
-use openchrono::VERSION;
+use openchrono::ci_cmd::display_version;
 use openchrono::process_runner::{install_signal_handlers, interrupted_signal};
 use openchrono::verified_platform::{CommandRoute, classify_top_command, is_supported_platform};
 use std::process::ExitCode;
 
-// verus-boundary 1a8d5b1ee846119ab3875bd85d778b6e5192bbbadab53261b3e09247c685fd33 Checks host OS/architecture via verified_platform::is_supported_platform, validates UTF-8 CLI arguments via `args_os` without printing raw bytes, and dispatches subcommands via verified_platform::classify_top_command.
+// verus-boundary 51f44861e6184ee95b633297e0029abb5784934e796de1b3e8e21ca44b43ff77 Checks host OS/architecture via verified_platform::is_supported_platform, validates UTF-8 CLI arguments via `args_os` without printing raw bytes, and dispatches subcommands via verified_platform::classify_top_command.
 fn main() -> ExitCode {
     install_signal_handlers();
 
@@ -31,12 +31,14 @@ fn main() -> ExitCode {
 
     let code = match classify_top_command(args.first().map(String::as_str)) {
         CommandRoute::Version => {
-            println!("openchrono {VERSION}");
+            let ver = display_version();
+            println!("openchrono {ver}");
             ExitCode::SUCCESS
         }
         CommandRoute::Help => {
+            let ver = display_version();
             println!(
-                "openchrono {VERSION}\nUsage: openchrono <--version | --help | gates | logs | plan | check | verus | rehearse | kit | ci>"
+                "openchrono {ver}\nUsage: openchrono <--version | --help | gates | logs | plan | check | verus | rehearse | kit | ci>"
             );
             ExitCode::SUCCESS
         }

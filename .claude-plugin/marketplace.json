@@ -8,7 +8,7 @@
     {
       "name": "openchrono",
       "description": "ChronoAI engineering methodology, infrastructure workflows and Chrono Harness CI plugin for Codex, Claude Code, Antigravity and compatible agent harnesses.",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "source": "./"
     }
   ]

@@ -15,6 +15,34 @@ pub fn is_supported_platform(os: &str, arch: &str) -> (supported: bool)
     (os == "linux" && arch == "x86_64") || (os == "macos" && arch == "aarch64")
 }
 
+pub open spec fn matching_release_build_spec(
+    github_ref_matches_tag: bool,
+    crate_tree_nonempty: bool,
+    crate_tree_matches_tag_tree: bool,
+    crate_worktree_clean: bool,
+) -> bool {
+    (github_ref_matches_tag || (crate_tree_nonempty && crate_tree_matches_tag_tree))
+        && crate_worktree_clean
+}
+
+pub fn is_matching_release_build(
+    github_ref_matches_tag: bool,
+    crate_tree_nonempty: bool,
+    crate_tree_matches_tag_tree: bool,
+    crate_worktree_clean: bool,
+) -> (exact: bool)
+    ensures
+        exact == matching_release_build_spec(
+            github_ref_matches_tag,
+            crate_tree_nonempty,
+            crate_tree_matches_tag_tree,
+            crate_worktree_clean,
+        ),
+{
+    (github_ref_matches_tag || (crate_tree_nonempty && crate_tree_matches_tag_tree))
+        && crate_worktree_clean
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandRoute {
     Version,

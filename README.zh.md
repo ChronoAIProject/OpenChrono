@@ -4,7 +4,7 @@
 
 **OpenChrono** 是面向 **Codex**、**Claude Code**、**Antigravity (`agy`)** 等主流插件客户端的 ChronoAI 跨平台工程插件与形式化验证配套 CLI（`openchrono`），围绕 **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)**、ChronoAI 共享基础设施（`NyxID`、`chrono-cd`）与标准 Rust/Verus/Web 技术栈构建。
 
-- **仓库职责边界**：跨语言通用的变更图选测、工作树生命周期、PR 策略与进程回执执行由上游 **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)** 负责；`OpenChrono` 承载 ChronoAI 专属基础设施规范（`NyxID`、`chrono-cd`、Rust + 严格 Verus + Web 架构约束）、8 个生命周期技能插件，以及 `openchrono` 二进制工具（`gates`、`logs`、`plan`、`check`、`verus`、`rehearse`、`kit`）。
+- **仓库职责边界**：跨语言通用的变更图选测、工作树生命周期、PR 策略与进程回执执行由上游 **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)** 负责；`OpenChrono` 承载 ChronoAI 专属基础设施规范（`NyxID`、`chrono-cd`、Rust + 严格 Verus + Web 架构约束）、8 个生命周期技能插件，以及 `openchrono` 二进制工具（`gates`、`logs`、`plan`、`check`、`verus`、`rehearse`、`kit`、`ci`）。
 - **支持平台与语言约束**：`openchrono` 全部使用 Rust 编写并用严格 Verus 证明核心决策（`sh` 仅用于 `.chrono-harness/ci/bootstrap.sh`、`.chrono-harness/install-tools.sh` 与 `.chrono-harness/installer/fetch.sh` 这三个工具安装引导脚本，零 Python 与 Node.js 代码）。预编译二进制仅支持 **`linux-x86_64`** 与 **`macos-aarch64`**；若未安装 `openchrono` 或当前平台不受支持，技能会明确报告并停止，绝不将未执行的门禁视为通过。
 
 ## “安装插件”与“仓库接入”分别带来什么
@@ -80,7 +80,7 @@
 OpenChrono 对本仓库自身执行同一套工程规范：
 
 - `.chrono-harness/` 基于 [`chrono-harness-copier`](https://github.com/chrono-harness/chrono-harness-copier) 安装（记录于 `.chrono-harness/template-answers.yml`，支持无冲突 `copier update`），根目录 `CLAUDE.md` 与 `AGENTS.md` 由 `chrono-instructions` 生成并在项目指引区链接 [guidelines/engineering-guidelines.md](guidelines/engineering-guidelines.md)。`openchrono kit export` 导出独立插件包时排除根目录 `AGENTS.md` 与 `CLAUDE.md`（且继续禁止 `.agents/`、`.claude/` 与 `.openchrono/`），`.github/workflows/check.yml` 执行 Chrono Harness 检查（根插件清单受 `contract_freeze` 冻结保护，`crates/openchrono` 通过严格 Verus、`rust-contracts`、`rustfmt`、`clippy -D warnings`、`cargo-deny` 与 `openchrono gates` 自检）。
-- GitHub `main` 分支已启用 Ruleset 强制保护：所有变更须经 Pull Request、通过必需状态检查 `check` 并以合并提交（`--no-ff`）合入，禁止强推与删分支，并已开启 **Allow auto-merge** 支持 Dependabot 自动合并。
+- GitHub `main` 分支已启用 Ruleset 强制保护：所有变更须经 Pull Request、通过必需状态检查 `check` 并以合并提交（`--no-ff`）合入，禁止强推与删分支，并已开启 **Allow auto-merge** 仅对通过 `check` 的兼容型 Dependabot 升级（`>= 1.0` 稳定依赖的单项次版本或补丁更新）自动合并。
 - 日常开发保持主检出干净停留在 `main`，统一在独立的 `chrono-worktree` 工作树中修改与验证。
 
 ```sh

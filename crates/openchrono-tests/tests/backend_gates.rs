@@ -778,6 +778,34 @@ fn unit_mutants_kill_named_test_and_reject_unknown_runners_compile_errors_or_sur
         err_cross.contains("Surviving unit mutant \"b-adapter-survivor\""),
         "expected b-adapter-survivor refusal, got: {err_cross}"
     );
+
+    // 9. Reopened #41: even when Cargo configuration sets a fixed `[build] build-dir` outside
+    //    `target-dir`, `unit-mutants` must isolate `CARGO_BUILD_BUILD_DIR` per copy so
+    //    `b-adapter-survivor` still cannot reuse `a-policy-mutant`'s intermediate build.
+    let fixed_build_dir = tempfile::Builder::new()
+        .prefix("openchrono-fixed-cargo-build-dir-")
+        .tempdir()
+        .expect("fixed build-dir tempdir");
+    write_file(
+        cross_crate.path(),
+        ".cargo/config.toml",
+        &format!(
+            "[build]\nbuild-dir = {:?}\n",
+            fixed_build_dir.path().to_string_lossy()
+        ),
+    );
+    let err_fixed_build_dir = run_gates(
+        cross_crate.path(),
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    )
+    .expect_err(
+        "surviving mutant must still be refused when Cargo config sets a fixed build.build-dir (#41)",
+    );
+    assert!(
+        err_fixed_build_dir.contains("Surviving unit mutant \"b-adapter-survivor\""),
+        "expected b-adapter-survivor refusal with fixed build-dir, got: {err_fixed_build_dir}"
+    );
 }
 
 #[test]

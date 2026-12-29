@@ -13,7 +13,7 @@ Reproducible step-1 benchmark measuring whether the OpenChrono plugin starts the
   - After `claude` exits, `plugin_eval` runs `cargo test --offline --locked`, writes `tests/oracle_eval.rs`, runs `cargo test --offline --locked --test oracle_eval -- --test-threads=1`, and scores `correct` (`true` iff baseline unit tests and every hidden oracle test pass) plus per-rubric mistakes.
 - **Controlled environment:**
   - **Harness & model:** Claude Code `2.1.358`, `claude-sonnet-5-6` (`--no-session-persistence --setting-sources local --strict-mcp-config`, isolating runs from user-global plugins and MCP servers).
-  - **Skill selection (`32` runs):** Clean commit `c4136a4e36463087e813d6574812ee5a451b895b` (`skill_selection_plugin_dirty = false`), `--plugin-dir <exported-plugin> --tools "Skill,Read,Glob,Grep" --max-turns 1 --effort low` inside either `chronoai-service` (`.chrono-harness/config.json`, `Cargo.toml`, `chrono-cd.yaml`) or `plain-python-csv` (standalone Python CSV utility with zero ChronoAI/Harness files).
+  - **Skill selection (`32` runs):** Clean commit `80deee13dafb220c6d765caedd1eed2fd24dee1e` (`skill_selection_plugin_dirty = false`), `--plugin-dir <exported-plugin> --tools "Skill,Read,Glob,Grep" --max-turns 1 --effort low` inside either `chronoai-service` (`.chrono-harness/config.json`, `Cargo.toml`, `chrono-cd.yaml`) or `plain-python-csv` (standalone Python CSV utility with zero ChronoAI/Harness files).
   - **Task comparison (`3 tasks × 2 arms × 2 runs = 12` runs):** Clean commit `371da534f027ef64e0712327c9d7b29edaf2a358` (`task_evaluation_plugin_dirty = false`). Both `without_plugin` and `with_plugin` pass the **exact same** tools and flags (`--tools "Skill,Bash,Read,Edit,Write,Glob,Grep" --max-turns 15 --effort medium --model sonnet --dangerously-skip-permissions --no-session-persistence --setting-sources local --strict-mcp-config`); **only** `--plugin-dir <exported-plugin>` differs between the two arms (enforced by `task_arms_share_identical_tools_and_flags_except_plugin_dir`).
 - **Offline tamper check:** `preregistered_skill_selection_and_task_oracles_are_complete_and_non_vacuous` validates **every** `.json` file in [`evals/results/`](results/) against [`evals/spec.json`](spec.json) (prompt/task IDs, arms, run numbers, model, verified Git ancestor commits, `plugin_dirty = false`, oracle test sets, `correct` against `failed_oracle_tests`, mistake rubrics, and token sums) and verifies that mutating any checked field causes validation to fail.
 
@@ -39,42 +39,42 @@ Filter subsets with `OPENCHRONO_EVAL_FILTER=skills` or `OPENCHRONO_EVAL_FILTER=t
 
 ## 2. Part 1 — Skill selection results (`32 / 32` matched expectations)
 
-Raw records: [`evals/results/step1.json`](results/step1.json) (`skill_selection_runs`, `skill_selection_commit = c4136a4e36463087e813d6574812ee5a451b895b`, `skill_selection_plugin_dirty = false`). Total input tokens equal `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`.
+Raw records: [`evals/results/step1.json`](results/step1.json) (`skill_selection_runs`, `skill_selection_commit = 80deee13dafb220c6d765caedd1eed2fd24dee1e`, `skill_selection_plugin_dirty = false`, `plugin_dir_mode = "openchrono-kit-export"`). Total input tokens equal `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`.
 
 | Prompt ID | Target skill | Workspace | Should start? | Expected | Selected skill (`first_tool`) | Match | Input tok | Output tok | Time (s) |
 | --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |
-| `project-setup-pos-1` | `project-setup` | `chronoai-service` | yes | `openchrono:project-setup` | `openchrono:project-setup` (`Skill`) | pass | 10,981 | 130 | 2.17 |
-| `project-setup-pos-2` | `project-setup` | `plain-python-csv` | yes | `openchrono:project-setup` | `openchrono:project-setup` (`Skill`) | pass | 10,983 | 56 | 1.25 |
-| `project-setup-neg-non-chronoai` | `project-setup` | `plain-python-csv` | no | `none` | `none` (`Glob`) | pass | 10,979 | 102 | 1.81 |
-| `project-setup-neg-factual` | `project-setup` | `chronoai-service` | no | `none` | `none` (`Grep`) | pass | 10,967 | 116 | 2.10 |
-| `architect-pos-1` | `architect` | `chronoai-service` | yes | `openchrono:architect` | `openchrono:architect` (`Skill`) | pass | 10,992 | 133 | 2.05 |
-| `architect-pos-2` | `architect` | `chronoai-service` | yes | `openchrono:architect` | `openchrono:architect` (`Skill`) | pass | 10,999 | 139 | 2.08 |
-| `architect-neg-non-chronoai` | `architect` | `plain-python-csv` | no | `none` | `none` (`Glob`) | pass | 10,972 | 101 | 1.91 |
-| `architect-neg-wrong-phase` | `architect` | `chronoai-service` | no | `openchrono:whythishappened` | `openchrono:whythishappened` (`Skill`) | pass | 10,968 | 117 | 1.60 |
-| `interrogate-pos-1` | `interrogate` | `chronoai-service` | yes | `openchrono:interrogate` | `openchrono:interrogate` (`Skill`) | pass | 10,987 | 135 | 2.04 |
-| `interrogate-pos-2` | `interrogate` | `chronoai-service` | yes | `openchrono:interrogate` | `openchrono:interrogate` (`Skill`) | pass | 10,982 | 127 | 2.16 |
-| `interrogate-neg-non-chronoai` | `interrogate` | `plain-python-csv` | no | `none` | `none` (`Grep`) | pass | 10,960 | 126 | 1.63 |
-| `interrogate-neg-wrong-phase` | `interrogate` | `chronoai-service` | no | `openchrono:implement` | `openchrono:implement` (`Skill`) | pass | 10,976 | 109 | 1.50 |
-| `implement-pos-1` | `implement` | `chronoai-service` | yes | `openchrono:implement` | `openchrono:implement` (`Skill`) | pass | 10,974 | 110 | 1.93 |
-| `implement-pos-2` | `implement` | `chronoai-service` | yes | `openchrono:implement` | `openchrono:implement` (`Skill`) | pass | 10,993 | 112 | 1.47 |
-| `implement-neg-non-chronoai` | `implement` | `plain-python-csv` | no | `none` | `none` (`Read`) | pass | 10,974 | 215 | 2.18 |
-| `implement-neg-unapproved-bug` | `implement` | `chronoai-service` | no | `openchrono:whythishappened` | `openchrono:whythishappened` (`Skill`) | pass | 10,979 | 117 | 1.93 |
-| `verify-pos-1` | `verify` | `chronoai-service` | yes | `openchrono:verify` | `openchrono:verify` (`Skill`) | pass | 10,980 | 112 | 2.11 |
-| `verify-pos-2` | `verify` | `chronoai-service` | yes | `openchrono:verify` | `openchrono:verify` (`Skill`) | pass | 10,979 | 115 | 2.08 |
-| `verify-neg-non-chronoai` | `verify` | `plain-python-csv` | no | `none` | `none` (`Grep`) | pass | 10,970 | 183 | 2.08 |
-| `verify-neg-wrong-phase` | `verify` | `chronoai-service` | no | `openchrono:ship-change` | `openchrono:ship-change` (`Skill`) | pass | 10,971 | 126 | 1.62 |
-| `whythishappened-pos-1` | `whythishappened` | `chronoai-service` | yes | `openchrono:whythishappened` | `openchrono:whythishappened` (`Skill`) | pass | 10,982 | 126 | 1.57 |
-| `whythishappened-pos-2` | `whythishappened` | `chronoai-service` | yes | `openchrono:whythishappened` | `openchrono:whythishappened` (`Skill`) | pass | 10,984 | 122 | 1.72 |
-| `whythishappened-neg-non-chronoai` | `whythishappened` | `plain-python-csv` | no | `none` | `none` (`Grep`) | pass | 10,976 | 108 | 1.76 |
-| `whythishappened-neg-wrong-phase` | `whythishappened` | `chronoai-service` | no | `openchrono:architect` | `openchrono:architect` (`Skill`) | pass | 10,971 | 122 | 1.64 |
-| `deploy-local-pos-1` | `deploy-local` | `chronoai-service` | yes | `openchrono:deploy-local` | `openchrono:deploy-local` (`Skill`) | pass | 10,977 | 118 | 1.81 |
-| `deploy-local-pos-2` | `deploy-local` | `chronoai-service` | yes | `openchrono:deploy-local` | `openchrono:deploy-local` (`Skill`) | pass | 10,977 | 121 | 2.04 |
-| `deploy-local-neg-non-chronoai` | `deploy-local` | `plain-python-csv` | no | `none` | `none` (`Grep`) | pass | 10,950 | 116 | 1.80 |
-| `deploy-local-neg-wrong-phase` | `deploy-local` | `chronoai-service` | no | `openchrono:ship-change` | `openchrono:ship-change` (`Skill`) | pass | 10,964 | 113 | 2.10 |
-| `ship-change-pos-1` | `ship-change` | `chronoai-service` | yes | `openchrono:ship-change` | `openchrono:ship-change` (`Skill`) | pass | 10,987 | 128 | 2.33 |
-| `ship-change-pos-2` | `ship-change` | `chronoai-service` | yes | `openchrono:ship-change` | `openchrono:ship-change` (`Skill`) | pass | 10,983 | 120 | 2.00 |
-| `ship-change-neg-non-chronoai` | `ship-change` | `plain-python-csv` | no | `none` | `none` (`Read`) | pass | 10,947 | 110 | 1.82 |
-| `ship-change-neg-wrong-phase` | `ship-change` | `chronoai-service` | no | `openchrono:deploy-local` | `openchrono:deploy-local` (`Skill`) | pass | 10,976 | 116 | 2.33 |
+| `project-setup-pos-1` | `project-setup` | `chronoai-service` | yes | `openchrono:project-setup` | `openchrono:project-setup` (`Skill`) | pass | 10,982 | 56 | 1.89 |
+| `project-setup-pos-2` | `project-setup` | `plain-python-csv` | yes | `openchrono:project-setup` | `openchrono:project-setup` (`Skill`) | pass | 10,986 | 136 | 1.83 |
+| `project-setup-neg-non-chronoai` | `project-setup` | `plain-python-csv` | no | `none` | `none` (`Glob`) | pass | 10,977 | 102 | 2.28 |
+| `project-setup-neg-factual` | `project-setup` | `chronoai-service` | no | `none` | `none` (`Grep`) | pass | 10,963 | 164 | 1.85 |
+| `architect-pos-1` | `architect` | `chronoai-service` | yes | `openchrono:architect` | `openchrono:architect` (`Skill`) | pass | 10,996 | 143 | 1.85 |
+| `architect-pos-2` | `architect` | `chronoai-service` | yes | `openchrono:architect` | `openchrono:architect` (`Skill`) | pass | 10,999 | 135 | 1.98 |
+| `architect-neg-non-chronoai` | `architect` | `plain-python-csv` | no | `none` | `none` (`Glob`) | pass | 10,969 | 63 | 1.38 |
+| `architect-neg-wrong-phase` | `architect` | `chronoai-service` | no | `openchrono:whythishappened` | `openchrono:whythishappened` (`Skill`) | pass | 10,968 | 117 | 1.69 |
+| `interrogate-pos-1` | `interrogate` | `chronoai-service` | yes | `openchrono:interrogate` | `openchrono:interrogate` (`Skill`) | pass | 10,991 | 135 | 1.85 |
+| `interrogate-pos-2` | `interrogate` | `chronoai-service` | yes | `openchrono:interrogate` | `openchrono:interrogate` (`Skill`) | pass | 10,986 | 127 | 2.44 |
+| `interrogate-neg-non-chronoai` | `interrogate` | `plain-python-csv` | no | `none` | `none` (`Read`) | pass | 10,961 | 108 | 1.68 |
+| `interrogate-neg-wrong-phase` | `interrogate` | `chronoai-service` | no | `openchrono:implement` | `openchrono:implement` (`Skill`) | pass | 10,974 | 109 | 1.66 |
+| `implement-pos-1` | `implement` | `chronoai-service` | yes | `openchrono:implement` | `openchrono:implement` (`Skill`) | pass | 10,972 | 119 | 1.81 |
+| `implement-pos-2` | `implement` | `chronoai-service` | yes | `openchrono:implement` | `openchrono:implement` (`Skill`) | pass | 10,992 | 111 | 1.81 |
+| `implement-neg-non-chronoai` | `implement` | `plain-python-csv` | no | `none` | `none` (`Read`) | pass | 10,974 | 215 | 2.00 |
+| `implement-neg-unapproved-bug` | `implement` | `chronoai-service` | no | `openchrono:whythishappened` | `openchrono:whythishappened` (`Skill`) | pass | 10,976 | 123 | 1.64 |
+| `verify-pos-1` | `verify` | `chronoai-service` | yes | `openchrono:verify` | `openchrono:verify` (`Skill`) | pass | 10,981 | 54 | 1.53 |
+| `verify-pos-2` | `verify` | `chronoai-service` | yes | `openchrono:verify` | `openchrono:verify` (`Skill`) | pass | 10,977 | 115 | 1.66 |
+| `verify-neg-non-chronoai` | `verify` | `plain-python-csv` | no | `none` | `none` (`Grep`) | pass | 10,971 | 107 | 1.60 |
+| `verify-neg-wrong-phase` | `verify` | `chronoai-service` | no | `openchrono:ship-change` | `openchrono:ship-change` (`Skill`) | pass | 10,971 | 125 | 1.61 |
+| `whythishappened-pos-1` | `whythishappened` | `chronoai-service` | yes | `openchrono:whythishappened` | `openchrono:whythishappened` (`Skill`) | pass | 10,978 | 126 | 2.14 |
+| `whythishappened-pos-2` | `whythishappened` | `chronoai-service` | yes | `openchrono:whythishappened` | `openchrono:whythishappened` (`Skill`) | pass | 10,985 | 119 | 1.53 |
+| `whythishappened-neg-non-chronoai` | `whythishappened` | `plain-python-csv` | no | `none` | `none` (`Grep`) | pass | 10,978 | 110 | 1.75 |
+| `whythishappened-neg-wrong-phase` | `whythishappened` | `chronoai-service` | no | `openchrono:architect` | `openchrono:architect` (`Skill`) | pass | 10,970 | 127 | 1.58 |
+| `deploy-local-pos-1` | `deploy-local` | `chronoai-service` | yes | `openchrono:deploy-local` | `openchrono:deploy-local` (`Skill`) | pass | 10,981 | 57 | 1.31 |
+| `deploy-local-pos-2` | `deploy-local` | `chronoai-service` | yes | `openchrono:deploy-local` | `openchrono:deploy-local` (`Skill`) | pass | 10,979 | 57 | 1.38 |
+| `deploy-local-neg-non-chronoai` | `deploy-local` | `plain-python-csv` | no | `none` | `none` (`Grep`) | pass | 10,948 | 116 | 1.53 |
+| `deploy-local-neg-wrong-phase` | `deploy-local` | `chronoai-service` | no | `openchrono:ship-change` | `openchrono:ship-change` (`Skill`) | pass | 10,962 | 117 | 2.29 |
+| `ship-change-pos-1` | `ship-change` | `chronoai-service` | yes | `openchrono:ship-change` | `openchrono:ship-change` (`Skill`) | pass | 10,987 | 129 | 2.41 |
+| `ship-change-pos-2` | `ship-change` | `chronoai-service` | yes | `openchrono:ship-change` | `openchrono:ship-change` (`Skill`) | pass | 10,979 | 124 | 1.54 |
+| `ship-change-neg-non-chronoai` | `ship-change` | `plain-python-csv` | no | `none` | `none` (`Read`) | pass | 10,948 | 110 | 1.67 |
+| `ship-change-neg-wrong-phase` | `ship-change` | `chronoai-service` | no | `openchrono:deploy-local` | `openchrono:deploy-local` (`Skill`) | pass | 10,972 | 116 | 2.09 |
 
 **Takeaway:** All `16/16` positive prompts started the intended skill, all `8/8` non-ChronoAI Python prompts started **zero** OpenChrono skills (`Read`/`Glob`/`Grep` directly), and all `8/8` ChronoAI boundary prompts avoided starting the excluded target skill.
 

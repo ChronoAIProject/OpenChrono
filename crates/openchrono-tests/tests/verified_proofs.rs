@@ -1,6 +1,7 @@
 //! Behavior and counterexample tests for OpenChrono's strict-Verus decision core.
 
 use openchrono::VERSION;
+use openchrono::ci_cmd::{display_version, format_display_version};
 use openchrono::verified_dag::{
     check_topological_rank, compute_topological_rank, evaluate_dependency_graph,
 };
@@ -13,7 +14,9 @@ use openchrono::verified_mutants::{
     MutantRunOutcome, ProofControlOutcome, is_mutant_killed, is_proof_control_verified,
 };
 use openchrono::verified_paths::{is_valid_relative_path, is_valid_safe_id};
-use openchrono::verified_platform::{CommandRoute, classify_top_command, is_supported_platform};
+use openchrono::verified_platform::{
+    CommandRoute, classify_top_command, is_matching_release_build, is_supported_platform,
+};
 use openchrono::verified_receipts::{
     HarnessReportFacts, HarnessReportVerdict, LandedCheckFacts, LandedCheckVerdict, LandedPollStep,
     LicenseInventoryFacts, OperationReceiptFacts, ReleasePublishFacts, ReleasePublishVerdict,
@@ -656,6 +659,75 @@ fn log_allowlist_and_accounting_block_urls_tokens_pii_and_preserve_totals() {
 
 #[test]
 fn openchrono_cli_prints_version_and_rejects_unknown_subcommands() {
+    // Exhaustive single-condition verification of `is_matching_release_build` and
+    // `format_display_version` (#42: builds differing from the tagged release never report the
+    // plain released version).
+    assert!(is_matching_release_build(true, false, false, true));
+    assert!(is_matching_release_build(false, true, true, true));
+    assert!(!is_matching_release_build(true, true, true, false));
+    assert!(!is_matching_release_build(false, false, true, true));
+    assert!(!is_matching_release_build(false, true, false, true));
+    assert!(!is_matching_release_build(false, false, false, true));
+
+    // CI tag build (`GITHUB_REF == refs/tags/v0.5.1`, clean crate) -> exact `"0.5.1"`
+    assert_eq!(
+        format_display_version("0.5.1", "refs/tags/v0.5.1", "", "", true, "abcdef0"),
+        "0.5.1"
+    );
+    // Dirty worktree even with matching `GITHUB_REF` or matching tree -> `.dirty`
+    assert_eq!(
+        format_display_version(
+            "0.5.1",
+            "refs/tags/v0.5.1",
+            "tree111",
+            "tree111",
+            false,
+            "abcdef0"
+        ),
+        "0.5.1-dev+abcdef0.dirty"
+    );
+    // Local checkout whose `crates/openchrono` tree matches `refs/tags/v0.5.1:crates/openchrono`
+    // (including after a doc-only commit outside `crates/openchrono`) -> exact `"0.5.1"`
+    assert_eq!(
+        format_display_version(
+            "0.5.1",
+            "refs/heads/main",
+            "tree111",
+            "tree111",
+            true,
+            "abcdef0"
+        ),
+        "0.5.1"
+    );
+    // Build of `main` where `crates/openchrono` differs from `refs/tags/v0.5.1:crates/openchrono`
+    // -> `"0.5.1-dev+<sha>"`, never `"0.5.1"`!
+    assert_eq!(
+        format_display_version(
+            "0.5.1",
+            "refs/heads/main",
+            "tree222",
+            "tree111",
+            true,
+            "88a23a0"
+        ),
+        "0.5.1-dev+88a23a0"
+    );
+    // Empty crate tree + empty tag tree (no git metadata) -> `"0.5.1-dev"` (not `"0.5.1"`!)
+    assert_eq!(
+        format_display_version("0.5.1", "", "", "", true, ""),
+        "0.5.1-dev"
+    );
+    assert_eq!(
+        format_display_version("0.5.1", "", "", "", false, ""),
+        "0.5.1-dev"
+    );
+
+    let expected_display = display_version();
+    assert!(
+        expected_display == VERSION || expected_display.starts_with(&format!("{VERSION}-dev")),
+        "unexpected display_version: {expected_display}"
+    );
+
     let status_out = Command::new("cargo")
         .args([
             "run",
@@ -673,7 +745,7 @@ fn openchrono_cli_prints_version_and_rejects_unknown_subcommands() {
     assert!(status_out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&status_out.stdout).trim(),
-        format!("openchrono {VERSION}")
+        format!("openchrono {expected_display}")
     );
 
     let unknown_out = Command::new("cargo")

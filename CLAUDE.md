@@ -233,7 +233,7 @@ Clean promptly and preserve work. Use the host’s registered lifecycle entry to
 
 The stack, language and formal-verification rules in [guidelines/engineering-guidelines.md](guidelines/engineering-guidelines.md) apply across this repository (Rust + strict Verus, with `sh` limited to Chrono Harness tool-installation bootstrap scripts before Rust binaries are installed; zero Python or Node.js). When two rules disagree, the documents under [guidelines/](guidelines/) take precedence.
 
-- **Responsibilities & layout**: `crates/openchrono` owns the `openchrono` binary (`gates`, `logs`, `plan`, `check`, `verus`, `rehearse`, `kit`) and its strict-Verus decision core; `crates/openchrono-tests` owns integration, counterexample and single-field mutation tests; `guidelines/` and `skills/` own the standalone cross-platform agent plugin bundle.
+- **Responsibilities & layout**: `crates/openchrono` owns the `openchrono` binary (`gates`, `logs`, `plan`, `check`, `verus`, `rehearse`, `kit`, `ci`) and its strict-Verus decision core; `crates/openchrono-tests` owns integration, counterexample and single-field mutation tests; `guidelines/` and `skills/` own the standalone cross-platform agent plugin bundle.
 - **Verification**: Develop in isolated `chrono-worktree` checkouts while keeping the primary checkout clean on `main`. Run `.chrono-harness/bin/chrono-harness check` (or `openchrono check --json`) and `openchrono kit check`, and run `gitleaks` before pushing.
 
 

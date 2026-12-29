@@ -17,7 +17,7 @@
     reason = "Verus does not provide a vstd `RangeInclusive::contains` specification for byte range predicates"
 )]
 
-pub const VERSION: &str = "0.5.0";
+pub const VERSION: &str = "0.5.1";
 
 pub mod verified_dag;
 pub mod verified_logs;

@@ -897,7 +897,7 @@ fn inspect_mutant_test_output(
     }
 }
 
-// verus-boundary cd9d1dc9ee5e6944acc11661135f35f079be9e4b51fce757f7321bd5625b485e Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, runs unchanged baseline tests first, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary c2c31b60206ee7cbecb87686005ec64d98be2d7baa130c62031cdf6aa389e919 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, runs unchanged baseline tests first, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -954,8 +954,15 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
     let baseline_target = tmp.path().join("cargo-target-baseline");
     fs::create_dir_all(&baseline_target)
         .map_err(|e| format!("Failed creating baseline target dir: {e}"))?;
+    let baseline_build = tmp.path().join("cargo-build-baseline");
+    fs::create_dir_all(&baseline_build)
+        .map_err(|e| format!("Failed creating baseline build dir: {e}"))?;
     let baseline_target_str = baseline_target.to_string_lossy().into_owned();
-    let baseline_env = [("CARGO_TARGET_DIR", baseline_target_str.as_str())];
+    let baseline_build_str = baseline_build.to_string_lossy().into_owned();
+    let baseline_env = [
+        ("CARGO_TARGET_DIR", baseline_target_str.as_str()),
+        ("CARGO_BUILD_BUILD_DIR", baseline_build_str.as_str()),
+    ];
 
     let baseline_work = tmp.path().join("_baseline");
     copy_workspace(root, &baseline_work)?;
@@ -975,6 +982,9 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             baseline_outcomes.insert(item.test_argv.clone(), (passed, res.stderr));
         }
     }
+    let _ = fs::remove_dir_all(&baseline_work);
+    let _ = fs::remove_dir_all(&baseline_target);
+    let _ = fs::remove_dir_all(&baseline_build);
 
     for (idx, item) in mutants.iter().enumerate() {
         let (baseline_passed, baseline_stderr) = baseline_outcomes
@@ -995,8 +1005,15 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             let mutant_target = tmp.path().join(format!("cargo-target-mutant-{idx}"));
             fs::create_dir_all(&mutant_target)
                 .map_err(|e| format!("Failed creating mutant target dir: {e}"))?;
+            let mutant_build = tmp.path().join(format!("cargo-build-mutant-{idx}"));
+            fs::create_dir_all(&mutant_build)
+                .map_err(|e| format!("Failed creating mutant build dir: {e}"))?;
             let mutant_target_str = mutant_target.to_string_lossy().into_owned();
-            let mutant_env = [("CARGO_TARGET_DIR", mutant_target_str.as_str())];
+            let mutant_build_str = mutant_build.to_string_lossy().into_owned();
+            let mutant_env = [
+                ("CARGO_TARGET_DIR", mutant_target_str.as_str()),
+                ("CARGO_BUILD_BUILD_DIR", mutant_build_str.as_str()),
+            ];
 
             let prog_base = Path::new(&item.test_argv[0])
                 .file_name()
@@ -1015,7 +1032,11 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             let is_cargo = prog_base == "cargo" && has_cargo_test;
 
             let timeout_secs = item.timeout_seconds.unwrap_or(600);
-            let res = run_bounded_command(&item.test_argv, &work, &mutant_env, timeout_secs)?;
+            let res = run_bounded_command(&item.test_argv, &work, &mutant_env, timeout_secs);
+            let _ = fs::remove_dir_all(&work);
+            let _ = fs::remove_dir_all(&mutant_target);
+            let _ = fs::remove_dir_all(&mutant_build);
+            let res = res?;
             let (runner_confirmed, named_failed) = inspect_mutant_test_output(
                 is_cargo,
                 custom_pat,

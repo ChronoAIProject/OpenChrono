@@ -30,6 +30,7 @@ pub struct BoundaryFunctionReport {
     pub returns_bool: bool,
     pub control_flow: Vec<ControlFlowHit>,
     pub uncalled_proven_fns: Vec<String>,
+    pub reason_defect: Option<String>,
     pub mechanical_only: bool,
     pub accepted: bool,
 }
@@ -93,7 +94,7 @@ fn unwrap_function_item(node: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-// verus-boundary 5e937abb03d21af418103f8cf50663039170fe23640ce48782545cdd53570b2a mechanical: replaces a path-qualified `...::verus!` macro prefix with equal-width spaces so `tree-sitter-verus` parses `verus_macro_use` without recursion while preserving line and column positions.
+// verus-boundary 59db3bc33373345bd0dd1676e31f6f87b7a9e9fe7e82873c987cd5e6c6ab4db5 mechanical: replaces a path-qualified `...::verus!` macro prefix with equal-width spaces so `tree-sitter-verus` parses `verus_macro_use` without recursion while preserving line and column positions.
 fn rewrite_qualified_verus_macro(source: &str, node: Node<'_>) -> Option<String> {
     let mac_node = node.child_by_field_name("macro")?;
     let mac_txt = mac_node.utf8_text(source.as_bytes()).ok()?;
@@ -108,9 +109,9 @@ fn rewrite_qualified_verus_macro(source: &str, node: Node<'_>) -> Option<String>
         return None;
     }
     let mut rewritten = String::with_capacity(snippet.len());
-    for ch in snippet[..verus_pos].chars() {
-        if ch == '\n' || ch == '\r' {
-            rewritten.push(ch);
+    for &b in &snippet.as_bytes()[..verus_pos] {
+        if b == b'\n' || b == b'\r' {
+            rewritten.push(b as char);
         } else {
             rewritten.push(' ');
         }
@@ -370,11 +371,249 @@ struct BodyCalls {
     qualified_paths: BTreeSet<String>,
 }
 
-// verus-boundary 7266cbd0173b9b1e5dd1abf235cf6df7d6a46bb0bfe62b46576060c324a3ebb2 Walks a boundary function body syntax tree to collect direct calls, method calls, and callback arguments (via verified_selection::is_callback_carrier_call, excluding calls inside nested `fn` items or non-callback value wrappers) and classify branches, `let ... else`, loops, operators, macros and combinators via verified_selection::is_deciding_ast_node_kind, verified_selection::is_deciding_binary_op, verified_selection::is_deciding_macro_name, and verified_selection::is_deciding_combinator.
+// verus-boundary 5e92e26cf1721cb8e4dfcfa978991ca918dd5c9455d1d8425de4a1b2609019c8 mechanical: walks a pattern syntax-tree node (skipping struct/enum type paths and non-shorthand field labels) to record bound local variable identifiers and their `[active_from, active_until)` byte scope.
+fn collect_pattern_identifiers(
+    source: &str,
+    pat: Node<'_>,
+    active_from: usize,
+    active_until: usize,
+    is_let_or_param: bool,
+    out: &mut BTreeMap<String, Vec<(usize, usize)>>,
+) {
+    if active_from >= active_until {
+        return;
+    }
+    let mut stack = vec![pat];
+    while let Some(node) = stack.pop() {
+        let kind = node.kind();
+        if kind == "scoped_identifier" || kind == "scoped_type_identifier" {
+            continue;
+        }
+        if kind == "field_pattern" {
+            if let Some(sub_pat) = node.child_by_field_name("pattern") {
+                stack.push(sub_pat);
+            } else {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    stack.push(ch);
+                }
+            }
+            continue;
+        }
+        if kind == "tuple_struct_pattern" || kind == "struct_pattern" {
+            let ty_id = node.child_by_field_name("type").map(|n| n.id());
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if Some(ch.id()) != ty_id {
+                    stack.push(ch);
+                }
+            }
+            continue;
+        }
+        if kind == "identifier" || kind == "shorthand_field_identifier" {
+            if let Ok(txt) = node.utf8_text(source.as_bytes()) {
+                let trimmed = txt.trim();
+                let looks_like_binding = is_let_or_param
+                    || trimmed
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_lowercase() || c == '_');
+                if !trimmed.is_empty()
+                    && trimmed != "_"
+                    && trimmed != "self"
+                    && trimmed != "mut"
+                    && trimmed != "ref"
+                    && looks_like_binding
+                {
+                    out.entry(trimmed.to_owned())
+                        .or_default()
+                        .push((active_from, active_until));
+                }
+            }
+            continue;
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+}
+
+// verus-boundary 7b1ce92aa6caa82946da7ad4699e4fd96d7af0e8415a2b56e9c4f194473923fd mechanical: scans a function's parameter list and outer body (excluding nested `fn` items) to collect all `let`, `if let`/`while let`, `for`, `match`-arm, closure-parameter, and function-parameter value bindings with their `[active_from, active_until)` byte ranges.
+fn collect_local_value_bindings(
+    source: &str,
+    params_opt: Option<Node<'_>>,
+    body: Node<'_>,
+) -> BTreeMap<String, Vec<(usize, usize)>> {
+    let mut bindings = BTreeMap::new();
+    let body_end = body.end_byte();
+    if let Some(params) = params_opt {
+        let mut pc = params.walk();
+        for child in params.children(&mut pc) {
+            if child.kind() == "parameter" {
+                if let Some(pat) = child.child_by_field_name("pattern") {
+                    collect_pattern_identifiers(source, pat, 0, body_end, true, &mut bindings);
+                }
+            }
+        }
+    }
+    let mut stack = vec![body];
+    while let Some(node) = stack.pop() {
+        let kind = node.kind();
+        if node != body && (kind == "function_item" || kind == "macro_definition") {
+            continue;
+        }
+        if kind == "let_declaration" {
+            if let Some(pat) = node.child_by_field_name("pattern") {
+                let is_simple_let = !matches!(pat.kind(), "tuple_struct_pattern" | "or_pattern");
+                let mut enclosing_end = body_end;
+                let mut anc_opt = node.parent();
+                while let Some(anc) = anc_opt {
+                    if anc.kind() == "block" {
+                        enclosing_end = anc.end_byte();
+                        break;
+                    }
+                    if anc.id() == body.id() {
+                        break;
+                    }
+                    anc_opt = anc.parent();
+                }
+                collect_pattern_identifiers(
+                    source,
+                    pat,
+                    node.end_byte(),
+                    enclosing_end,
+                    is_simple_let,
+                    &mut bindings,
+                );
+            }
+        } else if kind == "let_condition" {
+            if let Some(pat) = node.child_by_field_name("pattern") {
+                let active_from = node
+                    .child_by_field_name("value")
+                    .map_or(node.end_byte(), |v| v.end_byte());
+                let mut active_until = body_end;
+                let mut anc_opt = node.parent();
+                while let Some(anc) = anc_opt {
+                    match anc.kind() {
+                        "if_expression" => {
+                            active_until = anc
+                                .child_by_field_name("consequence")
+                                .map_or(anc.end_byte(), |b| b.end_byte());
+                            break;
+                        }
+                        "while_expression" => {
+                            active_until = anc
+                                .child_by_field_name("body")
+                                .map_or(anc.end_byte(), |b| b.end_byte());
+                            break;
+                        }
+                        "match_arm" | "block" | "function_item" => {
+                            active_until = anc.end_byte();
+                            break;
+                        }
+                        _ => {
+                            if anc.id() == body.id() {
+                                break;
+                            }
+                            anc_opt = anc.parent();
+                        }
+                    }
+                }
+                collect_pattern_identifiers(
+                    source,
+                    pat,
+                    active_from,
+                    active_until,
+                    false,
+                    &mut bindings,
+                );
+            }
+        } else if kind == "for_expression" {
+            if let (Some(pat), Some(loop_body)) = (
+                node.child_by_field_name("pattern"),
+                node.child_by_field_name("body"),
+            ) {
+                collect_pattern_identifiers(
+                    source,
+                    pat,
+                    loop_body.start_byte(),
+                    loop_body.end_byte(),
+                    false,
+                    &mut bindings,
+                );
+            }
+        } else if kind == "match_arm" {
+            if let Some(pat) = node.child_by_field_name("pattern") {
+                collect_pattern_identifiers(
+                    source,
+                    pat,
+                    pat.end_byte(),
+                    node.end_byte(),
+                    false,
+                    &mut bindings,
+                );
+            }
+        } else if kind == "closure_expression" {
+            if let Some(cparams) = node.child_by_field_name("parameters") {
+                let active_from = node
+                    .child_by_field_name("body")
+                    .map_or(cparams.end_byte(), |b| b.start_byte());
+                let active_until = node.end_byte();
+                let mut cc = cparams.walk();
+                for child in cparams.children(&mut cc) {
+                    if child.kind() == "parameter" {
+                        if let Some(pat) = child.child_by_field_name("pattern") {
+                            collect_pattern_identifiers(
+                                source,
+                                pat,
+                                active_from,
+                                active_until,
+                                true,
+                                &mut bindings,
+                            );
+                        }
+                    } else if child.is_named() {
+                        collect_pattern_identifiers(
+                            source,
+                            child,
+                            active_from,
+                            active_until,
+                            true,
+                            &mut bindings,
+                        );
+                    }
+                }
+            }
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+    bindings
+}
+
+// verus-boundary ec7a51fab34cd1d550594599b28ccb2a02a591a7a526c163dd564c8a2c5eb5d0 mechanical: checks whether `name` at `byte_pos` falls within any active `[from_byte, until_byte)` local value binding span.
+fn is_locally_bound_at(
+    bindings: &BTreeMap<String, Vec<(usize, usize)>>,
+    name: &str,
+    byte_pos: usize,
+) -> bool {
+    bindings.get(name).is_some_and(|spans| {
+        spans
+            .iter()
+            .any(|&(from_b, until_b)| byte_pos >= from_b && byte_pos < until_b)
+    })
+}
+
+// verus-boundary 8ac9f15e002625c9012394aa7cbfd3d88711433628350a3ee3b082cbb7f065b9 Walks a boundary function body syntax tree to collect direct calls, method calls, and callback arguments (via verified_selection::is_callback_carrier_call, excluding `let`/parameter value bindings, calls inside nested `fn` items, and non-callback value wrappers) and classify branches, `let ... else`, loops, operators, macros and combinators via verified_selection::is_deciding_ast_node_kind, verified_selection::is_deciding_binary_op, verified_selection::is_deciding_macro_name, and verified_selection::is_deciding_combinator.
 fn collect_control_flow_and_calls_in_body(
     source: &str,
+    params_opt: Option<Node<'_>>,
     body: Node<'_>,
 ) -> (Vec<ControlFlowHit>, BodyCalls) {
+    let local_bindings = collect_local_value_bindings(source, params_opt, body);
     let mut hits = Vec::new();
     let mut calls = BodyCalls::default();
     let mut stack = vec![(body, false)];
@@ -448,14 +687,20 @@ fn collect_control_flow_and_calls_in_body(
                     extract_callee_identifier(source, func)
                 {
                     if !now_in_nested_fn {
-                        calls.short_names.insert(callee_name.to_owned());
-                        if is_method {
-                            calls.method_names.insert(callee_name.to_owned());
-                        } else if let Some(path_str) = callee_path_opt {
-                            if path_str.contains("::") {
-                                calls.qualified_paths.insert(path_str);
-                            } else {
-                                calls.unqualified_names.insert(path_str);
+                        let is_unqualified_direct = !is_method
+                            && callee_path_opt.as_deref().is_none_or(|p| !p.contains("::"));
+                        let shadowed_callee = is_unqualified_direct
+                            && is_locally_bound_at(&local_bindings, callee_name, func.start_byte());
+                        if !shadowed_callee {
+                            calls.short_names.insert(callee_name.to_owned());
+                            if is_method {
+                                calls.method_names.insert(callee_name.to_owned());
+                            } else if let Some(path_str) = callee_path_opt {
+                                if path_str.contains("::") {
+                                    calls.qualified_paths.insert(path_str);
+                                } else {
+                                    calls.unqualified_names.insert(path_str);
+                                }
                             }
                         }
                         let starts_with_lower = callee_name
@@ -466,20 +711,25 @@ fn collect_control_flow_and_calls_in_body(
                             if let Some(args_node) = node.child_by_field_name("arguments") {
                                 let mut ac = args_node.walk();
                                 for arg in args_node.children(&mut ac) {
-                                    if arg.kind() == "identifier" {
-                                        if let Ok(id_txt) = arg.utf8_text(source.as_bytes()) {
-                                            calls.short_names.insert(id_txt.to_owned());
-                                            calls.unqualified_names.insert(id_txt.to_owned());
-                                        }
-                                    } else if arg.kind() == "scoped_identifier" {
-                                        if let Ok(sc_txt) = arg.utf8_text(source.as_bytes()) {
-                                            let norm: String = sc_txt
-                                                .chars()
-                                                .filter(|c| !c.is_whitespace())
-                                                .collect();
-                                            let short = norm.rsplit("::").next().unwrap_or(&norm);
-                                            calls.short_names.insert(short.to_owned());
-                                            calls.qualified_paths.insert(norm);
+                                    if !arg.is_named() {
+                                        continue;
+                                    }
+                                    if let Some((arg_name, Some(arg_path), _, false)) =
+                                        extract_callee_identifier(source, arg)
+                                    {
+                                        if arg_path.contains("::") {
+                                            calls.short_names.insert(arg_name.to_owned());
+                                            calls.qualified_paths.insert(arg_path);
+                                        } else {
+                                            let shadowed_arg = is_locally_bound_at(
+                                                &local_bindings,
+                                                arg_name,
+                                                arg.start_byte(),
+                                            );
+                                            if !shadowed_arg {
+                                                calls.short_names.insert(arg_name.to_owned());
+                                                calls.unqualified_names.insert(arg_path);
+                                            }
                                         }
                                     }
                                 }
@@ -719,18 +969,113 @@ fn path_ends_with_segments(full_path: &str, suffix: &str) -> bool {
             && full_path[..full_path.len() - suffix.len()].ends_with("::"))
 }
 
-// verus-boundary 275e746caf2cf5148901d8e852ef6cfbac7f88033210e1e1f3aafd633487749c mechanical: verifies whether a qualified (`module::fn`) or unqualified (`fn`) Verus-proved function reference in `<reason>` matches a direct call, method call, alias, or compatible import in the function body while rejecting calls to clearly different module paths.
+// verus-boundary 6b38df525a96d9bf0deb9be6483669caccb41ef495e48408a4b5a7a50944e895 mechanical: resolves a raw reason or callee path in the current lexical scope by stripping generic turbofish arguments, substituting `Self` inside `impl` blocks, expanding chained `use` aliases/imports, and normalizing relative `crate::`/`self::`/`super::` prefixes.
+fn resolve_path_in_scope(
+    raw_path: &str,
+    self_type: Option<&str>,
+    import_ctx: &FileImportContext,
+) -> BTreeSet<String> {
+    let mut norm = normalize_callee_path(raw_path);
+    if let Some(st) = self_type {
+        if norm == "Self" {
+            norm = st.to_owned();
+        } else if let Some(rest) = norm.strip_prefix("Self::") {
+            norm = format!("{st}::{rest}");
+        }
+    }
+    let mut current = BTreeSet::new();
+    current.insert(strip_rel_crate_prefixes(&norm).to_owned());
+    for _ in 0..4 {
+        let mut next = BTreeSet::new();
+        let mut changed = false;
+        for item in &current {
+            if let Some((first_seg, rest)) = item.split_once("::") {
+                if let Some(targets) = import_ctx.short_to_paths.get(first_seg) {
+                    let self_prefix = format!("{first_seg}::");
+                    for target_prefix in targets {
+                        let norm_target = normalize_callee_path(target_prefix);
+                        let clean_target = strip_rel_crate_prefixes(&norm_target);
+                        if clean_target == first_seg || clean_target.starts_with(&self_prefix) {
+                            next.insert(item.clone());
+                        } else {
+                            let joined = normalize_callee_path(&format!("{clean_target}::{rest}"));
+                            let stripped = strip_rel_crate_prefixes(&joined).to_owned();
+                            if &stripped != item {
+                                changed = true;
+                            }
+                            next.insert(stripped);
+                        }
+                    }
+                } else {
+                    next.insert(item.clone());
+                }
+            } else if let Some(targets) = import_ctx.short_to_paths.get(item) {
+                for imp in targets {
+                    let cleaned = normalize_callee_path(imp);
+                    let stripped = strip_rel_crate_prefixes(&cleaned).to_owned();
+                    if &stripped != item {
+                        changed = true;
+                    }
+                    next.insert(stripped);
+                }
+            } else {
+                next.insert(item.clone());
+            }
+        }
+        current = next;
+        if !changed {
+            break;
+        }
+    }
+    current
+}
+
+// verus-boundary 22402285618d20af4a1a47d1ed336fb15e360a6391f241d6665c28b7bd19f764 mechanical: extracts and normalizes the implementing type path from an `impl_item` node (stripping references, `mut`/`dyn` keywords, lifetimes, and generic `<...>` parameters).
+fn extract_impl_self_type(source: &str, impl_node: Node<'_>) -> Option<String> {
+    let ty_node = impl_node.child_by_field_name("type")?;
+    let raw = ty_node.utf8_text(source.as_bytes()).ok()?;
+    let mut cleaned = String::new();
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '&' {
+            i += 1;
+            continue;
+        }
+        if chars[i] == '\'' {
+            i += 1;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            continue;
+        }
+        cleaned.push(chars[i]);
+        i += 1;
+    }
+    let mut words_filtered = Vec::new();
+    for tok in cleaned.split_whitespace() {
+        if tok != "mut" && tok != "dyn" {
+            words_filtered.push(tok);
+        }
+    }
+    let norm = normalize_callee_path(&words_filtered.join(""));
+    if norm.is_empty() { None } else { Some(norm) }
+}
+
+// verus-boundary 0d4121421a80a2184a9eea76be7671624dc9963f8420b2428fe88696c96e685d mechanical: verifies whether a qualified (`module::fn`) or unqualified (`fn`) Verus-proved function reference in `<reason>` matches a direct call, method call, `Self::` associated call, alias, or compatible import in the function body while rejecting calls to clearly different module paths.
 fn body_calls_named_proven_ref(
     token_ref: &str,
     fn_name: &str,
     calls: &BodyCalls,
+    self_type: Option<&str>,
     import_ctx: &FileImportContext,
 ) -> bool {
-    if !token_ref.contains("::") {
+    let norm_token = normalize_callee_path(token_ref);
+    if !norm_token.contains("::") {
         return calls.short_names.contains(fn_name);
     }
-    let norm_reason = strip_rel_crate_prefixes(token_ref);
-    if !norm_reason.contains("::") {
+    let reason_resolved = resolve_path_in_scope(&norm_token, self_type, import_ctx);
+    if reason_resolved.iter().all(|r| !r.contains("::")) {
         return calls.short_names.contains(fn_name);
     }
     if calls.method_names.contains(fn_name) {
@@ -738,56 +1083,53 @@ fn body_calls_named_proven_ref(
     }
 
     for called_path in &calls.qualified_paths {
-        let mut expanded: Vec<String> = Vec::new();
-        if let Some((first_seg, rest)) = called_path.split_once("::") {
-            if let Some(targets) = import_ctx.short_to_paths.get(first_seg) {
-                for target_prefix in targets {
-                    expanded.push(format!("{target_prefix}::{rest}"));
-                }
-            }
-        }
-        if expanded.is_empty() {
-            expanded.push(called_path.clone());
-        }
-        for exp in &expanded {
+        let called_resolved = resolve_path_in_scope(called_path, self_type, import_ctx);
+        for exp in &called_resolved {
             if exp.rsplit("::").next().unwrap_or(exp.as_str()) != fn_name {
                 continue;
             }
-            let norm_called = strip_rel_crate_prefixes(exp);
-            if !norm_called.contains("::")
-                || path_ends_with_segments(norm_called, norm_reason)
-                || path_ends_with_segments(norm_reason, norm_called)
-            {
-                return true;
+            for norm_reason in &reason_resolved {
+                if !exp.contains("::")
+                    || !norm_reason.contains("::")
+                    || path_ends_with_segments(exp, norm_reason)
+                    || path_ends_with_segments(norm_reason, exp)
+                {
+                    return true;
+                }
             }
         }
     }
 
     for uq_name in &calls.unqualified_names {
-        if let Some(imported_paths) = import_ctx.short_to_paths.get(uq_name) {
-            for imp in imported_paths {
-                if imp.rsplit("::").next().unwrap_or(imp.as_str()) != fn_name {
+        if import_ctx.short_to_paths.contains_key(uq_name) {
+            let uq_resolved = resolve_path_in_scope(uq_name, self_type, import_ctx);
+            for norm_imp in &uq_resolved {
+                if norm_imp.rsplit("::").next().unwrap_or(norm_imp.as_str()) != fn_name {
                     continue;
                 }
-                let norm_imp = strip_rel_crate_prefixes(imp);
-                if !norm_imp.contains("::")
-                    || path_ends_with_segments(norm_imp, norm_reason)
-                    || path_ends_with_segments(norm_reason, norm_imp)
-                {
-                    return true;
+                for norm_reason in &reason_resolved {
+                    if !norm_imp.contains("::")
+                        || !norm_reason.contains("::")
+                        || path_ends_with_segments(norm_imp, norm_reason)
+                        || path_ends_with_segments(norm_reason, norm_imp)
+                    {
+                        return true;
+                    }
                 }
             }
         } else if uq_name == fn_name {
-            let reason_parent = norm_reason
-                .rsplit_once("::")
-                .map(|(prefix, _)| prefix.rsplit("::").next().unwrap_or(prefix));
-            let local_conflict = import_ctx.top_level_fns.contains(fn_name)
-                && import_ctx
-                    .file_module_stem
-                    .as_deref()
-                    .is_some_and(|stem| Some(stem) != reason_parent);
-            if !local_conflict {
-                return true;
+            for norm_reason in &reason_resolved {
+                let reason_parent = norm_reason
+                    .rsplit_once("::")
+                    .map(|(prefix, _)| prefix.rsplit("::").next().unwrap_or(prefix));
+                let local_conflict = import_ctx.top_level_fns.contains(fn_name)
+                    && import_ctx
+                        .file_module_stem
+                        .as_deref()
+                        .is_some_and(|stem| Some(stem) != reason_parent);
+                if !local_conflict {
+                    return true;
+                }
             }
         }
     }
@@ -798,14 +1140,16 @@ struct ReasonAnalysis {
     explains_flow: bool,
     names_called_proven: bool,
     uncalled_proven: Vec<String>,
+    reason_defect: Option<String>,
     is_declared_mechanical: bool,
 }
 
-// verus-boundary 6700d1ecadcfae7d9e75546e003b769f8ad5e8b24e2c094367c6cf0973083b2c mechanical: tokenizes `<reason>` prose (preserving `::` module paths) to check mechanical flow explanation, `mechanical:` declaration, and whether every named Verus-proved function is actually called in the body.
+// verus-boundary 2d4ec419e47ca981660ffb663af962cec8d774d9d770fa10004a503aa77e4b8c mechanical: tokenizes `<reason>` prose (preserving `::` module paths) to check mechanical flow explanation, `mechanical:` declaration, diagnostic defect explanation, and whether every named Verus-proved function is actually called in the body.
 fn evaluate_boundary_reason(
     reason: &str,
     known_proven_fns: &BTreeSet<String>,
     calls: &BodyCalls,
+    self_type: Option<&str>,
     import_ctx: &FileImportContext,
 ) -> ReasonAnalysis {
     let trimmed = reason.trim();
@@ -830,7 +1174,7 @@ fn evaluate_boundary_reason(
         }
         let short_fn = piece.rsplit("::").next().unwrap_or(piece);
         if known_proven_fns.contains(short_fn) {
-            if body_calls_named_proven_ref(piece, short_fn, calls, import_ctx) {
+            if body_calls_named_proven_ref(piece, short_fn, calls, self_type, import_ctx) {
                 names_called_proven = true;
             } else {
                 uncalled_set.insert(short_fn.to_owned());
@@ -842,6 +1186,10 @@ fn evaluate_boundary_reason(
             explains_flow: false,
             names_called_proven,
             uncalled_proven: uncalled_set.into_iter().collect(),
+            reason_defect: Some(
+                "reason claims 'without branching' or 'branch-free' instead of explaining the mechanical step"
+                    .to_owned(),
+            ),
             is_declared_mechanical,
         };
     }
@@ -855,18 +1203,45 @@ fn evaluate_boundary_reason(
     let flow_clues = [
         "walk", "iterat", "loop", "scan", "pars", "dispatch", "rout", "check", "collect", "read",
         "stream", "cursor", "map", "propagat", "poll", "wait", "token", "classif", "delegat",
-        "encod", "format", "extract", "validat", "verif", "summar", "filter", "normaliz",
+        "encod", "decod", "format", "extract", "validat", "verif", "summar", "filter", "normaliz",
+        "writ", "wrote", "conver", "spawn", "drain",
     ];
-    let explains_flow = words.len() >= 5 && flow_clues.iter().any(|clue| lower.contains(clue));
+    let has_clue = flow_clues.iter().any(|clue| lower.contains(clue));
+    let too_short = words.len() < 5;
+    let explains_flow = !too_short && has_clue;
+    let reason_defect = if too_short && !has_clue {
+        Some(format!(
+            "reason has only {} word(s) (at least 5 words required) and is missing a mechanical step verb (such as read, parse, convert, format, spawn, drain, write, iterate, scan, check, extract, or delegate)",
+            words.len()
+        ))
+    } else if too_short {
+        Some(format!(
+            "reason has only {} word(s); at least 5 words are required to explain the mechanical step",
+            words.len()
+        ))
+    } else if !has_clue {
+        Some(
+            "reason is missing a mechanical step verb (such as read, parse, convert, format, spawn, drain, write, iterate, scan, check, extract, or delegate)"
+                .to_owned(),
+        )
+    } else if !names_called_proven && !is_declared_mechanical {
+        Some(
+            "reason neither names a called Verus-proved decision function nor starts with 'mechanical:'"
+                .to_owned(),
+        )
+    } else {
+        None
+    };
     ReasonAnalysis {
         explains_flow,
         names_called_proven,
         uncalled_proven: uncalled_set.into_iter().collect(),
+        reason_defect,
         is_declared_mechanical,
     }
 }
 
-// verus-boundary 97760c59af6467abc8c306f85968ced287dd863cb8d4d8375a3a73e3184a4ce1 Scans syntax-tree sibling lists (including nested module and function bodies with lexical module-scoped `use` bindings) for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies and module-qualified call sets, and adjudicates each function via verified_selection::decide_boundary_function.
+// verus-boundary fb31eed93a41cc6159209e21c697f6639349fa033917edde10c5e8649538b5b0 Scans syntax-tree sibling lists (including nested module and function bodies with lexical module-scoped `use` bindings) for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies and module-qualified call sets, and adjudicates each function via verified_selection::decide_boundary_function.
 pub fn inspect_boundary_functions_in_file(
     rel_path: &str,
     source: &str,
@@ -876,8 +1251,9 @@ pub fn inspect_boundary_functions_in_file(
     let root_import_ctx =
         collect_module_import_context(derive_file_module_stem(rel_path), root, source);
     let mut reports = Vec::new();
-    let mut containers = vec![(root, root_import_ctx)];
-    while let Some((container, import_ctx)) = containers.pop() {
+    let mut containers: Vec<(Node<'_>, FileImportContext, Option<String>)> =
+        vec![(root, root_import_ctx, None)];
+    while let Some((container, import_ctx, self_type)) = containers.pop() {
         let mut cursor = container.walk();
         let children: Vec<Node<'_>> = container.children(&mut cursor).collect();
         let mut idx = 0usize;
@@ -916,7 +1292,7 @@ pub fn inspect_boundary_functions_in_file(
                             return Err(format!(
                                 "{rel_path}:{line}: // verus-boundary must immediately precede a production fn declaration."
                             ));
-                        }
+                        };
                         container
                     } else {
                         let mut look = idx + 1;
@@ -956,6 +1332,7 @@ pub fn inspect_boundary_functions_in_file(
                     let body_node = fn_node.child_by_field_name("body").ok_or_else(|| {
                         format!("{rel_path}:{line}: missing body for fn {fn_name}.")
                     })?;
+                    let params_node = fn_node.child_by_field_name("parameters");
                     let returns_bool = fn_node
                         .child_by_field_name("return_type")
                         .and_then(|rt| rt.utf8_text(source.as_bytes()).ok())
@@ -963,11 +1340,12 @@ pub fn inspect_boundary_functions_in_file(
 
                     let fn_import_ctx = with_function_body_imports(&import_ctx, body_node, source);
                     let (control_flow, body_calls) =
-                        collect_control_flow_and_calls_in_body(source, body_node);
+                        collect_control_flow_and_calls_in_body(source, params_node, body_node);
                     let ra = evaluate_boundary_reason(
                         reason,
                         known_proven_fns,
                         &body_calls,
+                        self_type.as_deref(),
                         &fn_import_ctx,
                     );
                     let has_uncalled = !ra.uncalled_proven.is_empty();
@@ -986,10 +1364,11 @@ pub fn inspect_boundary_functions_in_file(
                         returns_bool,
                         control_flow,
                         uncalled_proven_fns: ra.uncalled_proven,
+                        reason_defect: ra.reason_defect,
                         mechanical_only: ra.is_declared_mechanical && !ra.names_called_proven,
                         accepted,
                     });
-                    containers.push((body_node, fn_import_ctx));
+                    containers.push((body_node, fn_import_ctx, self_type.clone()));
                     if container.kind() == "function_item" {
                         break;
                     }
@@ -1004,8 +1383,11 @@ pub fn inspect_boundary_functions_in_file(
                         .and_then(|n| n.utf8_text(source.as_bytes()).ok())
                         .map(|s| s.replace('-', "_"));
                     let child_ctx = collect_module_import_context(mod_stem, mod_body, source);
-                    containers.push((mod_body, child_ctx));
+                    containers.push((mod_body, child_ctx, None));
                 }
+            } else if child.kind() == "impl_item" {
+                let next_self = extract_impl_self_type(source, child).or_else(|| self_type.clone());
+                containers.push((child, import_ctx.clone(), next_self));
             } else if child.kind() == "macro_invocation" {
                 if let Some(rewritten) = rewrite_qualified_verus_macro(source, child) {
                     let sub_tree = parse_verus_source(&rewritten, rel_path)?;
@@ -1017,10 +1399,10 @@ pub fn inspect_boundary_functions_in_file(
                     )?;
                     reports.append(&mut sub_reports);
                 } else {
-                    containers.push((child, import_ctx.clone()));
+                    containers.push((child, import_ctx.clone(), self_type.clone()));
                 }
             } else if child.kind() != "macro_definition" {
-                containers.push((child, import_ctx.clone()));
+                containers.push((child, import_ctx.clone(), self_type.clone()));
             }
             idx += 1;
         }
@@ -1045,32 +1427,48 @@ fn byte_point_to_char_pos(lines: &[&str], row: usize, byte_col: usize) -> (usize
     (row + 1, char_col)
 }
 
-// verus-boundary f81ce88452968a05d453606f2f2659842ba663e5b66532f7e438e6b942273c7b mechanical: walks syntax-tree nodes and `verus!` blocks to locate the 1-based `(start_line, start_col, end_line, end_col)` character span of a named target function.
-pub fn find_function_span(source: &str, fn_name: &str) -> Option<FunctionSpan> {
-    let tree = parse_verus_source(source, "<span-lookup>").ok()?;
+// verus-boundary 0206318a9b1cb0c3d3ef552acaaf10950e93b642275e2ef50816bb824d275d0c mechanical: walks syntax-tree nodes and `verus!` blocks in source order to collect `(start_byte, end_byte, FunctionSpan)` for every function or method matching `fn_name`.
+fn collect_all_function_spans_with_bytes(
+    source: &str,
+    fn_name: &str,
+) -> Vec<(usize, usize, FunctionSpan)> {
+    let Ok(tree) = parse_verus_source(source, "<span-lookup>") else {
+        return Vec::new();
+    };
     let lines: Vec<&str> = source.split('\n').collect();
+    let mut out = Vec::new();
     let mut stack = vec![tree.root_node()];
     while let Some(container) = stack.pop() {
         let mut cursor = container.walk();
         let children: Vec<Node<'_>> = container.children(&mut cursor).collect();
-        let mut first_attr_pos: Option<(usize, usize)> = None;
+        let mut first_attr_pos: Option<(usize, (usize, usize))> = None;
+        let mut next_containers: Vec<Node<'_>> = Vec::new();
         for child in children {
             let ck = child.kind();
             if ck == "attribute_item" {
                 if first_attr_pos.is_none() {
                     let sp = child.start_position();
-                    first_attr_pos = Some(byte_point_to_char_pos(&lines, sp.row, sp.column));
+                    first_attr_pos = Some((
+                        child.start_byte(),
+                        byte_point_to_char_pos(&lines, sp.row, sp.column),
+                    ));
                 }
             } else if ck == "line_comment" || ck == "block_comment" || ck == "doc_comment" {
                 // Keep pending attribute start across comments.
             } else {
                 let sp = child.start_position();
-                let (start_line, start_col) = first_attr_pos
-                    .take()
-                    .unwrap_or_else(|| byte_point_to_char_pos(&lines, sp.row, sp.column));
+                let (start_byte, (start_line, start_col)) =
+                    first_attr_pos.take().unwrap_or_else(|| {
+                        (
+                            child.start_byte(),
+                            byte_point_to_char_pos(&lines, sp.row, sp.column),
+                        )
+                    });
                 if ck == "macro_invocation" {
                     if let Some(rewritten) = rewrite_qualified_verus_macro(source, child) {
-                        if let Some(sub_span) = find_function_span(&rewritten, fn_name) {
+                        for (sub_sb, sub_eb, sub_span) in
+                            collect_all_function_spans_with_bytes(&rewritten, fn_name)
+                        {
                             let start_col_adj = if sub_span.start_line == 1 {
                                 let base_col = byte_point_to_char_pos(&lines, sp.row, sp.column).1;
                                 base_col + sub_span.start_col - 1
@@ -1083,13 +1481,18 @@ pub fn find_function_span(source: &str, fn_name: &str) -> Option<FunctionSpan> {
                             } else {
                                 sub_span.end_col
                             };
-                            return Some(FunctionSpan {
-                                start_line: sp.row + sub_span.start_line,
-                                start_col: start_col_adj,
-                                end_line: sp.row + sub_span.end_line,
-                                end_col: end_col_adj,
-                            });
+                            out.push((
+                                child.start_byte() + sub_sb,
+                                child.start_byte() + sub_eb,
+                                FunctionSpan {
+                                    start_line: sp.row + sub_span.start_line,
+                                    start_col: start_col_adj,
+                                    end_line: sp.row + sub_span.end_line,
+                                    end_col: end_col_adj,
+                                },
+                            ));
                         }
+                        continue;
                     }
                 }
                 let unwrapped_fn = unwrap_function_item(child);
@@ -1100,25 +1503,75 @@ pub fn find_function_span(source: &str, fn_name: &str) -> Option<FunctionSpan> {
                                 let ep = child.end_position();
                                 let (end_line, end_col) =
                                     byte_point_to_char_pos(&lines, ep.row, ep.column);
-                                return Some(FunctionSpan {
-                                    start_line,
-                                    start_col,
-                                    end_line,
-                                    end_col,
-                                });
+                                out.push((
+                                    start_byte,
+                                    child.end_byte(),
+                                    FunctionSpan {
+                                        start_line,
+                                        start_col,
+                                        end_line,
+                                        end_col,
+                                    },
+                                ));
                             }
                         }
                     }
                     if let Some(body) = fn_node.child_by_field_name("body") {
-                        stack.push(body);
+                        next_containers.push(body);
                     }
                 } else if ck != "macro_definition" {
-                    stack.push(child);
+                    next_containers.push(child);
                 }
             }
         }
+        for c in next_containers.into_iter().rev() {
+            stack.push(c);
+        }
     }
-    None
+    out
+}
+
+// verus-boundary ea59341c01c4b809e54562bce7ef7760002c03e0ef8a93e91ba105e77780665e mechanical: scans all matching function spans and selects the innermost function or method of `fn_name` containing `edit_byte_range` when multiple items share the same name.
+pub fn find_function_span_for_edit(
+    source: &str,
+    fn_name: &str,
+    edit_byte_range: Option<(usize, usize)>,
+) -> Option<FunctionSpan> {
+    let all = collect_all_function_spans_with_bytes(source, fn_name);
+    if all.is_empty() {
+        return None;
+    }
+    if let Some((edit_start, edit_end)) = edit_byte_range {
+        let mut best: Option<(usize, FunctionSpan)> = None;
+        for &(sb, eb, span) in &all {
+            if sb <= edit_start && edit_end <= eb {
+                let len = eb - sb;
+                if best.is_none_or(|(best_len, _)| len < best_len) {
+                    best = Some((len, span));
+                }
+            }
+        }
+        if let Some((_, span)) = best {
+            return Some(span);
+        }
+        for &(sb, eb, span) in &all {
+            if sb <= edit_end && edit_start <= eb {
+                let len = eb - sb;
+                if best.is_none_or(|(best_len, _)| len < best_len) {
+                    best = Some((len, span));
+                }
+            }
+        }
+        if let Some((_, span)) = best {
+            return Some(span);
+        }
+    }
+    Some(all[0].2)
+}
+
+// verus-boundary 45f7fb70330e9d48158f4c085d61180de911efceefdc26a336bf92af6d21fcd9 mechanical: walks syntax-tree nodes and `verus!` blocks to locate the first 1-based `(start_line, start_col, end_line, end_col)` character span of a named target function.
+pub fn find_function_span(source: &str, fn_name: &str) -> Option<FunctionSpan> {
+    find_function_span_for_edit(source, fn_name, None)
 }
 
 // verus-boundary b94ccc56be48358435e8d8fd95c4f2166d42f8ee6208a001fc33e7b9240c2305 mechanical: delegates to `find_function_span` and projects the 1-based `(start_line, end_line)` pair.

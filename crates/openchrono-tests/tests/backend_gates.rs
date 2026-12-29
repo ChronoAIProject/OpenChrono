@@ -4392,3 +4392,761 @@ pub fn allowed(level: u8) -> (ok: bool)
         );
     }
 }
+
+#[test]
+fn issue_92_aliases_self_turbofish_locals_colon_names_nextest_padding_duplicate_methods_and_mechanical_diagnostics()
+ {
+    let dummy_sha = "b".repeat(64);
+
+    // --- Point 1a (exact sample-backend reproduction: `use sample_policy as policy;` + `policy::reserve_units`) ---
+    let sample = setup_sample();
+    let sample_adapter = sample.path().join("crates/adapter/src/lib.rs");
+    let sample_orig = fs::read_to_string(&sample_adapter).expect("read sample adapter");
+    let sample_aliased = sample_orig
+        .replace(
+            "use sample_policy::reserve_units;",
+            "use sample_policy as policy;",
+        )
+        .replace("sample_policy::reserve_units", "policy::reserve_units")
+        .replace(
+            "reserve_units(current, amount)?",
+            "policy::reserve_units(current, amount)?",
+        );
+    fs::write(&sample_adapter, sample_aliased).unwrap();
+    run_gates(
+        sample.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .unwrap_or_else(|e| {
+        panic!("sample backend with `use sample_policy as policy;` and `policy::reserve_units` must pass (#92 point 1): {e}")
+    });
+
+    // --- Points 1, 4, and 6 (`boundary-flow`) ---
+    let bf_tmp = tempfile::tempdir().unwrap();
+    let bf_proj = bf_tmp.path().join("bf92");
+    fs::create_dir_all(&bf_proj).unwrap();
+    write_file(
+        &bf_proj,
+        "Cargo.toml",
+        "[package]\nname = \"bf92_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(
+        &bf_proj,
+        "src/sample_policy.rs",
+        r#"verus! {
+pub fn reserve_units(balance: u32, qty: u32) -> (rem: Option<u32>)
+    ensures rem == (if balance >= qty { Some((balance - qty) as u32) } else { None }),
+{
+    if balance >= qty { Some(balance - qty) } else { None }
+}
+
+pub fn has_value<T>(item: Option<T>) -> (present: bool)
+    ensures present == item.is_some(),
+{
+    item.is_some()
+}
+
+pub fn allowed(units: u8) -> (ok: bool)
+    ensures ok == (units >= 1),
+{
+    units >= 1
+}
+
+pub fn plan(units: u8) -> (out: Option<u32>)
+    ensures out == (if units >= 1 { Some(units as u32) } else { None }),
+{
+    if units >= 1 { Some(units as u32) } else { None }
+}
+}
+"#,
+    );
+    write_file(
+        &bf_proj,
+        "src/other.rs",
+        r#"pub fn reserve_units(_balance: u32, _qty: u32) -> Option<u32> { Some(0) }
+pub fn has_value<T>(_item: Option<T>) -> bool { true }
+pub fn allowed(_units: u8) -> bool { true }
+pub fn plan(_units: u8) -> Option<u32> { Some(0) }
+pub struct OtherType;
+impl OtherType {
+    pub fn admit(_v: u8) -> bool { true }
+}
+"#,
+    );
+    write_file(
+        &bf_proj,
+        "src/money.rs",
+        r#"pub struct Amount;
+verus! {
+impl Amount {
+    pub fn admit(v: u8) -> (ok: bool)
+        ensures ok == (v > 0),
+    {
+        v > 0
+    }
+}
+}
+"#,
+    );
+    write_file(
+        &bf_proj,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "sources": ["src/lib.rs"],
+                "scan_roots": ["src"]
+            }
+        })
+        .to_string(),
+    );
+
+    // Point 1 (positive): all three spellings (`use crate::sample_policy as policy;` + `policy::reserve_units`,
+    // `input.is_some_and(Self::admit)` inside `impl Amount`, and `.map(policy::has_value::<u8>)`) MUST pass!
+    // Plus Point 4 idiomatic shadowing (`let allowed = allowed(units); respond(allowed)`) and
+    // Point 6 (`mechanical: Writes the header only when the buffer is nonempty.`) MUST pass!
+    write_file(
+        &bf_proj,
+        "src/lib.rs",
+        &format!(
+            r#"pub mod money;
+pub mod other;
+pub mod sample_policy;
+
+use crate::money::Amount;
+use crate::sample_policy as policy;
+
+fn respond(ok: bool) -> String {{
+    if ok {{ "ok".to_owned() }} else {{ "no".to_owned() }}
+}}
+
+fn say(v: u32) -> String {{
+    v.to_string()
+}}
+
+// verus-boundary {dummy_sha} Checks capacity and delegates reservation to policy::reserve_units.
+pub fn handle_reserve(balance: u32, qty: u32) -> Option<u32> {{
+    policy::reserve_units(balance, qty)
+}}
+
+impl Amount {{
+    // verus-boundary {dummy_sha} Checks optional input and delegates admission to Amount::admit.
+    pub fn check_optional(input: Option<u8>) -> bool {{
+        input.is_some_and(Self::admit)
+    }}
+}}
+
+// verus-boundary {dummy_sha} Maps optional rows and delegates presence checks to policy::has_value.
+pub fn map_rows(rows: Vec<Option<u8>>) -> Vec<bool> {{
+    rows.into_iter().map(policy::has_value::<u8>).collect()
+}}
+
+// verus-boundary {dummy_sha} Checks units via policy::allowed and formats the response.
+pub fn idiomatic_shadow(units: u8) -> String {{
+    use crate::sample_policy::allowed;
+    let allowed = allowed(units);
+    respond(allowed)
+}}
+
+// verus-boundary {dummy_sha} Checks optional plan via policy::plan in `if let` and formats it.
+pub fn if_let_rhs_call(units: u8) -> String {{
+    use policy::plan;
+    if let Some(plan) = plan(units) {{ say(plan) }} else {{ String::new() }}
+}}
+
+// verus-boundary {dummy_sha} Iterates remaining units via policy::plan in `while let` and sums steps.
+pub fn while_let_rhs_call(mut units: u8) -> u32 {{
+    use policy::plan;
+    let mut n = 0;
+    while let Some(plan) = plan(units) {{
+        n += plan;
+        units = units.saturating_sub(1);
+    }}
+    n
+}}
+
+// verus-boundary {dummy_sha} Iterates filtered rows via policy::plan in `for` and formats results.
+pub fn for_iter_rhs_call(rows: Vec<u8>) -> String {{
+    use policy::plan;
+    let mut s = String::new();
+    for plan in rows.into_iter().filter_map(plan) {{
+        s += &say(plan);
+    }}
+    s
+}}
+
+// verus-boundary {dummy_sha} Counts active rows and delegates unit check to policy::allowed after closure scope ends.
+pub fn after_closure_param_scope(rows: &[bool], units: u8) -> String {{
+    use policy::allowed;
+    let _n = rows.iter().filter(|allowed| **allowed).count();
+    respond(allowed(units))
+}}
+
+// verus-boundary {dummy_sha} Logs inner block local and delegates unit check to policy::allowed after block scope ends.
+pub fn after_inner_block_let_scope(units: u8) -> String {{
+    use policy::allowed;
+    {{
+        let allowed = units >= 2;
+        let _ = format!("{{allowed}}");
+    }}
+    respond(allowed(units))
+}}
+
+// verus-boundary {dummy_sha} mechanical: Writes the header only when the buffer is nonempty.
+pub fn write_header_if_nonempty(buf: &[u8], out: &mut Vec<u8>) {{
+    if !buf.is_empty() {{
+        out.extend_from_slice(b"HDR:");
+    }}
+}}
+"#
+        ),
+    );
+    let ok_p1 = run_gates(
+        &bf_proj,
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .unwrap_or_else(|e| {
+        panic!("all #92 point 1 spellings, PR #95 scoped bindings, and mechanical write reason must pass: {e}")
+    });
+    assert_eq!(
+        ok_p1.results["boundary_flow"]["boundary_functions_checked"],
+        10
+    );
+
+    // Point 1 (negative): calling a different function with the same name (`other::reserve_units`,
+    // `Self::admit` inside `impl OtherType` when reason says `Amount::admit`, or `other::has_value::<u8>`)
+    // MUST still be refused!
+    for (neg_label, bad_src, expected_fn) in [
+        (
+            "wrong_alias_reserve_units",
+            format!(
+                "pub mod money;\npub mod other;\npub mod sample_policy;\n// verus-boundary {dummy_sha} Checks capacity and delegates to sample_policy::reserve_units.\npub fn bad(b: u32, q: u32) -> Option<u32> {{ other::reserve_units(b, q) }}\n"
+            ),
+            "reserve_units",
+        ),
+        (
+            "wrong_self_type_admit",
+            format!(
+                "pub mod money;\npub mod other;\npub mod sample_policy;\nuse crate::other::OtherType;\nimpl OtherType {{\n    // verus-boundary {dummy_sha} Checks input and delegates to Amount::admit.\n    pub fn bad(input: Option<u8>) -> bool {{ input.is_some_and(Self::admit) }}\n}}\n"
+            ),
+            "admit",
+        ),
+        (
+            "wrong_turbofish_has_value",
+            format!(
+                "pub mod money;\npub mod other;\npub mod sample_policy;\nuse crate::sample_policy as policy;\n// verus-boundary {dummy_sha} Maps rows and delegates to policy::has_value.\npub fn bad(rows: Vec<Option<u8>>) -> Vec<bool> {{ rows.into_iter().map(other::has_value::<u8>).collect() }}\n"
+            ),
+            "has_value",
+        ),
+    ] {
+        write_file(&bf_proj, "src/lib.rs", &bad_src);
+        let Err(err_neg) = run_gates(
+            &bf_proj,
+            ".chrono-harness/backend-gates.json",
+            "boundary-flow",
+        ) else {
+            panic!("wrong call `{neg_label}` must be refused (#92 point 1)");
+        };
+        assert!(
+            err_neg.contains(expected_fn),
+            "expected `{expected_fn}` in error for `{neg_label}`, got: {err_neg}"
+        );
+    }
+
+    // Point 4 (negative): a `let`-bound local value (`respond(allowed)` or `out.push(allowed)`) or a
+    // function parameter (`fn handle(allowed: bool)`) MUST NOT count as calling `policy::allowed`!
+    for (local_label, local_src) in [
+        (
+            "let_local_passed_to_fn",
+            format!(
+                "pub mod money;\npub mod other;\npub mod sample_policy;\nfn respond(ok: bool) -> String {{ if ok {{ \"y\".into() }} else {{ \"n\".into() }} }}\n// verus-boundary {dummy_sha} Reads the requested units and delegates approval to sample_policy::allowed.\npub fn handle(units: u8) -> String {{\n    let allowed = units >= 2;\n    respond(allowed)\n}}\n"
+            ),
+        ),
+        (
+            "let_local_passed_to_method",
+            format!(
+                "pub mod money;\npub mod other;\npub mod sample_policy;\n// verus-boundary {dummy_sha} Reads the requested units and delegates approval to sample_policy::allowed.\npub fn handle(units: u8, out: &mut Vec<bool>) {{\n    let allowed = units >= 2;\n    out.push(allowed);\n}}\n"
+            ),
+        ),
+        (
+            "param_passed_to_fn",
+            format!(
+                "pub mod money;\npub mod other;\npub mod sample_policy;\nfn respond(ok: bool) -> String {{ if ok {{ \"y\".into() }} else {{ \"n\".into() }} }}\n// verus-boundary {dummy_sha} Reads the flag and delegates approval to sample_policy::allowed.\npub fn handle(units: u8, allowed: bool) -> String {{\n    let _ = units >= 2;\n    respond(allowed)\n}}\n"
+            ),
+        ),
+        (
+            "if_let_body_local_passed_to_fn",
+            format!(
+                "pub mod money;\npub mod other;\npub mod sample_policy;\nfn respond(ok: bool) -> String {{ if ok {{ \"y\".into() }} else {{ \"n\".into() }} }}\n// verus-boundary {dummy_sha} Reads optional flag and delegates approval to sample_policy::allowed.\npub fn handle(flag: Option<bool>) -> String {{\n    if let Some(allowed) = flag {{ respond(allowed) }} else {{ String::new() }}\n}}\n"
+            ),
+        ),
+        (
+            "for_body_local_passed_to_fn",
+            format!(
+                "pub mod money;\npub mod other;\npub mod sample_policy;\nfn respond(ok: bool) -> String {{ if ok {{ \"y\".into() }} else {{ \"n\".into() }} }}\n// verus-boundary {dummy_sha} Iterates flags and delegates approval to sample_policy::allowed.\npub fn handle(flags: Vec<bool>) -> String {{\n    let mut out = String::new();\n    for allowed in flags {{ out += &respond(allowed); }}\n    out\n}}\n"
+            ),
+        ),
+        (
+            "closure_param_passed_to_fn",
+            format!(
+                "pub mod money;\npub mod other;\npub mod sample_policy;\nfn respond(ok: bool) -> String {{ if ok {{ \"y\".into() }} else {{ \"n\".into() }} }}\n// verus-boundary {dummy_sha} Maps flags and delegates approval to sample_policy::allowed.\npub fn handle(flags: Vec<bool>) -> Vec<String> {{\n    flags.into_iter().map(|allowed| respond(allowed)).collect()\n}}\n"
+            ),
+        ),
+    ] {
+        write_file(&bf_proj, "src/lib.rs", &local_src);
+        let Err(err_local) = run_gates(
+            &bf_proj,
+            ".chrono-harness/backend-gates.json",
+            "boundary-flow",
+        ) else {
+            panic!(
+                "local/parameter value `{local_label}` must not count as a function call (#92 point 4)"
+            );
+        };
+        assert!(
+            err_local.contains("does not call 'allowed'"),
+            "expected uncalled 'allowed' for `{local_label}`, got: {err_local}"
+        );
+    }
+
+    // Point 6 (diagnostics): a refused `mechanical:` reason MUST state explicitly what is missing
+    // (word count < 5 vs missing mechanical step verb)!
+    write_file(
+        &bf_proj,
+        "src/lib.rs",
+        &format!(
+            "pub mod money;\npub mod other;\npub mod sample_policy;\n// verus-boundary {dummy_sha} mechanical: Writes header.\npub fn short_reason(buf: &[u8], out: &mut Vec<u8>) {{ if !buf.is_empty() {{ out.push(1); }} }}\n"
+        ),
+    );
+    let Err(err_short) = run_gates(
+        &bf_proj,
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    ) else {
+        panic!("2-word mechanical reason must be refused (#92 point 6)");
+    };
+    assert!(
+        err_short.contains("at least 5 words"),
+        "refused short mechanical reason must say at least 5 words are required, got: {err_short}"
+    );
+
+    write_file(
+        &bf_proj,
+        "src/lib.rs",
+        &format!(
+            "pub mod money;\npub mod other;\npub mod sample_policy;\n// verus-boundary {dummy_sha} mechanical: Keeps internal state synchronized across invocations.\npub fn no_verb_reason(buf: &[u8], out: &mut Vec<u8>) {{ if !buf.is_empty() {{ out.push(1); }} }}\n"
+        ),
+    );
+    let Err(err_no_verb) = run_gates(
+        &bf_proj,
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    ) else {
+        panic!("mechanical reason without mechanical step verb must be refused (#92 point 6)");
+    };
+    assert!(
+        err_no_verb.contains("missing a mechanical step verb"),
+        "refused verb-less mechanical reason must state what is missing, got: {err_no_verb}"
+    );
+
+    // --- Point 2 (`unit-mutants` custom runner with trailing single colon vs `::other`) ---
+    let p2_tmp = tempfile::tempdir().unwrap();
+    let p2_proj = p2_tmp.path().join("p2_colon");
+    fs::create_dir_all(&p2_proj).unwrap();
+    write_file(
+        &p2_proj,
+        "Cargo.toml",
+        "[package]\nname = \"p2_colon\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(&p2_proj, "src/lib.rs", "pub fn val() -> u32 { 10 }\n");
+    let custom_runner_rs = p2_tmp.path().join("custom_runner.rs");
+    let custom_runner_bin = p2_tmp.path().join("custom_runner");
+    fs::write(
+        &custom_runner_rs,
+        r#"fn main() {
+    let src = std::fs::read_to_string("src/lib.rs").unwrap_or_default();
+    if src.contains("20") {
+        eprintln!("FAIL tests::saves: wrong remaining balance");
+        std::process::exit(1);
+    }
+    if src.contains("30") {
+        eprintln!("FAIL tests::saves::other: wrong remaining balance");
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                custom_runner_rs.to_str().unwrap(),
+                "-o",
+                custom_runner_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    write_file(
+        &p2_proj,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "colon-after-test-name",
+                "source": "src/lib.rs",
+                "find": "10",
+                "replace": "20",
+                "test_argv": [custom_runner_bin.to_str().unwrap()],
+                "expect_test": "tests::saves",
+                "expect_failure_output": "FAIL"
+            }]
+        })
+        .to_string(),
+    );
+    let ok_colon = run_gates(
+        &p2_proj,
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    )
+    .unwrap_or_else(|e| {
+        panic!("`FAIL tests::saves: ...` must kill `tests::saves` (#92 point 2): {e}")
+    });
+    assert_eq!(ok_colon.results["unit_mutants"]["mutants_killed"], 1);
+
+    write_file(
+        &p2_proj,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "double-colon-subpath-not-matched",
+                "source": "src/lib.rs",
+                "find": "10",
+                "replace": "30",
+                "test_argv": [custom_runner_bin.to_str().unwrap()],
+                "expect_test": "tests::saves",
+                "expect_failure_output": "FAIL"
+            }]
+        })
+        .to_string(),
+    );
+    let Err(err_subpath) = run_gates(
+        &p2_proj,
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    ) else {
+        panic!("`FAIL tests::saves::other: ...` must NOT match `tests::saves` (#92 point 2)");
+    };
+    assert!(
+        err_subpath.contains("expected test \"tests::saves\" did not fail"),
+        "got: {err_subpath}"
+    );
+
+    // --- Point 3 (`unit-mutants` nextest retry with >=10 tests where counter is padded `( 1/14)`) ---
+    let p3_tmp = tempfile::tempdir().unwrap();
+    let p3_bin_dir = p3_tmp.path().join("bin");
+    fs::create_dir_all(&p3_bin_dir).unwrap();
+    let p3_fake_rs = p3_bin_dir.join("fake_nx14.rs");
+    let p3_fake_bin = p3_bin_dir.join("cargo");
+    fs::write(
+        &p3_fake_rs,
+        r#"fn main() {
+    let src = std::fs::read_to_string("src/lib.rs").unwrap_or_default();
+    let mutated = src.contains("balance - 0");
+    eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+    eprintln!("────────────");
+    eprintln!(" Nextest run ID 92929292-9292-4929-8929-929292929292 with nextest profile: default");
+    eprintln!("    Starting 14 tests across 1 binary");
+    eprintln!("  TRY 1 FAIL [   0.004s] (─────) nx14_fixture tests::first");
+    eprintln!("  stdout ───");
+    eprintln!("    flaky first try");
+    eprintln!("  TRY 2 PASS [   0.004s] ( 1/14) nx14_fixture tests::first");
+    for idx in 2..=13 {
+        eprintln!("        PASS [   0.002s] ({idx:2}/14) nx14_fixture tests::t{idx:02}");
+    }
+    if mutated {
+        eprintln!("  TRY 1 FAIL [   0.004s] (─────) nx14_fixture tests::persists");
+        eprintln!("  TRY 2 FAIL [   0.004s] (14/14) nx14_fixture tests::persists");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.025s] 14 tests run: 13 passed (1 flaky), 1 failed, 0 skipped");
+        eprintln!("  TRY 2 FAIL [   0.004s] (14/14) nx14_fixture tests::persists");
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    eprintln!("        PASS [   0.002s] (14/14) nx14_fixture tests::persists");
+    eprintln!("────────────");
+    eprintln!("     Summary [   0.020s] 14 tests run: 14 passed (1 flaky), 0 skipped");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                p3_fake_rs.to_str().unwrap(),
+                "-o",
+                p3_fake_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let p3_proj = p3_tmp.path().join("nx14_proj");
+    let p3_state = p3_tmp.path().join("flaky_state");
+    fs::create_dir_all(&p3_proj).unwrap();
+    fs::create_dir_all(&p3_state).unwrap();
+    write_file(
+        &p3_proj,
+        "Cargo.toml",
+        "[package]\nname = \"nx14_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    let mut extra_tests = String::new();
+    for idx in 2..=13 {
+        extra_tests.push_str(&format!(
+            "    #[test]\n    fn t{idx:02}() {{ assert_eq!(1, 1); }}\n"
+        ));
+    }
+    write_file(
+        &p3_proj,
+        "src/lib.rs",
+        &format!(
+            r#"pub fn sub_one(balance: u32) -> u32 {{
+    balance - 1
+}}
+
+#[cfg(test)]
+mod tests {{
+    #[test]
+    fn first() {{
+        let marker = std::path::PathBuf::from({state_dir:?}).join(
+            std::env::current_dir()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .as_ref(),
+        );
+        if !marker.exists() {{
+            std::fs::write(&marker, "tried").unwrap();
+            panic!("first attempt fails, second attempt passes");
+        }}
+    }}
+
+    #[test]
+    fn persists() {{
+        assert_eq!(super::sub_one(5), 4);
+    }}
+
+{extra_tests}}}
+"#,
+            state_dir = p3_state.to_str().unwrap()
+        ),
+    );
+    assert!(
+        Command::new("cargo")
+            .args(["generate-lockfile"])
+            .current_dir(&p3_proj)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let has_real_nx = Command::new("cargo")
+        .args(["nextest", "--version"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let mut p3_runners: Vec<(&str, &str)> = vec![("standin_nx14", p3_fake_bin.to_str().unwrap())];
+    if has_real_nx {
+        p3_runners.push(("real_nx14", "cargo"));
+    }
+    for (rlabel, cprog) in p3_runners {
+        // (a) Clean baseline where `first` passes on retry (`( 1/14)`) and `persists` fails on mutant -> KILLED!
+        let _ = fs::remove_dir_all(&p3_state);
+        fs::create_dir_all(&p3_state).unwrap();
+        write_file(
+            &p3_proj,
+            ".chrono-harness/backend-gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [
+                    {
+                        "id": "flaky-first-on-baseline-and-persists-killed",
+                        "source": "src/lib.rs",
+                        "find": "balance - 1",
+                        "replace": "balance - 0",
+                        "test_argv": [cprog, "nextest", "run", "--locked", "--retries", "1"],
+                        "expect_test": "persists"
+                    }
+                ]
+            })
+            .to_string(),
+        );
+        let ok_nx14 = run_gates(&p3_proj, ".chrono-harness/backend-gates.json", "unit-mutants")
+            .unwrap_or_else(|e| {
+                panic!("14-test nextest run with `( 1/14)` retry pass must accept baseline and kill `persists` ({rlabel}, #92 point 3): {e}")
+            });
+        assert_eq!(ok_nx14.results["unit_mutants"]["mutants_killed"], 1);
+
+        // (b) Even when `expect_test` IS `first` (which passed on retry `( 1/14)` while only `persists` failed!),
+        //     baseline for `first` MUST pass, and the mutant MUST be refused because `first` passed in the end!
+        let _ = fs::remove_dir_all(&p3_state);
+        fs::create_dir_all(&p3_state).unwrap();
+        write_file(
+            &p3_proj,
+            ".chrono-harness/backend-gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [
+                    {
+                        "id": "first-passed-on-retry-must-not-count-as-killed",
+                        "source": "src/lib.rs",
+                        "find": "balance - 1",
+                        "replace": "balance - 0",
+                        "test_argv": [cprog, "nextest", "run", "--locked", "--retries", "1"],
+                        "expect_test": "first"
+                    }
+                ]
+            })
+            .to_string(),
+        );
+        let Err(err_first) = run_gates(
+            &p3_proj,
+            ".chrono-harness/backend-gates.json",
+            "unit-mutants",
+        ) else {
+            panic!(
+                "`first` passed on retry `( 1/14)` so mutant expecting `first` must be refused ({rlabel}, #92 point 3)"
+            );
+        };
+        assert!(
+            err_first.contains("expected test \"first\" did not fail"),
+            "expected `first` did-not-fail refusal (not baseline refusal!) for {rlabel}, got: {err_first}"
+        );
+    }
+
+    // --- Point 5 (`proof-controls` when two methods in one file share the same name `allowed`) ---
+    let p5_tmp = tempfile::tempdir().unwrap();
+    let p5_proj = p5_tmp.path().join("p5_dup_methods");
+    fs::create_dir_all(&p5_proj).unwrap();
+    write_file(
+        &p5_proj,
+        "Cargo.toml",
+        "[package]\nname = \"p5_dup\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(
+        &p5_proj,
+        "src/lib.rs",
+        r#"use vstd::prelude::*;
+
+verus! {
+
+pub struct Booking(pub u32);
+pub struct Refund(pub u32);
+
+impl Booking {
+    pub fn allowed(&self) -> (ok: bool)
+        ensures ok == (self.0 >= 5),
+    {
+        self.0 >= 5
+    }
+}
+
+impl Refund {
+    pub fn allowed(&self) -> (ok: bool)
+        ensures ok == (self.0 >= 10),
+    {
+        self.0 >= 10
+    }
+}
+
+} // verus!
+"#,
+    );
+    let fake_verus_rs = p5_tmp.path().join("fake_verus_dup.rs");
+    let fake_verus_bin = p5_tmp.path().join("fake_verus_dup");
+    fs::write(
+        &fake_verus_rs,
+        r#"fn main() {
+    let src = std::fs::read_to_string("src/lib.rs").unwrap_or_default();
+    for (idx, line) in src.lines().enumerate() {
+        let line_no = idx + 1;
+        if line.contains("self.0 >= 1 /* BAD_BOOKING */") || line.contains("self.0 >= 2 /* BAD_REFUND */") {
+            eprintln!("error: postcondition not satisfied");
+            eprintln!("  --> src/lib.rs:{line_no}:9");
+            eprintln!("   |");
+            eprintln!("{line_no:2} | {line}");
+            eprintln!("   |         ^^^^ postcondition not satisfied");
+            eprintln!("error: aborting due to 1 previous error");
+            println!("{{\"verification-results\":{{\"encountered-vir-error\":false,\"success\":false,\"verified\":1,\"errors\":1}}}}");
+            std::process::exit(1);
+        }
+    }
+    println!("{{\"verification-results\":{{\"encountered-vir-error\":false,\"success\":true,\"verified\":2,\"errors\":0}}}}");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                fake_verus_rs.to_str().unwrap(),
+                "-o",
+                fake_verus_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let mut verus_bins = vec![fake_verus_bin.to_str().unwrap().to_owned()];
+    if let Ok(out) = Command::new("verus").arg("--version").output()
+        && out.status.success()
+    {
+        verus_bins.push("verus".to_owned());
+    }
+    for vbin in verus_bins {
+        write_file(
+            &p5_proj,
+            ".chrono-harness/backend-gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "proof_controls": [
+                    {
+                        "id": "ctrl-booking-allowed",
+                        "source": "src/lib.rs",
+                        "root": "src/lib.rs",
+                        "function": "allowed",
+                        "find": "self.0 >= 5\n    }",
+                        "replace": "self.0 >= 1 /* BAD_BOOKING */\n    }",
+                        "expect_output": "postcondition not satisfied",
+                        "verus": vbin
+                    },
+                    {
+                        "id": "ctrl-refund-allowed",
+                        "source": "src/lib.rs",
+                        "root": "src/lib.rs",
+                        "function": "allowed",
+                        "find": "self.0 >= 10\n    }",
+                        "replace": "self.0 >= 2 /* BAD_REFUND */\n    }",
+                        "expect_output": "postcondition not satisfied",
+                        "verus": vbin
+                    }
+                ]
+            })
+            .to_string(),
+        );
+        let ok_dup = run_gates(&p5_proj, ".chrono-harness/backend-gates.json", "proof-controls")
+            .unwrap_or_else(|e| {
+                panic!("both Booking::allowed and Refund::allowed proof controls must pass with {vbin} (#92 point 5): {e}")
+            });
+        assert_eq!(ok_dup.results["proof_controls"]["controls_verified"], 2);
+    }
+}

@@ -3333,3 +3333,301 @@ pub fn other() -> i32 {
         "got: {err_doc_spoof}"
     );
 }
+
+#[test]
+fn nextest_leak_status_accepted_as_passed_and_leak_fail_or_sigabrt_as_failed_issue_68() {
+    // Follow-up from #68 review:
+    // `cargo nextest` marks a passed test that leaves a child process behind as `LEAK`, not `PASS`:
+    //         LEAK [   0.223s] (1/1) fixture target
+    //      Summary [   0.224s] 1 test run: 1 passed (1 leaky), 0 skipped
+    // Verify deterministically via a Rust `cargo` stand-in (and against real `cargo nextest` when present)
+    // that `LEAK [` (and `TRY <n> LEAK [`) counts as passed on baseline (and surviving on a mutant),
+    // while `LEAK-FAIL [` (`leak-timeout = { result = "fail" }`) and `SIGABRT [` count as failed tests.
+    let nx_tmp = tempfile::tempdir().unwrap();
+    let nx_dir = nx_tmp.path();
+    let bin_dir = nx_dir.join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let fake_cargo_rs = bin_dir.join("cargo.rs");
+    let fake_cargo_bin = bin_dir.join("cargo");
+    fs::write(
+        &fake_cargo_rs,
+        r#"fn main() {
+    let text = std::fs::read_to_string("src/lib.rs").unwrap_or_default();
+    if text.contains("MUTANT_FAIL_PLUS_LEAK") {
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID 12121212-1212-4121-8121-121212121212 with nextest profile: default");
+        eprintln!("    Starting 1 test across 1 binary");
+        eprintln!(" FAIL + LEAK [   0.269s] (1/1) fixture target");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.277s] 1 test run: 0 passed, 1 failed, 0 skipped");
+        eprintln!(" FAIL + LEAK [   0.269s] (1/1) fixture target");
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    if text.contains("MUTANT_TRY_FL_PLUS_LK") {
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID 13131313-1313-4131-8131-131313131313 with nextest profile: default");
+        eprintln!("    Starting 1 test across 1 binary");
+        eprintln!(" TRY 1 FL+LK [   0.214s] (───) fixture target");
+        eprintln!(" TRY 2 FL+LK [   0.213s] (1/1) fixture target");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.430s] 1 test run: 0 passed, 1 failed, 0 skipped");
+        eprintln!(" TRY 2 FL+LK [   0.213s] (1/1) fixture target");
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    if text.contains("MUTANT_FAIL") {
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID 11111111-1111-4111-8111-111111111111 with nextest profile: default");
+        eprintln!("    Starting 1 test across 1 binary");
+        eprintln!("        FAIL [   0.011s] (1/1) fixture target");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.012s] 1 test run: 0 passed, 1 failed, 0 skipped");
+        eprintln!("        FAIL [   0.011s] (1/1) fixture target");
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    if text.contains("MUTANT_SURVIVE_LEAK") {
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID 22222222-2222-4222-8222-222222222222 with nextest profile: default");
+        eprintln!("    Starting 1 test across 1 binary");
+        eprintln!("        LEAK [   0.223s] (1/1) fixture target");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.224s] 1 test run: 1 passed (1 leaky), 0 skipped");
+        std::process::exit(0);
+    }
+    if text.contains("MUTANT_LEAK_FAIL") {
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID 33333333-3333-4333-8333-333333333333 with nextest profile: default");
+        eprintln!("    Starting 1 test across 1 binary");
+        eprintln!("   LEAK-FAIL [   0.112s] (1/1) fixture target");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.113s] 1 test run: 0 passed, 1 failed (1 due to being leaky), 0 skipped");
+        eprintln!("   LEAK-FAIL [   0.112s] (1/1) fixture target");
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    if text.contains("MUTANT_SIGABRT") {
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID 44444444-4444-4444-8444-444444444444 with nextest profile: default");
+        eprintln!("    Starting 1 test across 1 binary");
+        eprintln!("     SIGABRT [   0.009s] (1/1) fixture target");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.011s] 1 test run: 0 passed, 1 failed, 0 skipped");
+        eprintln!("     SIGABRT [   0.009s] (1/1) fixture target");
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    if text.contains("BASELINE_RETRY_THEN_LEAK") {
+        // `TRY 1 FAIL` with captured stdout/stderr followed by sibling `        LEAK [` and `  TRY 2 LEAK [`
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID 55555555-5555-4555-8555-555555555555 with nextest profile: default");
+        eprintln!("    Starting 2 tests across 1 binary");
+        eprintln!("  TRY 1 FAIL [   0.010s] (───) fixture flaky_test");
+        eprintln!("  stdout ───");
+        eprintln!("    test flaky_test ... FAILED");
+        eprintln!("        LEAK [   0.223s] (1/2) fixture target");
+        eprintln!("  TRY 2 LEAK [   0.210s] (2/2) fixture flaky_test");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.230s] 2 tests run: 2 passed (1 flaky, 2 leaky), 0 skipped");
+        std::process::exit(0);
+    }
+    // Clean baseline: single passed leaky test (`LEAK [`).
+    eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+    eprintln!("────────────");
+    eprintln!(" Nextest run ID 66666666-6666-4666-8666-666666666666 with nextest profile: default");
+    eprintln!("    Starting 1 test across 1 binary");
+    eprintln!("        LEAK [   0.223s] (1/1) fixture target");
+    eprintln!("────────────");
+    eprintln!("     Summary [   0.224s] 1 test run: 1 passed (1 leaky), 0 skipped");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                fake_cargo_rs.to_str().unwrap(),
+                "-o",
+                fake_cargo_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // 1. Baseline `LEAK [` passes and mutant `FAIL [` / `LEAK-FAIL [` / `SIGABRT [` kills `target`.
+    write_file(nx_dir, "src/lib.rs", "pub fn val() -> u8 { 1 }\n");
+    write_file(
+        nx_dir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [
+                {
+                    "id": "nextest-leak-baseline-killed-by-fail",
+                    "source": "src/lib.rs",
+                    "find": "pub fn val() -> u8 { 1 }",
+                    "replace": "pub fn val() -> u8 { 2 /* MUTANT_FAIL */ }",
+                    "test_argv": [fake_cargo_bin.to_str().unwrap(), "nextest", "run", "--locked"],
+                    "expect_test": "target"
+                },
+                {
+                    "id": "nextest-leak-baseline-killed-by-leak-fail",
+                    "source": "src/lib.rs",
+                    "find": "pub fn val() -> u8 { 1 }",
+                    "replace": "pub fn val() -> u8 { 2 /* MUTANT_LEAK_FAIL */ }",
+                    "test_argv": [fake_cargo_bin.to_str().unwrap(), "nextest", "run", "--locked"],
+                    "expect_test": "target"
+                },
+                {
+                    "id": "nextest-leak-baseline-killed-by-fail-plus-leak",
+                    "source": "src/lib.rs",
+                    "find": "pub fn val() -> u8 { 1 }",
+                    "replace": "pub fn val() -> u8 { 2 /* MUTANT_FAIL_PLUS_LEAK */ }",
+                    "test_argv": [fake_cargo_bin.to_str().unwrap(), "nextest", "run", "--locked"],
+                    "expect_test": "target"
+                },
+                {
+                    "id": "nextest-leak-baseline-killed-by-try-fl-plus-lk",
+                    "source": "src/lib.rs",
+                    "find": "pub fn val() -> u8 { 1 }",
+                    "replace": "pub fn val() -> u8 { 2 /* MUTANT_TRY_FL_PLUS_LK */ }",
+                    "test_argv": [fake_cargo_bin.to_str().unwrap(), "nextest", "run", "--locked"],
+                    "expect_test": "target"
+                },
+                {
+                    "id": "nextest-leak-baseline-killed-by-sigabrt",
+                    "source": "src/lib.rs",
+                    "find": "pub fn val() -> u8 { 1 }",
+                    "replace": "pub fn val() -> u8 { 2 /* MUTANT_SIGABRT */ }",
+                    "test_argv": [fake_cargo_bin.to_str().unwrap(), "nextest", "run", "--locked"],
+                    "expect_test": "target"
+                }
+            ]
+        })
+        .to_string(),
+    );
+    let ok = run_gates(nx_dir, ".chrono-harness/backend-gates.json", "unit-mutants")
+        .expect("nextest LEAK baseline must be accepted as passed");
+    assert_eq!(ok.results["unit_mutants"]["mutants_killed"], 5);
+
+    // 2. Surviving mutant that still exits 0 with `LEAK [` must be rejected as surviving.
+    write_file(
+        nx_dir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "nextest-surviving-leak",
+                "source": "src/lib.rs",
+                "find": "pub fn val() -> u8 { 1 }",
+                "replace": "pub fn val() -> u8 { 2 /* MUTANT_SURVIVE_LEAK */ }",
+                "test_argv": [fake_cargo_bin.to_str().unwrap(), "nextest", "run", "--locked"],
+                "expect_test": "target"
+            }]
+        })
+        .to_string(),
+    );
+    let err_surv = run_gates(nx_dir, ".chrono-harness/backend-gates.json", "unit-mutants")
+        .expect_err("surviving leaky mutant must fail");
+    assert!(
+        err_surv.contains("Surviving unit mutant"),
+        "got: {err_surv}"
+    );
+
+    // 3. `TRY 1 FAIL` captured output followed by `        LEAK [` and `  TRY 2 LEAK [` exits capture and passes both!
+    write_file(
+        nx_dir,
+        "src/lib.rs",
+        "pub fn val() -> u8 { 1 /* BASELINE_RETRY_THEN_LEAK */ }\n",
+    );
+    write_file(
+        nx_dir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [
+                {
+                    "id": "nextest-leak-exits-capture",
+                    "source": "src/lib.rs",
+                    "find": "1 /* BASELINE_RETRY_THEN_LEAK */",
+                    "replace": "2 /* MUTANT_FAIL */",
+                    "test_argv": [fake_cargo_bin.to_str().unwrap(), "nextest", "run", "--locked", "--retries", "1"],
+                    "expect_test": "target"
+                }
+            ]
+        })
+        .to_string(),
+    );
+    let ok_retry_leak = run_gates(nx_dir, ".chrono-harness/backend-gates.json", "unit-mutants")
+        .expect("LEAK after TRY 1 FAIL captured output must exit capture and count as passed");
+    assert_eq!(ok_retry_leak.results["unit_mutants"]["mutants_killed"], 1);
+
+    // 4. When real `cargo-nextest` is installed on the host, also run the exact reproduction
+    //    from `#68` (`Command::new("sleep").arg("2").spawn()` without waiting).
+    let has_real_nextest = Command::new("cargo")
+        .args(["nextest", "--version"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if has_real_nextest {
+        let real_nx_tmp = tempfile::tempdir().unwrap();
+        let real_nx = real_nx_tmp.path();
+        write_file(
+            real_nx,
+            "Cargo.toml",
+            "[package]\nname = \"real_nx_leak_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        write_file(
+            real_nx,
+            "Cargo.lock",
+            "version = 4\n\n[[package]]\nname = \"real_nx_leak_fixture\"\nversion = \"0.1.0\"\n",
+        );
+        write_file(
+            real_nx,
+            "src/lib.rs",
+            r#"pub fn value() -> i32 { 1 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn target() {
+        let _ = std::process::Command::new("sleep").arg("2").spawn();
+        assert_eq!(super::value(), 1);
+    }
+}
+"#,
+        );
+        write_file(
+            real_nx,
+            ".chrono-harness/backend-gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "real-nextest-leaky-child-process",
+                    "source": "src/lib.rs",
+                    "find": "pub fn value() -> i32 { 1 }",
+                    "replace": "pub fn value() -> i32 { 2 }",
+                    "test_argv": ["cargo", "nextest", "run", "--locked"],
+                    "expect_test": "target"
+                }]
+            })
+            .to_string(),
+        );
+        let ok_real = run_gates(
+            real_nx,
+            ".chrono-harness/backend-gates.json",
+            "unit-mutants",
+        )
+        .expect("real cargo nextest leaky passed test must be accepted");
+        assert_eq!(ok_real.results["unit_mutants"]["mutants_killed"], 1);
+    }
+}

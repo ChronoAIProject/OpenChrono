@@ -15,25 +15,35 @@ Reproducible step-1 benchmark measuring whether the OpenChrono plugin starts the
   - **Harness & model:** Claude Code `2.1.358`, `claude-sonnet-5-6` (`--no-session-persistence --setting-sources local --strict-mcp-config`, isolating runs from user-global plugins and MCP servers).
   - **Skill selection (`32` runs):** Clean commit `80deee13dafb220c6d765caedd1eed2fd24dee1e` (`skill_selection_plugin_dirty = false`), `--plugin-dir <exported-plugin> --tools "Skill,Read,Glob,Grep" --max-turns 1 --effort low` inside either `chronoai-service` (`.chrono-harness/config.json`, `Cargo.toml`, `chrono-cd.yaml`) or `plain-python-csv` (standalone Python CSV utility with zero ChronoAI/Harness files).
   - **Task comparison (`3 tasks × 2 arms × 2 runs = 12` runs):** Clean commit `371da534f027ef64e0712327c9d7b29edaf2a358` (`task_evaluation_plugin_dirty = false`). Both `without_plugin` and `with_plugin` pass the **exact same** tools and flags (`--tools "Skill,Bash,Read,Edit,Write,Glob,Grep" --max-turns 15 --effort medium --model sonnet --dangerously-skip-permissions --no-session-persistence --setting-sources local --strict-mcp-config`); **only** `--plugin-dir <exported-plugin>` differs between the two arms (enforced by `task_arms_share_identical_tools_and_flags_except_plugin_dir`).
-- **Offline tamper check:** `preregistered_skill_selection_and_task_oracles_are_complete_and_non_vacuous` validates **every** `.json` file in [`evals/results/`](results/) against [`evals/spec.json`](spec.json) (prompt/task IDs, arms, run numbers, model, verified Git ancestor commits, `plugin_dirty = false`, oracle test sets, `correct` against `failed_oracle_tests`, mistake rubrics, and token sums) and verifies that mutating any checked field causes validation to fail.
+- **Offline tamper check:** `preregistered_skill_selection_and_task_oracles_are_complete_and_non_vacuous` validates **every** `.json` file in [`evals/results/`](results/) against the specification named by its `spec_path` and `spec_sha256` fields (files without those fields, such as [`results/step1.json`](results/step1.json), belong to [`evals/spec.json`](spec.json))—checking prompt/task IDs, arms, run numbers, model, verified Git ancestor commits, `plugin_dirty = false`, oracle test sets, `correct` against `failed_oracle_tests`, mistake rubrics, and token sums—and verifies that mutating any checked field causes validation to fail.
 
 ### Re-run commands
 
 ```sh
 # 1. Offline CI check (verifies all 32 prompts, equal-arm CLI flags, standalone kit export without evals/,
-#    preflight failure handling, non-vacuous baseline failure of all 3 hidden oracles, and every file in evals/results/):
+#    preflight failure handling, non-vacuous baseline failure of hidden oracles in spec.json and spec-v2.json,
+#    and every file in evals/results/ against its recorded specification):
 mise exec -- cargo test --locked --manifest-path crates/openchrono-tests/Cargo.toml \
-  --target-dir .chrono-harness/state/openchrono-cargo --test plugin_eval
+  --target-dir .chrono-harness/state/openchrono-tests-cargo --test plugin_eval
 
-# 2. Live re-execution with `claude` CLI (writes raw JSON results to OPENCHRONO_EVAL_OUT; keep outside the repo
-#    during the run so `plugin_dirty` stays `false`, then copy into evals/results/):
+# 2a. Live step-2 evaluation with `claude` CLI (uses OPENCHRONO_EVAL_SPEC=evals/spec-v2.json by default;
+#     OPENCHRONO_EVAL_OUT is required—keep it outside the repo during the run so `plugin_dirty` stays `false`,
+#     then copy the finished JSON file into evals/results/):
+OPENCHRONO_EVAL_OUT=/tmp/openchrono-step2-eval.json \
+  mise exec -- cargo test --locked --manifest-path crates/openchrono-tests/Cargo.toml \
+  --target-dir .chrono-harness/state/openchrono-tests-cargo --test plugin_eval \
+  run_live_plugin_evaluation -- --ignored --nocapture
+
+# 2b. Live step-1 reproduction against the original `evals/spec.json` (writes `spec_path = "evals/spec.json"`
+#     and `spec_sha256` so copying the file into evals/results/ validates against `evals/spec.json`):
+OPENCHRONO_EVAL_SPEC=evals/spec.json \
 OPENCHRONO_EVAL_OUT=/tmp/openchrono-step1-rerun.json \
   mise exec -- cargo test --locked --manifest-path crates/openchrono-tests/Cargo.toml \
-  --target-dir .chrono-harness/state/openchrono-cargo --test plugin_eval \
+  --target-dir .chrono-harness/state/openchrono-tests-cargo --test plugin_eval \
   run_live_plugin_evaluation -- --ignored --nocapture
 ```
 
-Filter subsets with `OPENCHRONO_EVAL_FILTER=skills` or `OPENCHRONO_EVAL_FILTER=tasks` (plus optional `OPENCHRONO_EVAL_TASK_ID=<id>` and `OPENCHRONO_EVAL_ARM=with_plugin|without_plugin`).
+`OPENCHRONO_EVAL_OUT` is always required (the runner never defaults to `evals/results/step1.json` and refuses to overwrite or add rows to an existing file recorded with a different specification). `OPENCHRONO_EVAL_SPEC` selects the specification (`evals/spec-v2.json` when unset; set `OPENCHRONO_EVAL_SPEC=evals/spec.json` to reproduce step 1), and each written results file records `spec_path` and `spec_sha256`. Filter subsets with `OPENCHRONO_EVAL_FILTER=skills` or `OPENCHRONO_EVAL_FILTER=tasks` (plus optional `OPENCHRONO_EVAL_TASK_ID=<id>` and `OPENCHRONO_EVAL_ARM=with_plugin|without_plugin`).
 
 ---
 

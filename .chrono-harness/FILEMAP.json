@@ -685,6 +685,26 @@
         {
           "kind": "test-execution",
           "to": "test:openchrono-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono-tests/src/lib.rs",
+      "owner": "openchrono-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
         }
       ]
     },

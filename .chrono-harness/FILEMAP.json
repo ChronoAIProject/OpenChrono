@@ -376,7 +376,15 @@
       "edges": [
         {
           "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        },
+        {
+          "kind": "test-execution",
           "to": "test:plugin-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sample-backend-tests"
         }
       ]
     },

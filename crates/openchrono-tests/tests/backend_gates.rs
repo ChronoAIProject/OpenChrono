@@ -6326,3 +6326,870 @@ pub mod by_mod_alias {{
         String::from_utf8_lossy(&quiet_mut_out.stderr)
     );
 }
+
+#[test]
+fn issue_110_crate_root_conflict_retain_partition_nextest_immediate_final_exact_test_name_trait_ufcs_filemap_and_idempotency_doc()
+ {
+    let sha = "a".repeat(64);
+    let ws = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+
+    // --- Point 7: `guidelines/standard-patterns.md` Section 3 rules 1 and 2 name the exact same five fields ---
+    let std_patterns = fs::read_to_string(ws.join("guidelines/standard-patterns.md")).unwrap();
+    let expected_tuple = "(scope, principal, action, target_resource, idempotency_key)";
+    let rule1_line = std_patterns
+        .lines()
+        .find(|l| l.starts_with("1. **Request boundary"))
+        .expect("find section 3 rule 1");
+    let rule2_line = std_patterns
+        .lines()
+        .find(|l| l.starts_with("2. **Authority admission"))
+        .expect("find section 3 rule 2");
+    assert!(
+        rule1_line.contains(expected_tuple) && rule2_line.contains(expected_tuple),
+        "both idempotency rules must name the exact same five fields `{expected_tuple}` (#110 point 7):\nrule1={rule1_line}\nrule2={rule2_line}"
+    );
+
+    // --- Point 6: `.config/mise/conf.d/chrono-harness.toml` in `FILEMAP.json` selects proofs and builds ---
+    let filemap_val: Value =
+        serde_json::from_slice(&fs::read(ws.join(".chrono-harness/FILEMAP.json")).unwrap())
+            .expect("parse FILEMAP.json");
+    let harness_toml_entry = filemap_val["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"].as_str() == Some(".config/mise/conf.d/chrono-harness.toml"))
+        .expect("find .config/mise/conf.d/chrono-harness.toml in FILEMAP.json");
+    let edge_targets: Vec<&str> = harness_toml_entry["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["to"].as_str())
+        .collect();
+    for expected_edge in [
+        "test:openchrono-tests",
+        "test:plugin-tests",
+        "test:sample-backend-tests",
+    ] {
+        assert!(
+            edge_targets.contains(&expected_edge),
+            "`.config/mise/conf.d/chrono-harness.toml` must connect to `{expected_edge}` (#110 point 6), got {edge_targets:?}"
+        );
+    }
+    let judge_ci_bin = ws.join(".chrono-harness/bin/chrono-judge-ci");
+    if judge_ci_bin.is_file() {
+        let plan_tmp = tempfile::tempdir().unwrap();
+        let clone_dir = plan_tmp.path().join("repo");
+        assert!(
+            Command::new("git")
+                .args([
+                    "clone",
+                    "--quiet",
+                    "--no-hardlinks",
+                    ws.to_str().unwrap(),
+                    clone_dir.to_str().unwrap(),
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        // Sync current working-tree `.chrono-harness/FILEMAP.json` onto a base commit, then commit ONLY a tool-version touch!
+        fs::copy(
+            ws.join(".chrono-harness/FILEMAP.json"),
+            clone_dir.join(".chrono-harness/FILEMAP.json"),
+        )
+        .unwrap();
+        for args in [
+            vec!["config", "user.name", "Test"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["add", ".chrono-harness/FILEMAP.json"],
+            vec!["commit", "--allow-empty", "-q", "-m", "base"],
+        ] {
+            assert!(
+                Command::new("git")
+                    .args(&args)
+                    .current_dir(&clone_dir)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let base_oid = String::from_utf8(
+            Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&clone_dir)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        let toml_path = clone_dir.join(".config/mise/conf.d/chrono-harness.toml");
+        let mut toml_txt = fs::read_to_string(&toml_path).unwrap();
+        toml_txt.push_str("\n# version-only touch test\n");
+        fs::write(&toml_path, toml_txt).unwrap();
+        assert!(
+            Command::new("git")
+                .args(["add", ".config/mise/conf.d/chrono-harness.toml"])
+                .current_dir(&clone_dir)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .args(["commit", "-q", "-m", "touch tool versions only"])
+                .current_dir(&clone_dir)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let cand_oid = String::from_utf8(
+            Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&clone_dir)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        let bin_dir = ws.join(".chrono-harness/bin");
+        std::os::unix::fs::symlink(&bin_dir, clone_dir.join(".chrono-harness/bin")).unwrap();
+        let path_with_harness = format!(
+            "{}:{}",
+            bin_dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let query_bytes = serde_json::to_vec(&json!({
+            "profile": ".chrono-harness/ci/check.json",
+            "operation": "schedule",
+            "base": base_oid,
+            "candidate": cand_oid,
+            "initial": false
+        }))
+        .unwrap();
+        let mut child = Command::new(&judge_ci_bin)
+            .args(["requirements-v1"])
+            .current_dir(&clone_dir)
+            .env("PATH", path_with_harness)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn chrono-judge-ci requirements-v1");
+        {
+            use std::io::Write;
+            child
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(&query_bytes)
+                .unwrap();
+        }
+        let sched_out = child.wait_with_output().unwrap();
+        assert!(
+            sched_out.status.success(),
+            "chrono-judge-ci requirements-v1 failed: stdout={}, stderr={}",
+            String::from_utf8_lossy(&sched_out.stdout),
+            String::from_utf8_lossy(&sched_out.stderr)
+        );
+        let sched_json: Value =
+            serde_json::from_slice(&sched_out.stdout).expect("parse requirements-v1 schedule JSON");
+        assert_eq!(
+            sched_json["changed_paths"],
+            json!([".config/mise/conf.d/chrono-harness.toml"])
+        );
+        let required_units: Vec<&str> = sched_json["required_units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        for unit in ["openchrono", "plugin", "sample-backend"] {
+            assert!(
+                required_units.contains(&unit),
+                "tool-version-only change must select required unit `{unit}` (#110 point 6), got {required_units:?}"
+            );
+        }
+        let projects_val: Value =
+            serde_json::from_slice(&fs::read(ws.join(".chrono-harness/projects.json")).unwrap())
+                .expect("parse projects.json");
+        let mut selected_ops = Vec::new();
+        for proj in projects_val["projects"].as_array().unwrap() {
+            let pid = proj["id"].as_str().unwrap_or("");
+            if required_units.contains(&pid)
+                && let Some(actions) = proj["actions"].as_object()
+            {
+                for act in actions.values() {
+                    if let Some(op) = act["operation"].as_str() {
+                        selected_ops.push(op.to_owned());
+                    }
+                }
+            }
+        }
+        for required_op in [
+            "build.openchrono",
+            "build.sample-backend",
+            "verify.openchrono",
+            "verify.sample-policy",
+            "verify.sample-adapter-receipt",
+            "verify.example-remaining",
+            "verify.example-reservation",
+        ] {
+            assert!(
+                selected_ops.iter().any(|op| op == required_op),
+                "tool-version-only change must schedule `{required_op}` (#110 point 6), got {selected_ops:?}"
+            );
+        }
+    }
+
+    // --- Point 1: crate-root function must NOT count as `policy::allowed` when `mod policy` is declared ---
+    let p1_tmp = tempfile::tempdir().unwrap();
+    let p1_dir = p1_tmp.path();
+    write_file(
+        p1_dir,
+        "Cargo.toml",
+        "[package]\nname = \"root_pkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(
+        p1_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/lib.rs"]
+            }
+        })
+        .to_string(),
+    );
+    for bad_reason_target in [
+        "crate::policy::allowed",
+        "policy::allowed",
+        "self::policy::allowed",
+        "root_pkg::policy::allowed",
+    ] {
+        write_file(
+            p1_dir,
+            "src/lib.rs",
+            &format!(
+                r#"pub mod policy {{
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (level >= 2)))]
+    pub fn allowed(level: u8) -> bool {{
+        level >= 2
+    }}
+}}
+pub fn allowed(level: u8) -> bool {{
+    level > 0
+}}
+// verus-boundary {sha} Checks the level and delegates to {bad_reason_target}.
+pub fn gate(level: u8) -> bool {{
+    allowed(level)
+}}
+"#
+            ),
+        );
+        let err_root = run_gates(p1_dir, "gates.json", "boundary-flow")
+            .expect_err("crate-root fn shadowing `mod policy` must be refused (#110 point 1)");
+        assert!(
+            err_root.contains("gate") && err_root.contains("allowed"),
+            "expected refusal for `{bad_reason_target}`, got: {err_root}"
+        );
+    }
+
+    // File-backed `pub mod policy;` (`src/policy.rs`) with crate-root `pub fn allowed` MUST also be refused!
+    write_file(
+        p1_dir,
+        "src/policy.rs",
+        r#"#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (level >= 2)))]
+pub fn allowed(level: u8) -> bool {
+    level >= 2
+}
+"#,
+    );
+    write_file(
+        p1_dir,
+        "src/lib.rs",
+        &format!(
+            r#"pub mod policy;
+pub fn allowed(level: u8) -> bool {{
+    level > 0
+}}
+// verus-boundary {sha} Checks the level and delegates to crate::policy::allowed.
+pub fn gate(level: u8) -> bool {{
+    allowed(level)
+}}
+"#
+        ),
+    );
+    run_gates(p1_dir, "gates.json", "boundary-flow").expect_err(
+        "crate-root fn shadowing file-backed `pub mod policy;` must be refused (#110 point 1)",
+    );
+    let _ = fs::remove_file(p1_dir.join("src/policy.rs"));
+
+    // Positive Point 1: when the crate-root function itself is proved, reasons `allowed`,
+    // `crate::allowed`, `self::allowed`, and `root_pkg::allowed` MUST keep passing!
+    for good_root_reason in [
+        "allowed",
+        "crate::allowed",
+        "self::allowed",
+        "root_pkg::allowed",
+    ] {
+        write_file(
+            p1_dir,
+            "src/lib.rs",
+            &format!(
+                r#"#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (level >= 2)))]
+pub fn allowed(level: u8) -> bool {{
+    level >= 2
+}}
+// verus-boundary {sha} Checks the level and delegates to {good_root_reason}.
+pub fn gate(level: u8) -> bool {{
+    allowed(level)
+}}
+"#
+            ),
+        );
+        run_gates(p1_dir, "gates.json", "boundary-flow").unwrap_or_else(|e| {
+            panic!("crate-root proved fn with reason `{good_root_reason}` must keep passing (#110 point 1): {e}")
+        });
+    }
+
+    // --- Point 2: `retain`, `retain_mut`, and `partition` are decisions; `.retain(decide)` / `.partition(decide)` pass ---
+    let p2_tmp = tempfile::tempdir().unwrap();
+    let p2_dir = p2_tmp.path();
+    write_file(
+        p2_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/lib.rs"]
+            }
+        })
+        .to_string(),
+    );
+    for (bad_label, bad_body) in [
+        (
+            "retain_closure",
+            "pub fn visible(mut rows: Vec<Record>) -> Vec<Record> {\n    rows.retain(|row| row.public);\n    rows\n}",
+        ),
+        (
+            "retain_mut_closure",
+            "pub fn visible(mut rows: Vec<Record>) -> Vec<Record> {\n    rows.retain_mut(|row| row.public);\n    rows\n}",
+        ),
+        (
+            "partition_closure",
+            "pub fn split(rows: Vec<Record>) -> (Vec<Record>, Vec<Record>) {\n    rows.into_iter().partition(|row| row.public)\n}",
+        ),
+    ] {
+        for bad_reason in [
+            "Reads the records and returns them without branching.",
+            "Reads the records and returns the filtered vector.",
+        ] {
+            write_file(
+                p2_dir,
+                "src/lib.rs",
+                &format!(
+                    "pub struct Record {{ pub public: bool }}\n// verus-boundary {sha} {bad_reason}\n{bad_body}\n"
+                ),
+            );
+            assert!(
+                run_gates(p2_dir, "gates.json", "boundary-flow").is_err(),
+                "`{bad_label}` with reason `{bad_reason}` must be refused as a decision (#110 point 2)"
+            );
+        }
+    }
+
+    // Positive Point 2: `.retain(decide)`, `.retain_mut(decide_mut)`, and `.partition(decide)` naming `decide` MUST pass!
+    write_file(
+        p2_dir,
+        "src/lib.rs",
+        &format!(
+            r#"pub struct Record {{
+    pub public: bool,
+}}
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == row.public))]
+pub fn decide(row: &Record) -> bool {{
+    row.public
+}}
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == row.public))]
+pub fn decide_mut(row: &mut Record) -> bool {{
+    row.public
+}}
+// verus-boundary {sha} Filters records in place and delegates visibility checks to decide.
+pub fn visible(mut rows: Vec<Record>) -> Vec<Record> {{
+    rows.retain(decide);
+    rows
+}}
+// verus-boundary {sha} Filters mutable records in place and delegates visibility checks to decide_mut.
+pub fn visible_mut(mut rows: Vec<Record>) -> Vec<Record> {{
+    rows.retain_mut(decide_mut);
+    rows
+}}
+// verus-boundary {sha} Splits records into two lists and delegates visibility checks to decide.
+pub fn split(rows: Vec<Record>) -> (Vec<Record>, Vec<Record>) {{
+    rows.into_iter().partition(decide)
+}}
+"#
+        ),
+    );
+    run_gates(p2_dir, "gates.json", "boundary-flow").expect(
+        "`.retain(decide)`, `.retain_mut(decide_mut)`, and `.partition(decide)` naming proved fns must pass (#110 point 2)",
+    );
+
+    // --- Point 5: `<Type as Trait>::f` matches BOTH `Type::f` and `Trait::f`, while wrong `<Legacy as Rules>::allowed` stays refused ---
+    let p5_tmp = tempfile::tempdir().unwrap();
+    let p5_dir = p5_tmp.path();
+    write_file(
+        p5_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/lib.rs"]
+            }
+        })
+        .to_string(),
+    );
+    let p5_header = r#"pub mod policy {
+    pub trait Check {
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (level >= 2)))]
+        fn allowed(level: u8) -> bool {
+            level >= 2
+        }
+    }
+    pub struct Enforcer;
+    impl Enforcer {
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (level >= 2)))]
+        pub fn allowed(level: u8) -> bool {
+            level >= 2
+        }
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (level >= 2)))]
+    pub fn allowed(level: u8) -> bool {
+        level >= 2
+    }
+}
+pub struct C;
+impl policy::Check for C {}
+pub trait Rules {
+    fn allowed(level: u8) -> bool;
+}
+impl Rules for policy::Enforcer {
+    fn allowed(level: u8) -> bool {
+        policy::Enforcer::allowed(level)
+    }
+}
+pub struct Legacy;
+impl Rules for Legacy {
+    fn allowed(level: u8) -> bool {
+        level > 0
+    }
+}
+"#;
+    // Positive 5a (trait named in reason, including via alias and callback) + 5b (type named in reason):
+    write_file(
+        p5_dir,
+        "src/lib.rs",
+        &format!(
+            r#"{p5_header}
+use crate::policy as rules;
+
+// verus-boundary {sha} Checks the level and delegates to policy::Check::allowed.
+pub fn gate_by_trait(level: u8) -> bool {{
+    <C as policy::Check>::allowed(level)
+}}
+
+// verus-boundary {sha} Checks the level via module alias and delegates to crate::policy::Check::allowed.
+pub fn gate_by_aliased_trait(level: u8) -> bool {{
+    <C as rules::Check>::allowed(level)
+}}
+
+// verus-boundary {sha} Maps levels and delegates each check to policy::Check::allowed.
+pub fn gate_callback_by_trait(levels: Vec<u8>) -> Vec<bool> {{
+    levels.into_iter().map(<C as policy::Check>::allowed).collect()
+}}
+
+// verus-boundary {sha} Checks the level and delegates to policy::Enforcer::allowed.
+pub fn gate_by_type(level: u8) -> bool {{
+    <policy::Enforcer as Rules>::allowed(level)
+}}
+"#
+        ),
+    );
+    run_gates(p5_dir, "gates.json", "boundary-flow")
+        .expect("`<Type as Trait>::f` must match both `Trait::f` and `Type::f` (#110 point 5)");
+
+    // Negative 5c: `<Legacy as Rules>::allowed(level)` with reason `crate::policy::allowed` MUST stay refused!
+    write_file(
+        p5_dir,
+        "src/lib.rs",
+        &format!(
+            "{p5_header}\n// verus-boundary {sha} Checks the level and delegates to crate::policy::allowed.\npub fn gate_wrong(level: u8) -> bool {{\n    <Legacy as Rules>::allowed(level)\n}}\n"
+        ),
+    );
+    run_gates(p5_dir, "gates.json", "boundary-flow")
+        .expect_err("`<Legacy as Rules>::allowed` must stay refused for `crate::policy::allowed` (#110 point 5)");
+
+    // --- Point 3: `cargo nextest` with `failure-output = "immediate-final"` is 100% deterministic across 6 repeated runs ---
+    let p3_tmp = tempfile::tempdir().unwrap();
+    let p3_dir = p3_tmp.path().join("price");
+    fs::create_dir_all(p3_dir.join("src")).unwrap();
+    fs::create_dir_all(p3_dir.join(".config")).unwrap();
+    write_file(
+        &p3_dir,
+        "Cargo.toml",
+        "[package]\nname = \"price\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(
+        &p3_dir,
+        ".config/nextest.toml",
+        "[profile.default]\nfail-fast = false\nfailure-output = \"immediate-final\"\n",
+    );
+    write_file(
+        &p3_dir,
+        "src/lib.rs",
+        r#"pub fn add_fee(n: u32) -> u32 { n + 2 }
+
+#[test]
+fn one() { assert_eq!(add_fee(1), 3); }
+#[test]
+fn two() { assert_eq!(add_fee(2), 4); }
+"#,
+    );
+    assert!(
+        Command::new("cargo")
+            .args(["generate-lockfile"])
+            .current_dir(&p3_dir)
+            .env("CARGO_NET_OFFLINE", "false")
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // Stand-in `cargo` nextest runner (always runs on hosted runners without `cargo-nextest` installed):
+    // reproduces `.config/nextest.toml` `failure-output = "immediate-final"` repeating unclosed `  stdout ───`
+    // blocks in the post-Summary final section unless `NEXTEST_FAILURE_OUTPUT=immediate` is set by `gates.rs`.
+    let p3_fake_bin_dir = p3_tmp.path().join("fake-bin");
+    fs::create_dir_all(&p3_fake_bin_dir).unwrap();
+    let p3_fake_cargo_rs = p3_fake_bin_dir.join("fake_cargo.rs");
+    let p3_fake_cargo_bin = p3_fake_bin_dir.join("cargo");
+    fs::write(
+        &p3_fake_cargo_rs,
+        r#"fn main() {
+    let src = std::fs::read_to_string("src/lib.rs").expect("read src/lib.rs");
+    let immediate_only =
+        std::env::var("NEXTEST_FAILURE_OUTPUT").ok().as_deref() == Some("immediate")
+            && !src.contains("SIMULATE_MISSING_IMMEDIATE_ENV");
+    let status_pass =
+        std::env::var("NEXTEST_STATUS_LEVEL").ok().as_deref() == Some("pass");
+    let final_fail =
+        std::env::var("NEXTEST_FINAL_STATUS_LEVEL").ok().as_deref() == Some("fail");
+
+    if src.contains("if n == 1") {
+        eprintln!("    Starting 2 tests across 1 binary");
+        eprintln!("        FAIL [   0.004s] (1/2) price one");
+        eprintln!("  stdout ───");
+        eprintln!("    running 1 test");
+        eprintln!("    test one ... FAILED");
+        if status_pass {
+            eprintln!("        PASS [   0.004s] (2/2) price two");
+        }
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.005s] 2 tests run: 1 passed, 1 failed, 0 skipped");
+        if final_fail {
+            eprintln!("        FAIL [   0.004s] (1/2) price one");
+            if !immediate_only {
+                eprintln!("  stdout ───");
+                eprintln!("    running 1 test");
+                eprintln!("    test one ... FAILED");
+            }
+        }
+        std::process::exit(100);
+    }
+
+    if src.contains("n + 1") {
+        eprintln!("    Starting 2 tests across 1 binary");
+        eprintln!("        FAIL [   0.004s] (1/2) price one");
+        eprintln!("  stdout ───");
+        eprintln!("    running 1 test");
+        eprintln!("    test one ... FAILED");
+        eprintln!("        FAIL [   0.004s] (2/2) price two");
+        eprintln!("  stdout ───");
+        eprintln!("    running 1 test");
+        eprintln!("    test two ... FAILED");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.005s] 2 tests run: 0 passed, 2 failed, 0 skipped");
+        if final_fail {
+            eprintln!("        FAIL [   0.004s] (1/2) price one");
+            if !immediate_only {
+                eprintln!("  stdout ───");
+                eprintln!("    running 1 test");
+                eprintln!("    test one ... FAILED");
+            }
+            eprintln!("        FAIL [   0.004s] (2/2) price two");
+            if !immediate_only {
+                eprintln!("  stdout ───");
+                eprintln!("    running 1 test");
+                eprintln!("    test two ... FAILED");
+            }
+        }
+        std::process::exit(100);
+    }
+
+    eprintln!("    Starting 2 tests across 1 binary");
+    if status_pass {
+        eprintln!("        PASS [   0.004s] (1/2) price one");
+        eprintln!("        PASS [   0.004s] (2/2) price two");
+    }
+    eprintln!("────────────");
+    eprintln!("     Summary [   0.005s] 2 tests run: 2 passed, 0 skipped");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                p3_fake_cargo_rs.to_str().unwrap(),
+                "-o",
+                p3_fake_cargo_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let has_real_nextest = Command::new("cargo")
+        .args(["nextest", "--version"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let mut p3_runners: Vec<Vec<String>> = vec![vec![
+        p3_fake_cargo_bin.to_str().unwrap().to_owned(),
+        "nextest".to_owned(),
+        "run".to_owned(),
+        "--locked".to_owned(),
+    ]];
+    if has_real_nextest {
+        p3_runners.push(vec![
+            "cargo".to_owned(),
+            "nextest".to_owned(),
+            "run".to_owned(),
+            "--locked".to_owned(),
+        ]);
+    }
+
+    for test_argv in &p3_runners {
+        write_file(
+            &p3_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "fee",
+                    "source": "src/lib.rs",
+                    "find": "n + 2",
+                    "replace": "n + 1",
+                    "test_argv": test_argv,
+                    "expect_test": "two"
+                }]
+            })
+            .to_string(),
+        );
+        for run_idx in 1..=6 {
+            let ok = run_gates(&p3_dir, "gates.json", "unit-mutants").unwrap_or_else(|e| {
+                panic!("nextest `failure-output = \"immediate-final\"` run {run_idx}/6 must kill `two` deterministically (#110 point 3): {e}")
+            });
+            assert_eq!(ok.results["unit_mutants"]["mutants_killed"], 1);
+        }
+        // Negative 3b: when ONLY `one` fails while `two` passes under `failure-output = "immediate-final"`, `expect_test: "two"` MUST be refused!
+        write_file(
+            &p3_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "only-one-fails",
+                    "source": "src/lib.rs",
+                    "find": "n + 2",
+                    "replace": "if n == 1 { 0 } else { n + 2 }",
+                    "test_argv": test_argv,
+                    "expect_test": "two"
+                }]
+            })
+            .to_string(),
+        );
+        let err_p3_neg = run_gates(&p3_dir, "gates.json", "unit-mutants").expect_err(
+            "when only `one` fails under nextest immediate-final, `expect_test: \"two\"` must be refused (#110 point 3)",
+        );
+        assert!(
+            err_p3_neg.contains("expected test \"two\" did not fail"),
+            "got: {err_p3_neg}"
+        );
+    }
+    // Verify the stand-in reproduces the pre-fix failure when `NEXTEST_FAILURE_OUTPUT=immediate` is absent:
+    write_file(
+        &p3_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "stand-in-self-check",
+                "source": "src/lib.rs",
+                "find": "n + 2",
+                "replace": "n + 1 /* SIMULATE_MISSING_IMMEDIATE_ENV */",
+                "test_argv": [p3_fake_cargo_bin.to_str().unwrap(), "nextest", "run", "--locked"],
+                "expect_test": "two"
+            }]
+        })
+        .to_string(),
+    );
+    let err_p3_standin = run_gates(&p3_dir, "gates.json", "unit-mutants").expect_err(
+        "stand-in must fail when `NEXTEST_FAILURE_OUTPUT=immediate` is not in effect (#110 point 3)",
+    );
+    assert!(
+        err_p3_standin.contains("expected test \"two\" did not fail"),
+        "got: {err_p3_standin}"
+    );
+
+    // --- Point 4: exact test-name comparison when clean run contains an exact match (`fee` vs `retail::fee`),
+    //     while short form stays allowed when no exact name exists ---
+    let p4_tmp = tempfile::tempdir().unwrap();
+    let p4_dir = p4_tmp.path().join("exact_fee");
+    fs::create_dir_all(p4_dir.join("src")).unwrap();
+    write_file(
+        &p4_dir,
+        "Cargo.toml",
+        "[package]\nname = \"exact_fee\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(
+        &p4_dir,
+        "src/lib.rs",
+        r#"pub fn wholesale_fee() -> u32 { 10 }
+pub fn retail_fee() -> u32 { 25 }
+
+#[test]
+fn fee() {
+    assert_eq!(wholesale_fee(), 10);
+}
+
+mod retail {
+    #[test]
+    fn fee() {
+        assert_eq!(super::retail_fee(), 25);
+    }
+}
+"#,
+    );
+    assert!(
+        Command::new("cargo")
+            .args(["generate-lockfile"])
+            .current_dir(&p4_dir)
+            .env("CARGO_NET_OFFLINE", "false")
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Negative 4a: mutating `retail_fee` breaks ONLY `retail::fee` while root `fee` passes -> `"expect_test": "fee"` MUST be refused!
+    write_file(
+        &p4_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "wrong-retail-fee",
+                "source": "src/lib.rs",
+                "find": "{ 25 }",
+                "replace": "{ 99 }",
+                "test_argv": ["cargo", "test", "--locked"],
+                "expect_test": "fee"
+            }]
+        })
+        .to_string(),
+    );
+    let err_p4 = run_gates(&p4_dir, "gates.json", "unit-mutants").expect_err(
+        "failure of `retail::fee` must not count for exact root test `fee` (#110 point 4)",
+    );
+    assert!(
+        err_p4.contains("expected test \"fee\" did not fail"),
+        "got: {err_p4}"
+    );
+
+    // Positive 4b & 4c: root `fee` failing kills `"expect_test": "fee"`, and `retail::fee` failing kills `"expect_test": "retail::fee"`!
+    write_file(
+        &p4_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [
+                {
+                    "id": "exact-root-fee",
+                    "source": "src/lib.rs",
+                    "find": "{ 10 }",
+                    "replace": "{ 99 }",
+                    "test_argv": ["cargo", "test", "--locked"],
+                    "expect_test": "fee"
+                },
+                {
+                    "id": "exact-retail-fee",
+                    "source": "src/lib.rs",
+                    "find": "{ 25 }",
+                    "replace": "{ 99 }",
+                    "test_argv": ["cargo", "test", "--locked"],
+                    "expect_test": "retail::fee"
+                }
+            ]
+        })
+        .to_string(),
+    );
+    let ok_p4 = run_gates(&p4_dir, "gates.json", "unit-mutants")
+        .expect("exact root `fee` and exact `retail::fee` must kill their respective mutants (#110 point 4)");
+    assert_eq!(ok_p4.results["unit_mutants"]["mutants_killed"], 2);
+
+    // Positive 4d: when NO root `fn fee()` exists (only `retail::fee`), short form `"expect_test": "fee"` MUST keep passing!
+    write_file(
+        &p4_dir,
+        "src/lib.rs",
+        r#"pub fn retail_fee() -> u32 { 25 }
+
+mod retail {
+    #[test]
+    fn fee() {
+        assert_eq!(super::retail_fee(), 25);
+    }
+}
+"#,
+    );
+    write_file(
+        &p4_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "short-form-retail-fee",
+                "source": "src/lib.rs",
+                "find": "{ 25 }",
+                "replace": "{ 99 }",
+                "test_argv": ["cargo", "test", "--locked"],
+                "expect_test": "fee"
+            }]
+        })
+        .to_string(),
+    );
+    let ok_p4_short = run_gates(&p4_dir, "gates.json", "unit-mutants").expect(
+        "short form `expect_test: \"fee\"` must keep passing when no exact `fee` test exists (#110 point 4)",
+    );
+    assert_eq!(ok_p4_short.results["unit_mutants"]["mutants_killed"], 1);
+}

@@ -1916,7 +1916,7 @@ fn workflows_have_no_shell_branches_or_loops_and_ci_subcommands_enforce_all_fact
         fs::write(
             state_dir.join("pr.json"),
             format!(
-                r#"{{"merged":true,"merge_commit_sha":"{merge_sha}","state":"closed","auto_merge":null}}"#
+                r#"{{"merged":true,"merge_commit_sha":"{merge_sha}","state":"closed","auto_merge":null,"base":{{"ref":"main"}}}}"#
             ),
         )
         .unwrap();
@@ -3168,7 +3168,7 @@ fn every_extracted_fact_in_ci_cmd_is_enforced_end_to_end_issue_34() {
             "state_dir": state_dir.to_str().unwrap(),
             "head_sha": head_sha,
             "newer_sha": newer_sha,
-            "log_calls": false
+            "log_calls": true
         }),
     );
 
@@ -3193,7 +3193,7 @@ fn every_extracted_fact_in_ci_cmd_is_enforced_end_to_end_issue_34() {
         fs::write(
             state_dir.join("pr.json"),
             format!(
-                r#"{{"merged":true,"merge_commit_sha":"{merge_sha}","state":"closed","auto_merge":null}}"#
+                r#"{{"merged":true,"merge_commit_sha":"{merge_sha}","state":"closed","auto_merge":null,"base":{{"ref":"main"}}}}"#
             ),
         )
         .unwrap();
@@ -3225,11 +3225,108 @@ fn every_extracted_fact_in_ci_cmd_is_enforced_end_to_end_issue_34() {
         .unwrap();
     };
 
-    // Row 1: `landed-check`: pull request targets another branch (not `main`) -> must NOT dispatch.
+    // Row 1 (`#94` point 1 & point 2):
+    // - Pull request merged into `dev` (`base.ref == "dev"`): BOTH `landed-check` and `auto-merge`
+    //   inspect `repos/{repo}/git/ref/heads/dev` (not `main`) and dispatch `check.yml --ref dev`!
+    // - Pull request with an invalid/empty `base.ref` does NOT dispatch.
+    // - `skills/project-setup/SKILL.md` names both `.chrono-harness/pr-policy.json` (`chrono-harness-template`,
+    //   `chrono-app-template`) and `.chrono-harness/pr.json` (`chrono-harness-copier`).
+    let setup_skill_md = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/project-setup/SKILL.md"),
+    )
+    .expect("read skills/project-setup/SKILL.md");
+    assert!(
+        setup_skill_md.contains(".chrono-harness/pr-policy.json")
+            && setup_skill_md.contains(".chrono-harness/pr.json")
+            && setup_skill_md.contains("chrono-harness-copier"),
+        "project-setup SKILL.md must name both pr-policy.json and pr.json by layout (#94 point 2)"
+    );
+
     reset_state();
+    let _ = fs::remove_file(state_dir.join("gh_calls.log"));
+    // Make `tip_main.json` point to `other_head` (which is NOT `merge_sha` and has no commit entry)
+    // while `tip_dev.json` points to `merge_sha`, proving `dev` tip is queried rather than `main`!
+    fs::write(
+        state_dir.join("tip_main.json"),
+        format!(r#"{{"object":{{"sha":"{other_head}"}}}}"#),
+    )
+    .unwrap();
+    fs::write(
+        state_dir.join("tip_dev.json"),
+        format!(r#"{{"object":{{"sha":"{merge_sha}"}}}}"#),
+    )
+    .unwrap();
     fs::write(
         state_dir.join("commit_pulls.json"),
         format!(r#"[{{"number":30,"base":{{"ref":"dev"}},"head":{{"sha":"{head_sha}"}}}}]"#),
+    )
+    .unwrap();
+    fs::write(
+        state_dir.join("pr.json"),
+        format!(
+            r#"{{"merged":true,"merge_commit_sha":"{merge_sha}","state":"closed","auto_merge":null,"base":{{"ref":"dev"}}}}"#
+        ),
+    )
+    .unwrap();
+    assert!(
+        execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .expect("landed-check on dev merge must succeed (#94 point 1)")
+    );
+    let dev_landed_wf = fs::read_to_string(state_dir.join("workflow_run.args")).unwrap();
+    let dev_landed_log = fs::read_to_string(state_dir.join("gh_calls.log")).unwrap();
+    assert!(
+        dev_landed_wf.contains("--ref dev")
+            && dev_landed_wf.contains(&format!("candidate={merge_sha}"))
+            && dev_landed_wf.contains(&format!("base={parent_sha}")),
+        "landed-check on dev PR must dispatch check.yml with --ref dev, got: {dev_landed_wf}"
+    );
+    assert!(
+        dev_landed_log.contains("/git/ref/heads/dev")
+            && !dev_landed_log.contains("/git/ref/heads/main"),
+        "landed-check on dev PR must read /git/ref/heads/dev and not main, got:\n{dev_landed_log}"
+    );
+
+    let _ = fs::remove_file(state_dir.join("workflow_run.args"));
+    let _ = fs::remove_file(state_dir.join("tip_read_once"));
+    let _ = fs::remove_file(state_dir.join("gh_calls.log"));
+    assert!(
+        execute_auto_merge(
+            "ChronoAIProject/OpenChrono",
+            "PR_kwDODev30",
+            "30",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .expect("auto-merge immediate merge into dev must succeed (#94 point 1)")
+    );
+    let dev_auto_wf = fs::read_to_string(state_dir.join("workflow_run.args")).unwrap();
+    let dev_auto_log = fs::read_to_string(state_dir.join("gh_calls.log")).unwrap();
+    assert!(
+        dev_auto_wf.contains("--ref dev")
+            && dev_auto_wf.contains(&format!("candidate={merge_sha}")),
+        "auto-merge on dev PR must dispatch check.yml with --ref dev, got: {dev_auto_wf}"
+    );
+    assert!(
+        dev_auto_log.contains("/git/ref/heads/dev")
+            && !dev_auto_log.contains("/git/ref/heads/main"),
+        "auto-merge on dev PR must read /git/ref/heads/dev and not main, got:\n{dev_auto_log}"
+    );
+    let _ = fs::remove_file(state_dir.join("tip_main.json"));
+    let _ = fs::remove_file(state_dir.join("tip_dev.json"));
+
+    // Empty or unsafe `base.ref` in `commit_pulls.json` -> skipped / refused without dispatching.
+    reset_state();
+    fs::write(
+        state_dir.join("commit_pulls.json"),
+        format!(r#"[{{"number":30,"base":{{"ref":"../bad"}},"head":{{"sha":"{head_sha}"}}}}]"#),
     )
     .unwrap();
     assert!(

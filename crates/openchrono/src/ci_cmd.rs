@@ -367,14 +367,34 @@ pub fn execute_publish_release(
     Ok(())
 }
 
-// verus-boundary ea3b901149da608434e965d55ffea55949896ec565eb4b9bfe43dec4408df939 Queries GitHub Actions runs, commit check-runs, `main` ref tip and first-parent OID via verified_receipts::is_git_commit_oid, delegates dispatch admission to verified_receipts::decide_landed_check_dispatch, and invokes `gh workflow run check.yml` when needed.
+// verus-boundary 080771764ae057f95fe715c6ab57526a7e08bd191073029d9e4110097ad1918e mechanical: checks that a pull-request base branch ref is non-empty and contains only safe Git branch ref characters without traversal or option-like prefixes.
+fn is_safe_branch_ref(branch: &str) -> bool {
+    !branch.is_empty()
+        && !branch.starts_with('-')
+        && !branch.starts_with('/')
+        && !branch.ends_with('/')
+        && !branch.ends_with('.')
+        && !branch.ends_with(".lock")
+        && !branch.contains("..")
+        && !branch.contains("//")
+        && branch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/' | b'.'))
+}
+
+// verus-boundary a37d200e42bfc8313c94827003a4f0643c608f595c51464eb9fb839847f056a3 Queries GitHub Actions runs, commit check-runs, target base-branch ref tip and first-parent OID via verified_receipts::is_git_commit_oid, delegates dispatch admission to verified_receipts::decide_landed_check_dispatch, and invokes `gh workflow run check.yml` on `base_branch` when needed.
 pub fn dispatch_check_for_merged_commit(
     repo: &str,
+    base_branch: &str,
     head_sha: &str,
     merge_sha: &str,
     gh_bin: &str,
     settle_delay: Duration,
 ) -> Result<bool, String> {
+    let base_branch = base_branch.trim();
+    if !is_safe_branch_ref(base_branch) {
+        return Err(format!("Invalid pull request base branch: {base_branch}"));
+    }
     let head_sha_valid = is_git_commit_oid(head_sha);
     let merge_sha_valid = is_git_commit_oid(merge_sha);
 
@@ -382,13 +402,16 @@ pub fn dispatch_check_for_merged_commit(
         thread::sleep(settle_delay);
     }
 
-    let tip_endpoint = format!("repos/{repo}/git/ref/heads/main");
+    let tip_endpoint = format!("repos/{repo}/git/ref/heads/{base_branch}");
     let (tip_rc, tip_out, tip_err) = run_ci_tool(gh_bin, &["api", &tip_endpoint], None, 30)?;
     if tip_rc != 0 {
-        return Err(format!("Failed reading main ref: {}", tip_err.trim()));
+        return Err(format!(
+            "Failed reading {base_branch} ref: {}",
+            tip_err.trim()
+        ));
     }
-    let tip_json: Value =
-        serde_json::from_str(&tip_out).map_err(|e| format!("Invalid main ref JSON: {e}"))?;
+    let tip_json: Value = serde_json::from_str(&tip_out)
+        .map_err(|e| format!("Invalid {base_branch} ref JSON: {e}"))?;
     let tip_sha = tip_json["object"]["sha"].as_str().unwrap_or("");
     let tip_sha_valid = is_git_commit_oid(tip_sha);
 
@@ -431,10 +454,13 @@ pub fn dispatch_check_for_merged_commit(
 
         let (re_rc, re_out, re_err) = run_ci_tool(gh_bin, &["api", &tip_endpoint], None, 30)?;
         if re_rc != 0 {
-            return Err(format!("Failed re-reading main ref: {}", re_err.trim()));
+            return Err(format!(
+                "Failed re-reading {base_branch} ref: {}",
+                re_err.trim()
+            ));
         }
-        let re_json: Value =
-            serde_json::from_str(&re_out).map_err(|e| format!("Invalid main ref JSON: {e}"))?;
+        let re_json: Value = serde_json::from_str(&re_out)
+            .map_err(|e| format!("Invalid {base_branch} ref JSON: {e}"))?;
         target_matches_rechecked_tip = re_json["object"]["sha"].as_str() == Some(&target_sha);
 
         let commit_ep = format!("repos/{repo}/commits/{target_sha}");
@@ -473,7 +499,7 @@ pub fn dispatch_check_for_merged_commit(
 
     match decide_landed_check_dispatch(&facts) {
         LandedCheckVerdict::AlreadyCheckedOrMoved => {
-            println!("check.yml already present or main moved for {target_sha}.");
+            println!("check.yml already present or {base_branch} moved for {target_sha}.");
             Ok(false)
         }
         LandedCheckVerdict::InvalidInput => Err(format!(
@@ -491,7 +517,7 @@ pub fn dispatch_check_for_merged_commit(
                     "--repo",
                     repo,
                     "--ref",
-                    "main",
+                    base_branch,
                     "-f",
                     &base_arg,
                     "-f",
@@ -509,14 +535,14 @@ pub fn dispatch_check_for_merged_commit(
                 ));
             }
             println!(
-                "Dispatched check.yml for landed commit {target_sha} against base {first_parent_sha}."
+                "Dispatched check.yml on {base_branch} for landed commit {target_sha} against base {first_parent_sha}."
             );
             Ok(true)
         }
     }
 }
 
-// verus-boundary a74394bb90a35820bea07608783e6c49b65bc07c6942713fa276f53f3da45f5b Validates auto-merge inputs via verified_receipts::admit_auto_merge_inputs and verified_receipts::is_git_commit_oid, enables GraphQL pull-request auto-merge, and checks immediate merge state via verified_receipts::decide_landed_poll_step.
+// verus-boundary 6d13caeb6f6573b381f5fe08c359bd20d059d0cca21e98440a7dcbc6429751a9 Validates auto-merge inputs via verified_receipts::admit_auto_merge_inputs and verified_receipts::is_git_commit_oid, enables GraphQL pull-request auto-merge, and checks immediate merge state via verified_receipts::decide_landed_poll_step.
 pub fn execute_auto_merge(
     repo: &str,
     pr_id: &str,
@@ -588,8 +614,10 @@ pub fn execute_auto_merge(
         match decide_landed_poll_step(merged, state_open, has_auto, check_running, true) {
             LandedPollStep::Merged => {
                 let merge_sha = pr_json["merge_commit_sha"].as_str().unwrap_or("");
+                let base_branch = pr_json["base"]["ref"].as_str().unwrap_or("");
                 return dispatch_check_for_merged_commit(
                     repo,
+                    base_branch,
                     head_sha,
                     merge_sha,
                     gh_bin,
@@ -603,7 +631,7 @@ pub fn execute_auto_merge(
     Ok(false)
 }
 
-// verus-boundary 27f2b2b2059d1d294f57e6c4058f45079adcf306642a9c43c10557671ed2c83b Resolves the `main`-targeting pull request for `head_sha` via verified_receipts::is_git_commit_oid, tracks merge completion via verified_receipts::decide_landed_poll_step, and dispatches `check.yml` when a `GITHUB_TOKEN` merge leaves `main` without a check run.
+// verus-boundary 85cfaeeb7c854b879b2c29b0a9c04f8d3c2d86de590feb10228bdd3f5bd0151d Resolves the pull request for `head_sha` and its base branch via verified_receipts::is_git_commit_oid, tracks merge completion via verified_receipts::decide_landed_poll_step, and dispatches `check.yml` on the pull request's base branch when a `GITHUB_TOKEN` merge leaves that branch tip without a check run.
 pub fn execute_landed_check(
     repo: &str,
     head_sha: &str,
@@ -625,18 +653,32 @@ pub fn execute_landed_check(
     }
     let pulls_arr: Value =
         serde_json::from_str(&p_out).map_err(|e| format!("Invalid pulls JSON: {e}"))?;
-    let pr_num_opt = pulls_arr.as_array().and_then(|arr| {
-        arr.iter().find_map(|pr| {
-            let base_main = pr["base"]["ref"].as_str() == Some("main");
-            let head_matches = pr["head"]["sha"].as_str() == Some(head_sha);
-            if base_main && head_matches {
-                pr["number"].as_u64()
-            } else {
-                None
+    let pr_match_opt = pulls_arr.as_array().and_then(|arr| {
+        let mut fallback: Option<(u64, String)> = None;
+        for pr in arr {
+            if pr["head"]["sha"].as_str() != Some(head_sha) {
+                continue;
             }
-        })
+            let Some(base_ref) = pr["base"]["ref"]
+                .as_str()
+                .map(str::trim)
+                .filter(|b| is_safe_branch_ref(b))
+            else {
+                continue;
+            };
+            let Some(num) = pr["number"].as_u64() else {
+                continue;
+            };
+            if !pr["merged_at"].is_null() || pr["merged"].as_bool() == Some(true) {
+                return Some((num, base_ref.to_owned()));
+            }
+            if fallback.is_none() {
+                fallback = Some((num, base_ref.to_owned()));
+            }
+        }
+        fallback
     });
-    let Some(pr_num) = pr_num_opt else {
+    let Some((pr_num, list_base_branch)) = pr_match_opt else {
         return Ok(false);
     };
 
@@ -658,8 +700,14 @@ pub fn execute_landed_check(
         match decide_landed_poll_step(merged, state_open, has_auto, false, false) {
             LandedPollStep::Merged => {
                 let merge_sha = pr_json["merge_commit_sha"].as_str().unwrap_or("");
+                let base_branch = pr_json["base"]["ref"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|b| !b.is_empty())
+                    .unwrap_or(&list_base_branch);
                 return dispatch_check_for_merged_commit(
                     repo,
+                    base_branch,
                     head_sha,
                     merge_sha,
                     gh_bin,

@@ -1241,7 +1241,7 @@ fn evaluate_boundary_reason(
     }
 }
 
-// verus-boundary fb31eed93a41cc6159209e21c697f6639349fa033917edde10c5e8649538b5b0 Scans syntax-tree sibling lists (including nested module and function bodies with lexical module-scoped `use` bindings) for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies and module-qualified call sets, and adjudicates each function via verified_selection::decide_boundary_function.
+// verus-boundary 9b1bec192708923d705c1f22bf620176e5afb6888400a36ced2ca558c373c9c9 Scans syntax-tree sibling lists (including nested module and function bodies with lexical module-scoped `use` bindings) for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies and module-qualified call sets, and adjudicates each function via verified_selection::decide_boundary_function.
 pub fn inspect_boundary_functions_in_file(
     rel_path: &str,
     source: &str,
@@ -1365,7 +1365,7 @@ pub fn inspect_boundary_functions_in_file(
                         control_flow,
                         uncalled_proven_fns: ra.uncalled_proven,
                         reason_defect: ra.reason_defect,
-                        mechanical_only: ra.is_declared_mechanical && !ra.names_called_proven,
+                        mechanical_only: ra.is_declared_mechanical,
                         accepted,
                     });
                     containers.push((body_node, fn_import_ctx, self_type.clone()));

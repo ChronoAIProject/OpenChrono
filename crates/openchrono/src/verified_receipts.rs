@@ -312,10 +312,15 @@ pub open spec fn sha256_sep_spec() -> Seq<u8> {
 }
 
 pub open spec fn valid_ghcr_digest_image_bytes_spec(s: Seq<u8>) -> bool {
-    s.len() >= 81
+    s.len() >= 83
         && s.subrange(0, 8) == ghcr_prefix_spec()
         && s.subrange((s.len() - 72) as int, (s.len() - 64) as int) == sha256_sep_spec()
+        && s[8] != 47u8
+        && s[(s.len() - 73) as int] != 47u8
         && (forall|i: int| 8 <= i < s.len() - 72 ==> is_ghcr_repo_byte_spec(#[trigger] s[i]))
+        && (forall|i: int|
+            8 <= i < s.len() - 73 ==> !(#[trigger] s[i] == 47u8 && s[i + 1] == 47u8))
+        && (exists|i: int| 8 < i < s.len() - 73 && #[trigger] s[i] == 47u8)
         && (forall|i: int| s.len() - 64 <= i < s.len() ==> is_lower_hex_spec(#[trigger] s[i]))
 }
 
@@ -323,7 +328,7 @@ pub fn is_valid_ghcr_digest_image_bytes(bytes: &[u8]) -> (ok: bool)
     ensures
         ok == valid_ghcr_digest_image_bytes_spec(bytes@),
 {
-    if bytes.len() < 81 {
+    if bytes.len() < 83 {
         return false;
     }
     if bytes[0] != 103u8
@@ -375,13 +380,25 @@ pub fn is_valid_ghcr_digest_image_bytes(bytes: &[u8]) -> (ok: bool)
         }
         return false;
     }
+    if bytes[8] == 47u8 || bytes[sep_start - 1] == 47u8 {
+        return false;
+    }
     let mut i: usize = 8;
+    let mut saw_slash: bool = false;
     while i < sep_start
         invariant
             8 <= i <= sep_start,
-            bytes.len() >= 81,
+            bytes.len() >= 83,
             sep_start == bytes.len() - 72,
+            bytes@[8] != 47u8,
+            bytes@[(sep_start - 1) as int] != 47u8,
             forall|j: int| 8 <= j < i ==> is_ghcr_repo_byte_spec(#[trigger] bytes@[j]),
+            forall|j: int|
+                8 <= j < i ==> (j < sep_start - 1 ==> !(#[trigger] bytes@[j] == 47u8
+                    && bytes@[j + 1] == 47u8)),
+            saw_slash
+                == (exists|j: int|
+                    8 < j < i && j < sep_start - 1 && #[trigger] bytes@[j] == 47u8),
         decreases sep_start - i,
     {
         let b = bytes[i];
@@ -397,14 +414,26 @@ pub fn is_valid_ghcr_digest_image_bytes(bytes: &[u8]) -> (ok: bool)
             }
             return false;
         }
+        if b == 47u8 {
+            if i + 1 < sep_start && bytes[i + 1] == 47u8 {
+                return false;
+            }
+            saw_slash = true;
+            proof {
+                assert(bytes@[i as int] == 47u8);
+            }
+        }
         i = i + 1;
+    }
+    if !saw_slash {
+        return false;
     }
     let hex_start = bytes.len() - 64;
     let mut h: usize = hex_start;
     while h < bytes.len()
         invariant
             hex_start <= h <= bytes.len(),
-            bytes.len() >= 81,
+            bytes.len() >= 83,
             hex_start == bytes.len() - 64,
             forall|j: int| hex_start <= j < h ==> is_lower_hex_spec(#[trigger] bytes@[j]),
         decreases bytes.len() - h,
@@ -426,12 +455,95 @@ pub fn is_valid_ghcr_digest_image_bytes(bytes: &[u8]) -> (ok: bool)
     true
 }
 
-/// Validates a digest-pinned public GHCR image (`ghcr.io/<repo>@sha256:<64-lower-hex>`).
+/// Validates a digest-pinned public GHCR image (`ghcr.io/<owner>/<repo>@sha256:<64-lower-hex>`).
 pub fn is_valid_ghcr_digest_image(image: &str) -> (ok: bool)
     ensures
         ok == valid_ghcr_digest_image_bytes_spec(vstd::utf8::encode_utf8(image@)),
 {
     is_valid_ghcr_digest_image_bytes(image.as_bytes())
+}
+
+pub open spec fn is_mongo_tag_byte_spec(b: u8) -> bool {
+    (97u8 <= b && b <= 122u8)
+        || (65u8 <= b && b <= 90u8)
+        || (48u8 <= b && b <= 57u8)
+        || b == 46u8
+        || b == 95u8
+        || b == 45u8
+}
+
+pub open spec fn mongo_prefix_spec() -> Seq<u8> {
+    seq![109u8, 111u8, 110u8, 103u8, 111u8, 58u8]
+}
+
+pub open spec fn valid_official_mongo_image_bytes_spec(s: Seq<u8>) -> bool {
+    s.len() >= 7
+        && s.subrange(0, 6) == mongo_prefix_spec()
+        && (forall|i: int| 6 <= i < s.len() ==> is_mongo_tag_byte_spec(#[trigger] s[i]))
+}
+
+pub fn is_valid_official_mongo_image_bytes(bytes: &[u8]) -> (ok: bool)
+    ensures
+        ok == valid_official_mongo_image_bytes_spec(bytes@),
+{
+    if bytes.len() < 7 {
+        return false;
+    }
+    if bytes[0] != 109u8
+        || bytes[1] != 111u8
+        || bytes[2] != 110u8
+        || bytes[3] != 103u8
+        || bytes[4] != 111u8
+        || bytes[5] != 58u8
+    {
+        proof {
+            let p = bytes@.subrange(0, 6);
+            if p == mongo_prefix_spec() {
+                assert(p[0] == bytes@[0]);
+                assert(p[1] == bytes@[1]);
+                assert(p[2] == bytes@[2]);
+                assert(p[3] == bytes@[3]);
+                assert(p[4] == bytes@[4]);
+                assert(p[5] == bytes@[5]);
+            }
+        }
+        return false;
+    }
+    let mut i: usize = 6;
+    while i < bytes.len()
+        invariant
+            6 <= i <= bytes.len(),
+            bytes.len() >= 7,
+            forall|j: int| 6 <= j < i ==> is_mongo_tag_byte_spec(#[trigger] bytes@[j]),
+        decreases bytes.len() - i,
+    {
+        let b = bytes[i];
+        let tag_ok = (97u8 <= b && b <= 122u8)
+            || (65u8 <= b && b <= 90u8)
+            || (48u8 <= b && b <= 57u8)
+            || b == 46u8
+            || b == 95u8
+            || b == 45u8;
+        if !tag_ok {
+            proof {
+                assert(!is_mongo_tag_byte_spec(bytes@[i as int]));
+            }
+            return false;
+        }
+        i = i + 1;
+    }
+    proof {
+        assert(bytes@.subrange(0, 6) =~= mongo_prefix_spec());
+    }
+    true
+}
+
+/// Validates an official `mongo:<tag>` image reference without registry host/path slashes.
+pub fn is_valid_official_mongo_image(image: &str) -> (ok: bool)
+    ensures
+        ok == valid_official_mongo_image_bytes_spec(vstd::utf8::encode_utf8(image@)),
+{
+    is_valid_official_mongo_image_bytes(image.as_bytes())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1370,6 +1482,7 @@ pub fn admit_integrated_docker_builder(f: &DockerBuilderFacts) -> (ok: bool)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComposeModelFacts {
     pub is_top_object: bool,
+    pub no_unexpected_compose_keys: bool,
     pub project_name_matches: bool,
     pub top_volumes_empty: bool,
     pub single_default_network: bool,
@@ -1409,6 +1522,7 @@ pub struct ComposeModelFacts {
 
 pub open spec fn compose_model_valid_spec(f: ComposeModelFacts) -> bool {
     f.is_top_object
+        && f.no_unexpected_compose_keys
         && f.project_name_matches
         && f.top_volumes_empty
         && f.single_default_network
@@ -1452,6 +1566,7 @@ pub fn admit_compose_model(f: &ComposeModelFacts) -> (ok: bool)
 {
     // Execute complete Compose isolation checks:
     f.is_top_object
+        && f.no_unexpected_compose_keys
         && f.project_name_matches
         && f.top_volumes_empty
         && f.single_default_network
@@ -1586,6 +1701,7 @@ pub struct RehearsalExchangeFacts {
     pub account_not_admin: bool,
     pub missing_is_app_not_found: bool,
     pub created_gen_is_1: bool,
+    pub created_has_nonempty_owner: bool,
     pub created_project_matches: bool,
     pub created_name_matches: bool,
     pub updated_gen_is_2: bool,
@@ -1610,6 +1726,7 @@ pub fn admit_rehearsal_exchange(f: &RehearsalExchangeFacts) -> (ok: bool)
                 && f.account_not_admin
                 && f.missing_is_app_not_found
                 && f.created_gen_is_1
+                && f.created_has_nonempty_owner
                 && f.created_project_matches
                 && f.created_name_matches
                 && f.updated_gen_is_2
@@ -1630,6 +1747,7 @@ pub fn admit_rehearsal_exchange(f: &RehearsalExchangeFacts) -> (ok: bool)
         && f.account_not_admin
         && f.missing_is_app_not_found
         && f.created_gen_is_1
+        && f.created_has_nonempty_owner
         && f.created_project_matches
         && f.created_name_matches
         && f.updated_gen_is_2

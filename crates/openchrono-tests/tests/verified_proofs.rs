@@ -27,8 +27,8 @@ use openchrono::verified_receipts::{
     decide_landed_check_dispatch, decide_landed_poll_step, decide_release_publish,
     decide_release_tag, is_admitted_profile_rel_path, is_clean_ls_files_v_tag, is_git_commit_oid,
     is_loopback_host_port, is_operation_result_path, is_process_receipt_passing,
-    is_untracked_artifact_allowed, is_valid_ghcr_digest_image, is_verus_run_verified,
-    parse_release_tag,
+    is_untracked_artifact_allowed, is_valid_ghcr_digest_image, is_valid_official_mongo_image,
+    is_verus_run_verified, parse_release_tag,
 };
 use openchrono::verified_selection::{
     decide_boundary_flow_coverage, decide_boundary_function, decide_gate_coverage,
@@ -490,8 +490,41 @@ fn local_check_receipt_adjudication_distinguishes_passed_unverified_and_failed()
     ));
 
     let good_ghcr = format!("ghcr.io/chronoai/app@sha256:{}", "0".repeat(64));
+    let nested_ghcr = format!("ghcr.io/chronoai/team/app@sha256:{}", "f".repeat(64));
     assert!(is_valid_ghcr_digest_image(&good_ghcr));
+    assert!(is_valid_ghcr_digest_image(&nested_ghcr));
     assert!(!is_valid_ghcr_digest_image("ghcr.io/chronoai/app:v1"));
+    for bad_ghcr in [
+        format!("ghcr.io//@sha256:{}", "0".repeat(64)),
+        format!("ghcr.io//app@sha256:{}", "0".repeat(64)),
+        format!("ghcr.io/chronoai/@sha256:{}", "0".repeat(64)),
+        format!("ghcr.io/chronoai//app@sha256:{}", "0".repeat(64)),
+        format!("ghcr.io/single@sha256:{}", "0".repeat(64)),
+    ] {
+        assert!(
+            !is_valid_ghcr_digest_image(&bad_ghcr),
+            "expected invalid GHCR image rejected: {bad_ghcr}"
+        );
+    }
+
+    for good_mongo in ["mongo:8.0", "mongo:7", "mongo:7.0.14-jammy"] {
+        assert!(
+            is_valid_official_mongo_image(good_mongo),
+            "expected valid official mongo tag: {good_mongo}"
+        );
+    }
+    for bad_mongo in [
+        "mongo:",
+        "mongo:5000/example/other:1",
+        "mongo:7/other",
+        "mongo:8.0@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "postgres:16",
+    ] {
+        assert!(
+            !is_valid_official_mongo_image(bad_mongo),
+            "expected non-official mongo image rejected: {bad_mongo}"
+        );
+    }
 
     let valid_lic = LicenseInventoryFacts {
         resolved_packages_nonempty: true,

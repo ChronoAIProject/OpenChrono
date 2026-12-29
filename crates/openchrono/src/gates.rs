@@ -1216,11 +1216,128 @@ fn strip_should_panic_suffix(raw_name: &str) -> &str {
         .trim()
 }
 
-// verus-boundary cb7360f9638069d45175d2e384ee48b7fac730aaa39f28af46d5c5b5ee5269c0 mechanical: scans a single stdout or stderr stream from Cargo `libtest` (normal, `--quiet`, and `#[should_panic]`) or `cargo nextest` (indented status lines and summary) while ignoring captured test output blocks.
+// verus-boundary 2d1d5dc2baf71ad39c2ad75009ef7d85eb1a80a81efe9dba05ef3e669f26dee9 mechanical: checks whether a libtest test identifier is a single-token Rust test path or a rustdoc `<path> ... (line <digits>)` documentation test name.
+fn is_valid_libtest_name(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    if !name.contains(' ') {
+        return true;
+    }
+    if let Some((before_line, line_num_and_paren)) = name.rsplit_once(" (line ") {
+        if let Some(digits) = line_num_and_paren.strip_suffix(')') {
+            return !before_line.trim().is_empty()
+                && !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit());
+        }
+    }
+    false
+}
+
+// verus-boundary 9e470981d7f5a56e7a6bf090002e114cf20c79a8a6384e72f5ea64adf610d26e mechanical: extracts `(instance_key, test_name)` after `]` on a `cargo nextest` status or `START` line, skipping any optional `(k/n)` or `(───)` counter token.
+fn parse_nextest_instance_and_test(after_open_bracket: &str) -> Option<(String, String)> {
+    let (_, rest) = after_open_bracket.split_once(']')?;
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    let name_parts = match parts.first() {
+        Some(first) if first.starts_with('(') && first.ends_with(')') => &parts[1..],
+        _ => &parts[..],
+    };
+    if name_parts.len() < 2 {
+        return None;
+    }
+    let test_name = (*name_parts.last()?).to_owned();
+    Some((name_parts.join(" "), test_name))
+}
+
+// verus-boundary 643743f7ebe53f5a293b365dfead98714335fe0bd25c58ed45b142163368139f mechanical: parses `cargo nextest --no-capture` `START [` and `TRY <n> START [` headers and returns the running `instance_key`.
+fn parse_nextest_start_line(raw_line: &str) -> Option<String> {
+    let lead = raw_line.bytes().take_while(|&b| b == b' ').count();
+    let trimmed = &raw_line[lead..];
+    if (lead == 0 || lead == 7) && trimmed.starts_with("START [") {
+        let (inst, _) = parse_nextest_instance_and_test(&trimmed["START [".len()..])?;
+        return Some(inst);
+    }
+    if lead <= 3 {
+        if let Some(after_try) = trimmed.strip_prefix("TRY ") {
+            if let Some((num_str, rest)) = after_try.split_once(' ') {
+                if !num_str.is_empty() && num_str.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Some(after_start) = rest.strip_prefix("START [") {
+                        let (inst, _) = parse_nextest_instance_and_test(after_start)?;
+                        return Some(inst);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+// verus-boundary 46b93077e3a7fbb16e5820aa1ee3c90a968f3282311d8111bf66f5da403c3c00 mechanical: parses `cargo nextest` `PASS`, `FAIL`, `TIMEOUT`, `TRY <n> PASS/FAIL/TIMEOUT`, and `FLAKY <k>/<n>` status lines at valid indentation columns into `(is_pass, is_try_or_flaky, instance_key, test_name)`.
+fn parse_nextest_status_line(raw_line: &str) -> Option<(bool, bool, String, String)> {
+    let lead = raw_line.bytes().take_while(|&b| b == b' ').count();
+    let trimmed = &raw_line[lead..];
+    if lead == 0 || lead == 8 {
+        if let Some(after) = trimmed.strip_prefix("PASS [") {
+            let (inst, name) = parse_nextest_instance_and_test(after)?;
+            return Some((true, false, inst, name));
+        }
+        if let Some(after) = trimmed.strip_prefix("FAIL [") {
+            let (inst, name) = parse_nextest_instance_and_test(after)?;
+            return Some((false, false, inst, name));
+        }
+    }
+    if lead == 0 || lead == 5 {
+        if let Some(after) = trimmed.strip_prefix("TIMEOUT [") {
+            let (inst, name) = parse_nextest_instance_and_test(after)?;
+            return Some((false, false, inst, name));
+        }
+    }
+    if lead <= 3 {
+        if let Some(after_try) = trimmed.strip_prefix("TRY ") {
+            if let Some((num_str, rest)) = after_try.split_once(' ') {
+                if !num_str.is_empty() && num_str.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Some(after) = rest.strip_prefix("PASS [") {
+                        let (inst, name) = parse_nextest_instance_and_test(after)?;
+                        return Some((true, true, inst, name));
+                    }
+                    if let Some(after) = rest.strip_prefix("FAIL [") {
+                        let (inst, name) = parse_nextest_instance_and_test(after)?;
+                        return Some((false, true, inst, name));
+                    }
+                    if let Some(after) = rest.strip_prefix("TIMEOUT [") {
+                        let (inst, name) = parse_nextest_instance_and_test(after)?;
+                        return Some((false, true, inst, name));
+                    }
+                }
+            }
+        }
+        if let Some(after_flaky) = trimmed.strip_prefix("FLAKY ") {
+            if let Some((ratio, after)) = after_flaky.split_once(" [") {
+                if let Some((a, b)) = ratio.split_once('/') {
+                    if !a.is_empty()
+                        && !b.is_empty()
+                        && a.bytes().all(|c| c.is_ascii_digit())
+                        && b.bytes().all(|c| c.is_ascii_digit())
+                    {
+                        let (inst, name) = parse_nextest_instance_and_test(after)?;
+                        return Some((true, true, inst, name));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+// verus-boundary 8c199fc697c7ab74723a506a2ba774a79fc8555489b83dbfe6cad7169425ea23 mechanical: scans a single stdout or stderr stream from Cargo `libtest` (normal, `--quiet`, `--doc`, and `#[should_panic]`) or `cargo nextest` (indented status lines, `TRY` retries, and `Summary`) while ignoring captured or `--no-capture` spoofed test output.
 fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
     let mut in_failures_region = false;
     let mut in_captured_stdout = false;
     let mut in_nextest_capture = false;
+    let mut active_nocapture_instance: Option<String> = None;
+    let mut saw_nextest_summary = false;
+    let mut pre_summary_nextest: BTreeMap<String, (bool, String)> = BTreeMap::new();
+    let mut post_summary_nextest_failures: BTreeMap<String, String> = BTreeMap::new();
     let mut pending_summary_failures: Vec<String> = Vec::new();
 
     for raw_line in stream.lines() {
@@ -1229,21 +1346,40 @@ fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
             continue;
         }
 
+        let is_rule = raw_line.chars().all(|c| c == '─' || c == '-');
+        let is_summary_header =
+            raw_line.starts_with("     Summary [") || raw_line.starts_with("Summary [");
+        if is_summary_header {
+            in_nextest_capture = false;
+            active_nocapture_instance = None;
+            saw_nextest_summary = true;
+            continue;
+        }
+
         if in_nextest_capture {
-            let is_rule = raw_line.chars().all(|c| c == '─' || c == '-');
-            let is_nextest_end = is_rule
+            let exits_capture = is_rule
                 || raw_line.starts_with("  Cancelling ")
                 || raw_line.starts_with("  Canceling ")
-                || raw_line.starts_with("     Summary [")
-                || raw_line.starts_with("Summary [");
-            if is_nextest_end {
+                || parse_nextest_start_line(raw_line).is_some()
+                || parse_nextest_status_line(raw_line).is_some_and(|(is_pass, is_try, _, _)| {
+                    is_try || (is_pass && raw_line.starts_with("        PASS ["))
+                });
+            if exits_capture {
                 in_nextest_capture = false;
             } else {
                 continue;
             }
         }
 
+        if !in_failures_region {
+            if let Some(started_inst) = parse_nextest_start_line(raw_line) {
+                active_nocapture_instance = Some(started_inst);
+                continue;
+            }
+        }
+
         if !in_failures_region
+            && active_nocapture_instance.is_none()
             && (raw_line.starts_with("  stdout ")
                 || raw_line.starts_with("  stderr ")
                 || raw_line.starts_with("  combined ")
@@ -1254,35 +1390,35 @@ fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
             continue;
         }
 
-        // `cargo nextest` status lines (8-space indented `        PASS [   0.004s] (1/1) bin test_name`
-        // or unindented `PASS [ ... ] bin test_name`).
-        if !in_failures_region && (raw_line.starts_with("        ") || !raw_line.starts_with(' ')) {
-            if let Some(after_pass) = trimmed.strip_prefix("PASS [") {
-                if let Some((_, rest)) = after_pass.split_once(']') {
-                    let parts: Vec<&str> = rest.split_whitespace().collect();
-                    if parts.len() >= 2 {
-                        if let Some(&test_name) = parts.last() {
-                            out.passed_tests.insert(test_name.to_owned());
-                        }
-                    }
-                }
-                continue;
-            }
-            if let Some(after_fail) = trimmed
-                .strip_prefix("FAIL [")
-                .or_else(|| trimmed.strip_prefix("TIMEOUT ["))
+        if !in_failures_region {
+            if let Some((is_pass, _is_try, inst_key, test_name)) =
+                parse_nextest_status_line(raw_line)
             {
-                if let Some((_, rest)) = after_fail.split_once(']') {
-                    let parts: Vec<&str> = rest.split_whitespace().collect();
-                    if parts.len() >= 2 {
-                        if let Some(&test_name) = parts.last() {
-                            out.runner_confirmed_failure = true;
-                            out.failed_tests.insert(test_name.to_owned());
-                        }
+                if let Some(running) = &active_nocapture_instance {
+                    if &inst_key != running {
+                        continue;
                     }
+                    active_nocapture_instance = None;
+                }
+                if saw_nextest_summary {
+                    if !is_pass {
+                        post_summary_nextest_failures.insert(inst_key, test_name);
+                    }
+                } else {
+                    pre_summary_nextest.insert(inst_key, (is_pass, test_name));
                 }
                 continue;
             }
+        }
+
+        if active_nocapture_instance.is_some() {
+            if is_rule
+                || raw_line.starts_with("  Cancelling ")
+                || raw_line.starts_with("  Canceling ")
+            {
+                active_nocapture_instance = None;
+            }
+            continue;
         }
 
         if trimmed == "failures:" && raw_line == "failures:" {
@@ -1312,8 +1448,12 @@ fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
                 pending_summary_failures.clear();
                 continue;
             }
-            if !in_captured_stdout && raw_line.starts_with("    ") && !trimmed.contains(' ') {
-                pending_summary_failures.push(trimmed.to_owned());
+            if !in_captured_stdout && raw_line.starts_with("    ") && !raw_line.starts_with("     ")
+            {
+                let clean = strip_should_panic_suffix(trimmed);
+                if is_valid_libtest_name(clean) {
+                    pending_summary_failures.push(clean.to_owned());
+                }
             }
             continue;
         }
@@ -1322,19 +1462,40 @@ fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
         if let Some(rest) = raw_line.strip_prefix("test ") {
             if let Some(name) = rest.strip_suffix(" ... ok") {
                 let clean = strip_should_panic_suffix(name);
-                if !clean.is_empty() && !clean.contains(' ') {
+                if is_valid_libtest_name(clean) {
                     out.passed_tests.insert(clean.to_owned());
                 }
             } else if let Some(name) = rest.strip_suffix(" ... FAILED") {
                 let clean = strip_should_panic_suffix(name);
-                if !clean.is_empty() && !clean.contains(' ') {
+                if is_valid_libtest_name(clean) {
                     out.failed_tests.insert(clean.to_owned());
                 }
             }
         } else if let Some(name) = raw_line.strip_suffix(" --- FAILED") {
             let clean = strip_should_panic_suffix(name);
-            if !clean.is_empty() && !clean.contains(' ') {
+            if is_valid_libtest_name(clean) {
                 out.failed_tests.insert(clean.to_owned());
+            }
+        }
+    }
+
+    if saw_nextest_summary && !post_summary_nextest_failures.is_empty() {
+        for (inst_key, (is_pass, test_name)) in pre_summary_nextest {
+            if is_pass && !post_summary_nextest_failures.contains_key(&inst_key) {
+                out.passed_tests.insert(test_name);
+            }
+        }
+        out.runner_confirmed_failure = true;
+        for (_, test_name) in post_summary_nextest_failures {
+            out.failed_tests.insert(test_name);
+        }
+    } else {
+        for (_, (is_pass, test_name)) in pre_summary_nextest {
+            if is_pass {
+                out.passed_tests.insert(test_name);
+            } else {
+                out.runner_confirmed_failure = true;
+                out.failed_tests.insert(test_name);
             }
         }
     }
@@ -1355,15 +1516,68 @@ fn parse_cargo_test_run(stdout: &str, stderr: &str) -> ParsedCargoTestRun {
     out
 }
 
-// verus-boundary 40d7d5df274560dd47e04c8201e2ba0fef5afec2e97009878813e1a09e29d5ed mechanical: filters out `--quiet` and `-q` flags from a `cargo test` argument vector (preserving `cargo nextest` arguments unchanged) for the baseline run.
-fn strip_cargo_quiet_flags(argv: &[String]) -> Vec<String> {
-    if argv.iter().skip(1).any(|a| a == "nextest") {
-        return argv.to_vec();
+// verus-boundary e7f01edcee6d99581b765a5f58714e61e176f4fbeb4e832eb6d58b91ae0a5f0b mechanical: normalizes Cargo test arguments so baseline `cargo test` runs strip `--quiet`/`-q` and `cargo nextest` runs upgrade `--status-level` below `pass` to `pass`.
+fn normalize_cargo_mutant_argv(argv: &[String], for_baseline: bool) -> Vec<String> {
+    let is_nextest = argv.iter().skip(1).any(|a| a == "nextest");
+    if !is_nextest {
+        if !for_baseline {
+            return argv.to_vec();
+        }
+        let mut out = Vec::with_capacity(argv.len());
+        let mut after_double_dash = false;
+        for a in argv {
+            if a == "--" {
+                after_double_dash = true;
+                out.push(a.clone());
+            } else if !after_double_dash && (a == "--quiet" || a == "-q") {
+                continue;
+            } else {
+                out.push(a.clone());
+            }
+        }
+        return out;
     }
-    argv.iter()
-        .filter(|a| a.as_str() != "--quiet" && a.as_str() != "-q")
-        .cloned()
-        .collect()
+
+    let mut out = Vec::with_capacity(argv.len());
+    let mut i = 0usize;
+    let mut after_double_dash = false;
+    while i < argv.len() {
+        let a = &argv[i];
+        if a == "--" {
+            after_double_dash = true;
+            out.push(a.clone());
+            i += 1;
+            continue;
+        }
+        if !after_double_dash {
+            if a == "--status-level" {
+                out.push(a.clone());
+                if let Some(val) = argv.get(i + 1) {
+                    if matches!(val.as_str(), "pass" | "skip" | "all") {
+                        out.push(val.clone());
+                    } else {
+                        out.push("pass".to_owned());
+                    }
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if let Some(val) = a.strip_prefix("--status-level=") {
+                if matches!(val, "pass" | "skip" | "all") {
+                    out.push(a.clone());
+                } else {
+                    out.push("--status-level=pass".to_owned());
+                }
+                i += 1;
+                continue;
+            }
+        }
+        out.push(a.clone());
+        i += 1;
+    }
+    out
 }
 
 // verus-boundary d2f4fe9d1c2cc32c7be9e3a59ded2d0d9a4cf1a2df08bc6fd7266c64e5603e40 mechanical: checks whether an unmutated baseline test execution observed the named `expect_test` passing under Cargo/nextest or completed cleanly for a custom test program.
@@ -1425,7 +1639,7 @@ fn inspect_mutant_test_output(
     }
 }
 
-// verus-boundary b6b8b72f5a94469c7223f4921af7093f157cc99778562b3db5deb1818e6cf1c7 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary e11ca9937e443fb05e8e431b1945215cebbdd8009d4fbca41acaa58c476b7599 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -1490,6 +1704,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
     let baseline_env = [
         ("CARGO_TARGET_DIR", baseline_target_str.as_str()),
         ("CARGO_BUILD_BUILD_DIR", baseline_build_str.as_str()),
+        ("NEXTEST_STATUS_LEVEL", "pass"),
         ("NEXTEST_SUCCESS_OUTPUT", "never"),
         ("NEXTEST_FINAL_STATUS_LEVEL", "fail"),
     ];
@@ -1515,7 +1730,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             .any(|a| a == "test" || a == "nextest");
         let is_cargo = prog_base == "cargo" && has_cargo_test;
         let baseline_argv = if is_cargo {
-            strip_cargo_quiet_flags(&item.test_argv)
+            normalize_cargo_mutant_argv(&item.test_argv, true)
         } else {
             item.test_argv.clone()
         };
@@ -1539,7 +1754,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             .any(|a| a == "test" || a == "nextest");
         let is_cargo = prog_base == "cargo" && has_cargo_test;
         let baseline_key = if is_cargo {
-            strip_cargo_quiet_flags(&item.test_argv)
+            normalize_cargo_mutant_argv(&item.test_argv, true)
         } else {
             item.test_argv.clone()
         };
@@ -1586,6 +1801,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             let mutant_env = [
                 ("CARGO_TARGET_DIR", mutant_target_str.as_str()),
                 ("CARGO_BUILD_BUILD_DIR", mutant_build_str.as_str()),
+                ("NEXTEST_STATUS_LEVEL", "pass"),
                 ("NEXTEST_SUCCESS_OUTPUT", "never"),
                 ("NEXTEST_FINAL_STATUS_LEVEL", "fail"),
             ];
@@ -1598,7 +1814,12 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
                 is_mutant_runner_admitted(prog_base, has_cargo_test, custom_pat.is_some());
 
             let timeout_secs = item.timeout_seconds.unwrap_or(600);
-            let res = run_bounded_command(&item.test_argv, &work, &mutant_env, timeout_secs);
+            let mutant_argv = if is_cargo {
+                normalize_cargo_mutant_argv(&item.test_argv, false)
+            } else {
+                item.test_argv.clone()
+            };
+            let res = run_bounded_command(&mutant_argv, &work, &mutant_env, timeout_secs);
             let _ = fs::remove_dir_all(&work);
             let _ = fs::remove_dir_all(&mutant_target);
             let _ = fs::remove_dir_all(&mutant_build);

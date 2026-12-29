@@ -4351,3 +4351,377 @@ fn verus_example_unit_tests_execute_and_kit_checks_pins_modules_and_quoted_workf
         );
     }
 }
+
+#[test]
+fn issue_102_landed_check_inspects_every_matching_pr_in_both_orders() {
+    use std::time::Duration;
+
+    let tmp = tempfile::Builder::new()
+        .prefix("openchrono-102-landed-")
+        .tempdir()
+        .expect("tempdir");
+    let state_dir = tmp.path().join("gh-state");
+    fs::create_dir_all(&state_dir).unwrap();
+
+    let head_sha = "1111111111111111111111111111111111111111";
+    let merge_dev_sha = "2222222222222222222222222222222222222222";
+    let parent_dev_sha = "3333333333333333333333333333333333333333";
+    let merge_main_sha = "4444444444444444444444444444444444444444";
+    let parent_main_sha = "5555555555555555555555555555555555555555";
+
+    let fake_gh = tmp.path().join("fake-gh-102");
+    install_standin(
+        &fake_gh,
+        json!({
+            "kind": "ci_gh",
+            "state_dir": state_dir.to_str().unwrap(),
+            "head_sha": head_sha,
+            "newer_sha": "6666666666666666666666666666666666666666",
+            "log_calls": true
+        }),
+    );
+
+    let setup_two_merged_prs = |dev_first: bool, dev_checked: bool, main_checked: bool| {
+        for entry in fs::read_dir(&state_dir).unwrap() {
+            let _ = fs::remove_file(entry.unwrap().path());
+        }
+        let pr_dev = format!(
+            r#"{{"number":30,"merged_at":"2026-12-29T15:00:00Z","base":{{"ref":"dev"}},"head":{{"sha":"{head_sha}"}}}}"#
+        );
+        let pr_main = format!(
+            r#"{{"number":31,"merged_at":"2026-12-29T15:00:05Z","base":{{"ref":"main"}},"head":{{"sha":"{head_sha}"}}}}"#
+        );
+        let pulls_json = if dev_first {
+            format!("[{pr_dev},{pr_main}]")
+        } else {
+            format!("[{pr_main},{pr_dev}]")
+        };
+        fs::write(state_dir.join("commit_pulls.json"), pulls_json).unwrap();
+        fs::write(
+            state_dir.join("pr_30.json"),
+            format!(
+                r#"{{"merged":true,"merge_commit_sha":"{merge_dev_sha}","state":"closed","auto_merge":null,"base":{{"ref":"dev"}}}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("pr_31.json"),
+            format!(
+                r#"{{"merged":true,"merge_commit_sha":"{merge_main_sha}","state":"closed","auto_merge":null,"base":{{"ref":"main"}}}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("tip_dev.json"),
+            format!(r#"{{"object":{{"sha":"{merge_dev_sha}"}}}}"#),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("tip_main.json"),
+            format!(r#"{{"object":{{"sha":"{merge_main_sha}"}}}}"#),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join(format!("commit_{merge_dev_sha}.json")),
+            format!(r#"{{"parents":[{{"sha":"{parent_dev_sha}"}}]}}"#),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join(format!("commit_{merge_main_sha}.json")),
+            format!(r#"{{"parents":[{{"sha":"{parent_main_sha}"}}]}}"#),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join(format!("wf_runs_{merge_dev_sha}.json")),
+            format!(r#"{{"total_count":{}}}"#, usize::from(dev_checked)),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join(format!("wf_runs_{merge_main_sha}.json")),
+            format!(r#"{{"total_count":{}}}"#, usize::from(main_checked)),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join(format!("commit_checks_{merge_dev_sha}.json")),
+            r#"{"total_count":0}"#,
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join(format!("commit_checks_{merge_main_sha}.json")),
+            r#"{"total_count":0}"#,
+        )
+        .unwrap();
+    };
+
+    // 1. Hotfix merged to `dev` (already has a check) and `main` (needs a check), tested in BOTH list orders!
+    for dev_first in [true, false] {
+        setup_two_merged_prs(dev_first, true, false);
+        let dispatched = execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .expect("landed-check with two PRs for one head_sha");
+        assert!(
+            dispatched,
+            "unchecked main merge commit must receive a check dispatch regardless of PR order (dev_first={dev_first})"
+        );
+        let all_dispatches =
+            fs::read_to_string(state_dir.join("workflow_run_all.log")).unwrap_or_default();
+        let lines: Vec<&str> = all_dispatches.lines().collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "only the unchecked main merge commit should be dispatched (dev_first={dev_first}), got: {all_dispatches}"
+        );
+        assert!(
+            lines[0].contains("--ref main")
+                && lines[0].contains(&format!("candidate={merge_main_sha}"))
+                && lines[0].contains(&format!("base={parent_main_sha}")),
+            "expected main check dispatch, got: {}",
+            lines[0]
+        );
+    }
+
+    // 2. Both `dev` AND `main` merge commits lack a check, tested in BOTH list orders -> BOTH get dispatched!
+    for dev_first in [true, false] {
+        setup_two_merged_prs(dev_first, false, false);
+        let dispatched = execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .expect("landed-check when both merged PRs lack checks");
+        assert!(dispatched);
+        let all_dispatches =
+            fs::read_to_string(state_dir.join("workflow_run_all.log")).unwrap_or_default();
+        let lines: Vec<&str> = all_dispatches.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "each merge commit without a check must get one (dev_first={dev_first}), got: {all_dispatches}"
+        );
+        let (expected_first, expected_second) = if dev_first {
+            (
+                ("--ref dev", merge_dev_sha, parent_dev_sha),
+                ("--ref main", merge_main_sha, parent_main_sha),
+            )
+        } else {
+            (
+                ("--ref main", merge_main_sha, parent_main_sha),
+                ("--ref dev", merge_dev_sha, parent_dev_sha),
+            )
+        };
+        assert!(
+            lines[0].contains(expected_first.0)
+                && lines[0].contains(&format!("candidate={}", expected_first.1))
+                && lines[0].contains(&format!("base={}", expected_first.2)),
+            "unexpected first dispatch (dev_first={dev_first}): {}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains(expected_second.0)
+                && lines[1].contains(&format!("candidate={}", expected_second.1))
+                && lines[1].contains(&format!("base={}", expected_second.2)),
+            "unexpected second dispatch (dev_first={dev_first}): {}",
+            lines[1]
+        );
+    }
+
+    // 3. Both `dev` and `main` merge commits already have checks -> returns Ok(false) and dispatches nothing!
+    setup_two_merged_prs(true, true, true);
+    assert!(
+        !execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .expect("landed-check when both merged PRs are already checked")
+    );
+    assert!(!state_dir.join("workflow_run_all.log").exists());
+
+    // 4. PR #103 Review Point 2a: First or second PR's base branch (`dev`) was deleted after merge
+    //    (HTTP 404 / Not Found) -> skipped without error in BOTH list orders, `main` gets its check,
+    //    and `openchrono ci landed-check` exits with code 0!
+    let gh_bin_dir = tmp.path().join("gh-bin");
+    fs::create_dir_all(&gh_bin_dir).unwrap();
+    let gh_on_path = gh_bin_dir.join("gh");
+    install_standin(
+        &gh_on_path,
+        json!({
+            "kind": "ci_gh",
+            "state_dir": state_dir.to_str().unwrap(),
+            "head_sha": head_sha,
+            "newer_sha": "6666666666666666666666666666666666666666",
+            "log_calls": true
+        }),
+    );
+
+    for dev_first in [true, false] {
+        setup_two_merged_prs(dev_first, false, false);
+        let _ = fs::remove_file(state_dir.join("tip_dev.json"));
+        fs::write(state_dir.join("not_found_tip_dev"), "1").unwrap();
+        let dispatched = execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .expect("deleted base branch must be skipped without error (PR #103 review point 2)");
+        assert!(
+            dispatched,
+            "main merge commit must still get its check when sibling base branch was deleted (dev_first={dev_first})"
+        );
+        let all_dispatches =
+            fs::read_to_string(state_dir.join("workflow_run_all.log")).unwrap_or_default();
+        let lines: Vec<&str> = all_dispatches.lines().collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "expected exactly 1 check dispatch for main (dev_first={dev_first}), got: {all_dispatches}"
+        );
+        assert!(
+            lines[0].contains("--ref main")
+                && lines[0].contains(&format!("candidate={merge_main_sha}")),
+            "expected main check dispatch, got: {}",
+            lines[0]
+        );
+    }
+
+    let ws = workspace_root();
+    let local_target = tmp.path().join("oc-target");
+    assert!(
+        Command::new("cargo")
+            .args([
+                "build",
+                "--offline",
+                "--locked",
+                "--manifest-path",
+                ws.join("crates/openchrono/Cargo.toml").to_str().unwrap(),
+                "--target-dir",
+                local_target.to_str().unwrap(),
+            ])
+            .status()
+            .expect("build openchrono for cli landed-check test")
+            .success()
+    );
+    let oc_bin = local_target.join("debug/openchrono");
+
+    // Subprocess exit-code check (0) with deleted base branch first:
+    setup_two_merged_prs(true, false, true);
+    let _ = fs::remove_file(state_dir.join("tip_dev.json"));
+    fs::write(state_dir.join("not_found_tip_dev"), "1").unwrap();
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    let sub_path = format!("{}:{old_path}", gh_bin_dir.display());
+    let out_deleted = Command::new(&oc_bin)
+        .args([
+            "ci",
+            "landed-check",
+            "--repo",
+            "ChronoAIProject/OpenChrono",
+            "--head-sha",
+            head_sha,
+        ])
+        .env("PATH", &sub_path)
+        .output()
+        .expect("run openchrono ci landed-check with deleted base branch");
+    assert!(
+        out_deleted.status.success(),
+        "landed-check must exit 0 when a merged PR's base branch was deleted, stderr: {}",
+        String::from_utf8_lossy(&out_deleted.stderr)
+    );
+
+    // 5. PR #103 Review Point 2b: A REAL error on one pull request (e.g. HTTP 502 reading `dev` ref
+    //    or HTTP 500 reading PR #30) does NOT stop the other pull request (`main` still gets its check
+    //    in BOTH list orders!), and the command returns Err / exits with code 1!
+    for dev_first in [true, false] {
+        setup_two_merged_prs(dev_first, false, false);
+        fs::write(state_dir.join("error_tip_dev"), "1").unwrap();
+        let err = execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .expect_err("real error on dev ref must return Err after checking all PRs");
+        assert!(
+            err.contains("Failed reading dev ref") && err.contains("502"),
+            "expected collected error from dev ref, got: {err}"
+        );
+        let all_dispatches =
+            fs::read_to_string(state_dir.join("workflow_run_all.log")).unwrap_or_default();
+        let lines: Vec<&str> = all_dispatches.lines().collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "main must STILL get its check even when dev PR failed (dev_first={dev_first}), got: {all_dispatches}"
+        );
+        assert!(
+            lines[0].contains("--ref main")
+                && lines[0].contains(&format!("candidate={merge_main_sha}")),
+            "expected main check dispatch despite dev error, got: {}",
+            lines[0]
+        );
+    }
+
+    for dev_first in [true, false] {
+        setup_two_merged_prs(dev_first, false, false);
+        fs::write(state_dir.join("error_pr_30"), "1").unwrap();
+        let err = execute_landed_check(
+            "ChronoAIProject/OpenChrono",
+            head_sha,
+            fake_gh.to_str().unwrap(),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .expect_err("real error reading PR #30 must return Err after checking PR #31");
+        assert!(
+            err.contains("Failed reading PR #30") && err.contains("500"),
+            "expected collected error from PR #30, got: {err}"
+        );
+        let all_dispatches =
+            fs::read_to_string(state_dir.join("workflow_run_all.log")).unwrap_or_default();
+        let lines: Vec<&str> = all_dispatches.lines().collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "main PR #31 must STILL get its check when reading PR #30 fails (dev_first={dev_first}), got: {all_dispatches}"
+        );
+    }
+
+    // Subprocess exit-code check (1) when PR #30 errors first and PR #31 (`main`) still needs a check:
+    setup_two_merged_prs(true, false, false);
+    fs::write(state_dir.join("error_pr_30"), "1").unwrap();
+    let out_real_err = Command::new(&oc_bin)
+        .args([
+            "ci",
+            "landed-check",
+            "--repo",
+            "ChronoAIProject/OpenChrono",
+            "--head-sha",
+            head_sha,
+        ])
+        .env("PATH", &sub_path)
+        .output()
+        .expect("run openchrono ci landed-check with real PR error");
+    assert_eq!(
+        out_real_err.status.code(),
+        Some(1),
+        "landed-check must exit 1 after collecting a real PR error"
+    );
+    let sub_dispatches =
+        fs::read_to_string(state_dir.join("workflow_run_all.log")).unwrap_or_default();
+    assert!(
+        sub_dispatches.contains("--ref main")
+            && sub_dispatches.contains(&format!("candidate={merge_main_sha}")),
+        "subprocess landed-check must still dispatch main before exiting 1, got: {sub_dispatches}"
+    );
+}

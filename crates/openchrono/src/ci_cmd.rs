@@ -382,7 +382,19 @@ fn is_safe_branch_ref(branch: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/' | b'.'))
 }
 
-// verus-boundary a37d200e42bfc8313c94827003a4f0643c608f595c51464eb9fb839847f056a3 Queries GitHub Actions runs, commit check-runs, target base-branch ref tip and first-parent OID via verified_receipts::is_git_commit_oid, delegates dispatch admission to verified_receipts::decide_landed_check_dispatch, and invokes `gh workflow run check.yml` on `base_branch` when needed.
+// verus-boundary d20a01bdbfca90be8fb52e41d854bb9af414d6198057b8e6e35a06a31b33c25b mechanical: checks whether a failed GitHub API response reports a deleted or missing resource (`HTTP 404` / `Not Found`).
+fn is_github_not_found(stdout: &str, stderr: &str) -> bool {
+    let err_lower = stderr.to_ascii_lowercase();
+    let out_lower = stdout.to_ascii_lowercase();
+    err_lower.contains("http 404")
+        || err_lower.contains("not found")
+        || out_lower.contains("\"status\":\"404\"")
+        || out_lower.contains("\"status\": \"404\"")
+        || out_lower.contains("\"message\":\"not found\"")
+        || out_lower.contains("\"message\": \"not found\"")
+}
+
+// verus-boundary a5e2af96943823637fb6d80fffc6d56cebc21fd4f347e6a6154f880e3bc0d72b Queries GitHub Actions runs, commit check-runs, target base-branch ref tip and first-parent OID via verified_receipts::is_git_commit_oid, skips deleted base branches cleanly, delegates dispatch admission to verified_receipts::decide_landed_check_dispatch, and invokes `gh workflow run check.yml` on `base_branch` when needed.
 pub fn dispatch_check_for_merged_commit(
     repo: &str,
     base_branch: &str,
@@ -405,6 +417,10 @@ pub fn dispatch_check_for_merged_commit(
     let tip_endpoint = format!("repos/{repo}/git/ref/heads/{base_branch}");
     let (tip_rc, tip_out, tip_err) = run_ci_tool(gh_bin, &["api", &tip_endpoint], None, 30)?;
     if tip_rc != 0 {
+        if is_github_not_found(&tip_out, &tip_err) {
+            println!("Base branch {base_branch} no longer exists; skipping landed check.");
+            return Ok(false);
+        }
         return Err(format!(
             "Failed reading {base_branch} ref: {}",
             tip_err.trim()
@@ -454,6 +470,10 @@ pub fn dispatch_check_for_merged_commit(
 
         let (re_rc, re_out, re_err) = run_ci_tool(gh_bin, &["api", &tip_endpoint], None, 30)?;
         if re_rc != 0 {
+            if is_github_not_found(&re_out, &re_err) {
+                println!("Base branch {base_branch} no longer exists; skipping landed check.");
+                return Ok(false);
+            }
             return Err(format!(
                 "Failed re-reading {base_branch} ref: {}",
                 re_err.trim()
@@ -631,57 +651,16 @@ pub fn execute_auto_merge(
     Ok(false)
 }
 
-// verus-boundary 85cfaeeb7c854b879b2c29b0a9c04f8d3c2d86de590feb10228bdd3f5bd0151d Resolves the pull request for `head_sha` and its base branch via verified_receipts::is_git_commit_oid, tracks merge completion via verified_receipts::decide_landed_poll_step, and dispatches `check.yml` on the pull request's base branch when a `GITHUB_TOKEN` merge leaves that branch tip without a check run.
-pub fn execute_landed_check(
+// verus-boundary 6b027f8efb4afe8d610ebfe815d7bc0fb94e0d3084ec5fc7f0429efd98e68118 Polls a single pull request via verified_receipts::decide_landed_poll_step and dispatches `check.yml` on its base branch when merged without an existing check run.
+fn check_single_landed_pr(
     repo: &str,
     head_sha: &str,
+    pr_num: u64,
+    list_base_branch: &str,
     gh_bin: &str,
     poll_delay: Duration,
     settle_delay: Duration,
 ) -> Result<bool, String> {
-    if repo.trim().is_empty() || !is_git_commit_oid(head_sha) {
-        return Err(format!("Invalid repository or head SHA: {head_sha}"));
-    }
-
-    let pulls_ep = format!("repos/{repo}/commits/{head_sha}/pulls");
-    let (p_rc, p_out, p_err) = run_ci_tool(gh_bin, &["api", &pulls_ep], None, 30)?;
-    if p_rc != 0 {
-        return Err(format!(
-            "Failed querying pull requests for {head_sha}: {}",
-            p_err.trim()
-        ));
-    }
-    let pulls_arr: Value =
-        serde_json::from_str(&p_out).map_err(|e| format!("Invalid pulls JSON: {e}"))?;
-    let pr_match_opt = pulls_arr.as_array().and_then(|arr| {
-        let mut fallback: Option<(u64, String)> = None;
-        for pr in arr {
-            if pr["head"]["sha"].as_str() != Some(head_sha) {
-                continue;
-            }
-            let Some(base_ref) = pr["base"]["ref"]
-                .as_str()
-                .map(str::trim)
-                .filter(|b| is_safe_branch_ref(b))
-            else {
-                continue;
-            };
-            let Some(num) = pr["number"].as_u64() else {
-                continue;
-            };
-            if !pr["merged_at"].is_null() || pr["merged"].as_bool() == Some(true) {
-                return Some((num, base_ref.to_owned()));
-            }
-            if fallback.is_none() {
-                fallback = Some((num, base_ref.to_owned()));
-            }
-        }
-        fallback
-    });
-    let Some((pr_num, list_base_branch)) = pr_match_opt else {
-        return Ok(false);
-    };
-
     let pr_ep = format!("repos/{repo}/pulls/{pr_num}");
     for idx in 0..30 {
         if idx > 0 && !poll_delay.is_zero() {
@@ -704,7 +683,7 @@ pub fn execute_landed_check(
                     .as_str()
                     .map(str::trim)
                     .filter(|b| !b.is_empty())
-                    .unwrap_or(&list_base_branch);
+                    .unwrap_or(list_base_branch);
                 return dispatch_check_for_merged_commit(
                     repo,
                     base_branch,
@@ -719,6 +698,93 @@ pub fn execute_landed_check(
         }
     }
     Ok(false)
+}
+
+// verus-boundary e405e635c8ae699eb3b821616878436527b9f166102ffc1ab64220c2dbd7a4fa Resolves every pull request for `head_sha` and its base branch via verified_receipts::is_git_commit_oid, checks all matching pull requests before returning any collected errors, and dispatches `check.yml` on each merged pull request's surviving base branch when a `GITHUB_TOKEN` merge leaves that branch tip without a check run.
+pub fn execute_landed_check(
+    repo: &str,
+    head_sha: &str,
+    gh_bin: &str,
+    poll_delay: Duration,
+    settle_delay: Duration,
+) -> Result<bool, String> {
+    if repo.trim().is_empty() || !is_git_commit_oid(head_sha) {
+        return Err(format!("Invalid repository or head SHA: {head_sha}"));
+    }
+
+    let pulls_ep = format!("repos/{repo}/commits/{head_sha}/pulls");
+    let (p_rc, p_out, p_err) = run_ci_tool(gh_bin, &["api", &pulls_ep], None, 30)?;
+    if p_rc != 0 {
+        return Err(format!(
+            "Failed querying pull requests for {head_sha}: {}",
+            p_err.trim()
+        ));
+    }
+    let pulls_arr: Value =
+        serde_json::from_str(&p_out).map_err(|e| format!("Invalid pulls JSON: {e}"))?;
+    let mut merged_prs: Vec<(u64, String)> = Vec::new();
+    let mut unmerged_prs: Vec<(u64, String)> = Vec::new();
+    if let Some(arr) = pulls_arr.as_array() {
+        for pr in arr {
+            if pr["head"]["sha"].as_str() != Some(head_sha) {
+                continue;
+            }
+            let Some(base_ref) = pr["base"]["ref"]
+                .as_str()
+                .map(str::trim)
+                .filter(|b| is_safe_branch_ref(b))
+            else {
+                continue;
+            };
+            let Some(num) = pr["number"].as_u64() else {
+                continue;
+            };
+            if merged_prs
+                .iter()
+                .chain(unmerged_prs.iter())
+                .any(|(seen, _)| *seen == num)
+            {
+                continue;
+            }
+            if !pr["merged_at"].is_null() || pr["merged"].as_bool() == Some(true) {
+                merged_prs.push((num, base_ref.to_owned()));
+            } else {
+                unmerged_prs.push((num, base_ref.to_owned()));
+            }
+        }
+    }
+    let mut matching_prs = merged_prs;
+    matching_prs.extend(unmerged_prs);
+    if matching_prs.is_empty() {
+        return Ok(false);
+    }
+
+    let mut any_dispatched = false;
+    let mut errors: Vec<String> = Vec::new();
+    for (pr_num, list_base_branch) in matching_prs {
+        match check_single_landed_pr(
+            repo,
+            head_sha,
+            pr_num,
+            &list_base_branch,
+            gh_bin,
+            poll_delay,
+            settle_delay,
+        ) {
+            Ok(dispatched) => {
+                if dispatched {
+                    any_dispatched = true;
+                }
+            }
+            Err(err) => {
+                errors.push(format!("PR #{pr_num} ({list_base_branch}): {err}"));
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
+    Ok(any_dispatched)
 }
 
 // verus-boundary c1711e949635980c1f0fbe6930e3a6d31fa708d58a0ed0771ff89e7455c69c03 mechanical: parses `openchrono ci` subcommand arguments and dispatches `release-tag`, `publish-release`, `auto-merge` or `landed-check`.

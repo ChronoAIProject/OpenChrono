@@ -897,7 +897,7 @@ fn inspect_mutant_test_output(
     }
 }
 
-// verus-boundary 41c5455e755323a93c25fe3dc1a6c0da148e9370d77f92b1fa2ccb2a57c69193 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, runs unchanged baseline tests first, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary cd9d1dc9ee5e6944acc11661135f35f079be9e4b51fce757f7321bd5625b485e Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, runs unchanged baseline tests first, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -951,11 +951,11 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
         .map_err(|e| format!("Failed creating temporary directory: {e}"))?;
-    let shared_target = tmp.path().join("cargo-target");
-    fs::create_dir_all(&shared_target)
-        .map_err(|e| format!("Failed creating shared target dir: {e}"))?;
-    let target_str = shared_target.to_string_lossy().into_owned();
-    let env_pairs = [("CARGO_TARGET_DIR", target_str.as_str())];
+    let baseline_target = tmp.path().join("cargo-target-baseline");
+    fs::create_dir_all(&baseline_target)
+        .map_err(|e| format!("Failed creating baseline target dir: {e}"))?;
+    let baseline_target_str = baseline_target.to_string_lossy().into_owned();
+    let baseline_env = [("CARGO_TARGET_DIR", baseline_target_str.as_str())];
 
     let baseline_work = tmp.path().join("_baseline");
     copy_workspace(root, &baseline_work)?;
@@ -970,7 +970,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
         }
         if !baseline_outcomes.contains_key(&item.test_argv) {
             let res =
-                run_bounded_command(&item.test_argv, &baseline_work, &env_pairs, timeout_secs)?;
+                run_bounded_command(&item.test_argv, &baseline_work, &baseline_env, timeout_secs)?;
             let passed = !res.timed_out && res.exit_code == Some(0);
             baseline_outcomes.insert(item.test_argv.clone(), (passed, res.stderr));
         }
@@ -992,6 +992,12 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
                 &format!("unit mutant {:?}", item.id),
             )?;
 
+            let mutant_target = tmp.path().join(format!("cargo-target-mutant-{idx}"));
+            fs::create_dir_all(&mutant_target)
+                .map_err(|e| format!("Failed creating mutant target dir: {e}"))?;
+            let mutant_target_str = mutant_target.to_string_lossy().into_owned();
+            let mutant_env = [("CARGO_TARGET_DIR", mutant_target_str.as_str())];
+
             let prog_base = Path::new(&item.test_argv[0])
                 .file_name()
                 .map_or("", |n| n.to_str().unwrap_or(""));
@@ -1009,7 +1015,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
             let is_cargo = prog_base == "cargo" && has_cargo_test;
 
             let timeout_secs = item.timeout_seconds.unwrap_or(600);
-            let res = run_bounded_command(&item.test_argv, &work, &env_pairs, timeout_secs)?;
+            let res = run_bounded_command(&item.test_argv, &work, &mutant_env, timeout_secs)?;
             let (runner_confirmed, named_failed) = inspect_mutant_test_output(
                 is_cargo,
                 custom_pat,

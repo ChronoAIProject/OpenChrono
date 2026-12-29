@@ -296,19 +296,7 @@ pub open spec fn segment_jwt_prefix_spec(s: Seq<u8>, start: int, end: int) -> bo
 }
 
 pub open spec fn segment_secret_prefix_spec(s: Seq<u8>, start: int, end: int) -> bool {
-    (end - start >= 4
-        && (s[start] == 115u8 || s[start] == 112u8 || s[start] == 114u8)
-        && s[start + 1] == 107u8
-        && s[start + 2] == 95u8)
-        || (end - start >= 5
-            && s[start] == 103u8
-            && s[start + 1] == 104u8
-            && (s[start + 2] == 112u8
-                || s[start + 2] == 111u8
-                || s[start + 2] == 115u8
-                || s[start + 2] == 117u8
-                || s[start + 2] == 114u8)
-            && s[start + 3] == 95u8)
+    secret_token_prefix_spec(s.subrange(start, end))
 }
 
 pub open spec fn safe_route_segment_spec(s: Seq<u8>, start: int, end: int) -> bool {
@@ -546,20 +534,11 @@ fn check_route_segment(bytes: &[u8], start: usize, end: usize) -> (ok: bool)
     if len >= 4 && bytes[start] == 101u8 && bytes[start + 1] == 121u8 && bytes[start + 2] == 74u8 {
         return false;
     }
-    let stripe_seg = len >= 4
-        && (bytes[start] == 115u8 || bytes[start] == 112u8 || bytes[start] == 114u8)
-        && bytes[start + 1] == 107u8
-        && bytes[start + 2] == 95u8;
-    let gh_seg = len >= 5
-        && bytes[start] == 103u8
-        && bytes[start + 1] == 104u8
-        && (bytes[start + 2] == 112u8
-            || bytes[start + 2] == 111u8
-            || bytes[start + 2] == 115u8
-            || bytes[start + 2] == 117u8
-            || bytes[start + 2] == 114u8)
-        && bytes[start + 3] == 95u8;
-    if stripe_seg || gh_seg {
+    let seg_slice = &bytes[start..end];
+    proof {
+        assert(seg_slice@ =~= bytes@.subrange(start as int, end as int));
+    }
+    if has_secret_token_prefix_bytes(seg_slice) {
         return false;
     }
     proof {

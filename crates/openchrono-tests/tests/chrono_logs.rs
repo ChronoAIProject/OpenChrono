@@ -148,7 +148,7 @@ impl LogsHarness {
             }),
             result: json!({
                 "service": "api",
-                "pods": [{"pod": "api-a", "logs": PRIVATE}],
+                "pods": [{"pod": "api-7d4b-xk2p9", "logs": PRIVATE}],
             }),
             replies: BTreeMap::new(),
             env: BTreeMap::new(),
@@ -184,6 +184,12 @@ impl LogsHarness {
             None => self.target.to_string().into_bytes(),
         };
 
+        let expected_conn = self
+            .target
+            .get("connection")
+            .and_then(Value::as_str)
+            .unwrap_or("connection-a")
+            .to_owned();
         let profile_is_some = !self.target["profile"].is_null();
         let expected_prof = self.target["profile"]
             .as_str()
@@ -229,12 +235,48 @@ impl LogsHarness {
                 json!({ "keys": rows_clone })
             } else {
                 assert_eq!(&invocation[..3], ["proxy", "request", "chrono-cd"]);
-                assert_eq!(&invocation[4..7], ["--method", "GET", "--via-service"]);
-                assert_eq!(&invocation[8..], ["--envelope"]);
+                assert_eq!(
+                    &invocation[4..],
+                    [
+                        "--method",
+                        "GET",
+                        "--via-service",
+                        expected_conn.as_str(),
+                        "--envelope"
+                    ]
+                );
                 let path = &invocation[3];
                 let body = if path.starts_with("api/v1/account") {
                     account_clone.clone()
+                } else if path.contains("/telemetry/logs?") {
+                    let (_, query) = path.split_once('?').expect("history query string");
+                    let req_limit: i64 = query
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("limit="))
+                        .expect("history query must include limit=")
+                        .parse()
+                        .expect("integer history limit");
+                    let mut body = result_clone.clone();
+                    if body.get("limit").is_some() {
+                        body["limit"] = json!(req_limit);
+                    }
+                    assert_eq!(
+                        req_limit, 100,
+                        "history request must send limit=100, got: {path}"
+                    );
+                    body
                 } else if path.contains("/logs?") {
+                    let (_, query) = path.split_once('?').expect("live query string");
+                    let req_tail: i64 = query
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("tail="))
+                        .expect("live query must include tail=")
+                        .parse()
+                        .expect("integer live tail");
+                    assert_eq!(
+                        req_tail, 100,
+                        "live request must send tail=100, got: {path}"
+                    );
                     result_clone.clone()
                 } else {
                     assert!(
@@ -1287,20 +1329,20 @@ fn every_extracted_fact_in_logs_is_enforced_end_to_end_issue_34() {
     //    (`is_live=false`, `has_nonempty_pod=false`, `pod_matches_service=false`) and
     //    every distinct history selector / fractional-second window error.
     let mut hp = LogsHarness::new();
-    let live_pod = hp.invoke_ok(&["live", "--pod", "api-a"]);
+    let live_pod = hp.invoke_ok(&["live", "--pod", "api-7d4b-xk2p9"]);
     assert_eq!(live_pod["observed"], 1);
 
     hp.result = json!({
         "service": "api",
         "previous": true,
         "pods": [{
-            "pod": "api-a",
+            "pod": "api-7d4b-xk2p9",
             "uid": "pod-uid-1",
             "app_restarts": 1,
             "logs": PRIVATE
         }]
     });
-    let live_prev = hp.invoke_ok(&["live", "--pod", "api-a", "--previous"]);
+    let live_prev = hp.invoke_ok(&["live", "--pod", "api-7d4b-xk2p9", "--previous"]);
     assert_eq!(live_prev["observed"], 1);
 
     assert_eq!(
@@ -1771,4 +1813,117 @@ fn every_extracted_fact_in_logs_is_enforced_end_to_end_issue_34() {
             "Viewer/Grant case {label} unexpected error: {err}"
         );
     }
+}
+
+#[test]
+fn live_pod_attribution_and_route_secret_prefixes_match_history_issue_55() {
+    // 1. Service `api`, returned pod `api-worker-7d4b-xk2p9` (belongs to `api-worker`, NOT `api`):
+    //    `live` MUST refuse it in both full and viewer modes, and `--pod api-worker-7d4b-xk2p9`
+    //    MUST stop before any NyxID call in both modes.
+    let mut h_full = LogsHarness::new();
+    assert_eq!(
+        h_full.invoke_err(&["live", "--pod", "api-worker-7d4b-xk2p9"], 1, None),
+        "Stopped: check the service pod\n"
+    );
+    assert!(h_full.commands.is_empty());
+
+    h_full.result = json!({
+        "service": "api",
+        "pods": [{"pod": "api-worker-7d4b-xk2p9", "logs": PRIVATE}],
+    });
+    assert_eq!(
+        h_full.invoke_err(&["live"], 1, None),
+        "Stopped: unexpected pod\n"
+    );
+
+    // Realistic deployment pod name `api-7d4b8c9f5d-xk2p9` passes in full mode.
+    h_full.result = json!({
+        "service": "api",
+        "pods": [{"pod": "api-7d4b8c9f5d-xk2p9", "logs": PRIVATE}],
+    });
+    let full_ok = h_full.invoke_ok(&["live", "--pod", "api-7d4b8c9f5d-xk2p9"]);
+    assert_eq!(full_ok["observed"], 1);
+
+    // Viewer mode: `--pod api-worker-7d4b-xk2p9` and returned `api-worker-7d4b-xk2p9` are refused;
+    // realistic pod `api-7d4b8c9f5d-xk2p9` passes.
+    let mut hv = LogsHarness::new();
+    hv.target["scope"] = json!("org:example");
+    hv.target["app_id"] = json!("viewer-app");
+    hv.target["viewer"] = json!(true);
+    hv.account = json!({
+        "org_id": "example",
+        "app_id": "viewer-app",
+        "permissions": viewer_permissions(),
+        "grants": [grant_view("viewer-app", "viewer")]
+    });
+    hv.app = json!({
+        "app_id": "viewer-app",
+        "name": "catalog",
+        "project": "sample",
+        "generation": 3,
+        "revision": 12,
+        "services": ["api"]
+    });
+    assert_eq!(
+        hv.invoke_err(&["live", "--pod", "api-worker-7d4b-xk2p9"], 1, None),
+        "Stopped: check the service pod\n"
+    );
+    assert!(hv.commands.is_empty());
+
+    hv.result = json!({
+        "service": "api",
+        "previous": false,
+        "pods": [{"pod": "api-worker-7d4b-xk2p9", "count": 1, "levels": ["ERROR"]}],
+    });
+    assert_eq!(
+        hv.invoke_err(&["live"], 1, None),
+        "Stopped: unexpected pod\n"
+    );
+
+    hv.result = json!({
+        "service": "api",
+        "previous": false,
+        "pods": [{"pod": "api-7d4b8c9f5d-xk2p9", "count": 2, "levels": ["ERROR", "WARN"]}],
+    });
+    let viewer_live_ok = hv.invoke_ok(&["live", "--pod", "api-7d4b8c9f5d-xk2p9"]);
+    assert_eq!(viewer_live_ok["levels"], json!({"ERROR": 1, "WARN": 1}));
+
+    // 2. Unified secret-prefix barrier across events and literal route segments:
+    //    `/hooks/AKIA...` (as well as `sk_`, `pk_`, `rk_`, `ghp_`, `gho_`, `ghs_`, `ghu_`, `ghr_`)
+    //    is ignored from declared route lists and never printed even if matched in log rows.
+    let fake_akia = format!("AKIA{}", "I".repeat(16));
+    let fake_akia_route = format!("/hooks/{fake_akia}");
+    let mut h_sec = LogsHarness::new();
+    h_sec.target["known_routes"] = json!([fake_akia_route, "/orders/{order_id}"]);
+    h_sec.target["known_events"] = json!([fake_akia, "order_failed"]);
+    h_sec.result = history_rows(&[
+        json!({
+            "_time": "2026-01-10T09:03:00Z",
+            "_msg": json!({
+                "level": "ERROR",
+                "event": fake_akia,
+                "method": "POST",
+                "route": fake_akia_route,
+                "status": 403
+            }).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:02:00Z",
+            "_msg": json!({
+                "level": "ERROR",
+                "event": "order_failed",
+                "method": "POST",
+                "route": "/orders/{order_id}",
+                "status": 503
+            }).to_string()
+        }),
+    ]);
+    let sec_out = h_sec.invoke_ok(&["history", "--start", START, "--end", END]);
+    assert_eq!(sec_out["declared_entries_ignored"], 2);
+    assert!(
+        !sec_out.to_string().contains(&fake_akia),
+        "AWS access key prefix leaked via route or event: {sec_out}"
+    );
+    assert_eq!(sec_out["withheld_fields"]["route"], 1);
+    assert_eq!(sec_out["withheld_fields"]["event"], 1);
 }

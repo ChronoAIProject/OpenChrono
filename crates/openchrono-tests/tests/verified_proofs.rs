@@ -18,15 +18,17 @@ use openchrono::verified_platform::{
     CommandRoute, classify_top_command, is_matching_release_build, is_supported_platform,
 };
 use openchrono::verified_receipts::{
-    HarnessReportFacts, HarnessReportVerdict, LandedCheckFacts, LandedCheckVerdict, LandedPollStep,
-    LicenseInventoryFacts, OperationReceiptFacts, PluginManifestFacts, PluginReleasePinFacts,
-    ReleasePublishFacts, ReleasePublishVerdict, ReleaseTagFacts, ReleaseTagVerdict,
-    TerminalExecutionFacts, admit_auto_merge_inputs, admit_harness_report, admit_license_inventory,
-    admit_plugin_manifests, admit_plugin_release_pins, decide_landed_check_dispatch,
-    decide_landed_poll_step, decide_release_publish, decide_release_tag,
-    is_admitted_profile_rel_path, is_git_commit_oid, is_loopback_host_port,
-    is_operation_result_path, is_process_receipt_passing, is_untracked_artifact_allowed,
-    is_valid_ghcr_digest_image, is_verus_run_verified, parse_release_tag,
+    HarnessPreflightFacts, HarnessPreflightVerdict, HarnessReportFacts, HarnessReportVerdict,
+    LandedCheckFacts, LandedCheckVerdict, LandedPollStep, LicenseInventoryFacts,
+    OperationReceiptFacts, PluginManifestFacts, PluginReleasePinFacts, ReleasePublishFacts,
+    ReleasePublishVerdict, ReleaseTagFacts, ReleaseTagVerdict, TerminalExecutionFacts,
+    admit_auto_merge_inputs, admit_harness_report, admit_license_inventory, admit_plugin_manifests,
+    admit_plugin_release_pins, admit_post_check_stability, decide_harness_preflight,
+    decide_landed_check_dispatch, decide_landed_poll_step, decide_release_publish,
+    decide_release_tag, is_admitted_profile_rel_path, is_clean_ls_files_v_tag, is_git_commit_oid,
+    is_loopback_host_port, is_operation_result_path, is_process_receipt_passing,
+    is_untracked_artifact_allowed, is_valid_ghcr_digest_image, is_verus_run_verified,
+    parse_release_tag,
 };
 use openchrono::verified_selection::{
     decide_boundary_flow_coverage, decide_boundary_function, decide_gate_coverage,
@@ -295,6 +297,7 @@ fn local_check_receipt_adjudication_distinguishes_passed_unverified_and_failed()
         initial_commit_has_tree_header: false,
         initial_commit_has_no_parent: false,
         delta_base_is_valid_oid: true,
+        delta_base_commit_exists: true,
         delta_base_differs_from_head: true,
         delta_base_matches_caller: true,
         changed_paths_nonempty: true,
@@ -386,6 +389,49 @@ fn local_check_receipt_adjudication_distinguishes_passed_unverified_and_failed()
         admit_harness_report(&valid_report, &valid_term, &[valid_op]),
         HarnessReportVerdict::InvalidReport
     );
+
+    let mut missing_base_commit = valid_report;
+    missing_base_commit.delta_base_commit_exists = false;
+    assert_eq!(
+        admit_harness_report(&missing_base_commit, &valid_term, &[valid_op, valid_op]),
+        HarnessReportVerdict::BaseMismatch
+    );
+
+    assert!(is_clean_ls_files_v_tag(b'H'));
+    for bad_tag in *b"hSsMRCK" {
+        assert!(!is_clean_ls_files_v_tag(bad_tag));
+    }
+
+    let clean_pre = HarnessPreflightFacts {
+        has_committed_head: true,
+        source_is_local: true,
+        no_hidden_index_flags: true,
+        worktree_is_clean: true,
+        registrations_committed_in_head: true,
+        argv_matches_registered: true,
+        runner_is_executable_file: true,
+    };
+    assert_eq!(
+        decide_harness_preflight(&clean_pre),
+        HarnessPreflightVerdict::Admitted
+    );
+    let mut pre_flagged = clean_pre;
+    pre_flagged.no_hidden_index_flags = false;
+    assert_eq!(
+        decide_harness_preflight(&pre_flagged),
+        HarnessPreflightVerdict::HiddenIndexFlags
+    );
+    let mut pre_uncommitted_reg = clean_pre;
+    pre_uncommitted_reg.registrations_committed_in_head = false;
+    assert_eq!(
+        decide_harness_preflight(&pre_uncommitted_reg),
+        HarnessPreflightVerdict::UncommittedRegistration
+    );
+    assert!(admit_post_check_stability(true, true, true, true));
+    assert!(!admit_post_check_stability(true, false, true, true));
+
+    assert!(!is_safe_event("AKIAIOSFODNN7EXAMPLE"));
+    assert!(!is_safe_route_template("/hooks/AKIAIOSFODNN7EXAMPLE"));
 
     assert!(is_admitted_profile_rel_path(
         ".chrono-harness/ci/check.json"

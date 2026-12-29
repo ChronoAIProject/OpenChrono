@@ -12,7 +12,7 @@ use crate::verified_receipts::{
     admit_harness_report, admit_post_check_stability, admit_referenced_state_blob,
     admit_unchanged_ci_state, decide_checkout_resolution, decide_ci_authority,
     decide_harness_preflight, decide_harness_publication, is_admitted_profile_rel_path,
-    is_distinct_file_inode, is_git_commit_oid, is_operation_result_path,
+    is_clean_ls_files_v_tag, is_distinct_file_inode, is_git_commit_oid, is_operation_result_path,
     is_process_receipt_passing, is_strict_zero_i64, is_untracked_artifact_allowed,
 };
 use crate::verified_selection::is_hex64_digest;
@@ -610,6 +610,64 @@ pub fn is_worktree_clean_from_porcelain(
     Ok(true)
 }
 
+// verus-boundary 27d6efd9551473cee886ea108bf4f9c061f2e82350c2574996fc31045920629e Scans `git ls-files -v -z` records and classifies each tracked status tag via verified_receipts::is_clean_ls_files_v_tag to detect assume-unchanged or skip-worktree files without modifying the index.
+pub fn first_flagged_tracked_file(ls_files_vz: Option<&str>) -> Option<String> {
+    let Some(raw) = ls_files_vz else {
+        return Some("<unavailable>".to_owned());
+    };
+    if raw.is_empty() {
+        return None;
+    }
+    let trimmed = raw.strip_suffix('\0').unwrap_or(raw);
+    for rec in trimmed.split('\0') {
+        if rec.is_empty() {
+            continue;
+        }
+        let bytes = rec.as_bytes();
+        if bytes.len() < 3 || bytes[1] != b' ' || !is_clean_ls_files_v_tag(bytes[0]) {
+            let path = rec.get(2..).filter(|p| !p.is_empty()).unwrap_or(rec);
+            return Some(path.to_owned());
+        }
+    }
+    None
+}
+
+// verus-boundary 01d6e0bbb35a6efa3c50050499cfb18afdb341ce4dc2794680603a646ba37419 Compares on-disk Git blob OIDs (`git hash-object`) of `.chrono-harness/config.json` and the selected CI profile with their committed `HEAD` blobs (`git ls-tree HEAD`), validating OIDs via verified_receipts::is_git_commit_oid.
+fn registrations_match_head<G>(profile_rel: &str, git_fn: &mut G) -> Result<bool, Stopped>
+where
+    G: FnMut(&[&str]) -> Result<Option<String>, Stopped>,
+{
+    let Some(ls_out) = git_fn(&["ls-tree", "HEAD", "--", HOST_CONFIG, profile_rel])? else {
+        return Ok(false);
+    };
+    let mut head_blobs: BTreeMap<&str, &str> = BTreeMap::new();
+    for line in ls_out.lines() {
+        let Some((meta, path)) = line.split_once('\t') else {
+            return Ok(false);
+        };
+        let mut parts = meta.split_whitespace();
+        let mode = parts.next().unwrap_or("");
+        let kind = parts.next().unwrap_or("");
+        let oid = parts.next().unwrap_or("");
+        if (mode == "100644" || mode == "100755") && kind == "blob" && is_git_commit_oid(oid) {
+            head_blobs.insert(path, oid);
+        }
+    }
+    let Some(&head_host_oid) = head_blobs.get(HOST_CONFIG) else {
+        return Ok(false);
+    };
+    let Some(&head_prof_oid) = head_blobs.get(profile_rel) else {
+        return Ok(false);
+    };
+    let Some(disk_host_oid) = git_fn(&["hash-object", "--", HOST_CONFIG])? else {
+        return Ok(false);
+    };
+    let Some(disk_prof_oid) = git_fn(&["hash-object", "--", profile_rel])? else {
+        return Ok(false);
+    };
+    Ok(disk_host_oid.trim() == head_host_oid && disk_prof_oid.trim() == head_prof_oid)
+}
+
 // verus-boundary a9401b072245130e3965efc30d552291f17b2bb3109fef8ffceb76016dd669d4 Extracts JSON integer state and delegates strict zero checking (rejecting booleans and floats) to verified_receipts::is_strict_zero_i64.
 fn is_json_zero(v: Option<&Value>) -> bool {
     is_strict_zero_i64(v.is_some_and(Value::is_i64), v.and_then(Value::as_i64))
@@ -837,7 +895,7 @@ fn collect_terminal_receipt_facts(
     Ok((term_facts, op_facts))
 }
 
-// verus-boundary 6ebfcd948f020c20a832fe04852a86ad976a7a2e235cfdda6e5dac38df5fea64 Extracts every envelope, preparation, commit/tree OID (via verified_receipts::is_git_commit_oid), digest (via verified_selection::is_hex64_digest), plan, result and stored operation fact and delegates the complete decision to verified_receipts::admit_harness_report.
+// verus-boundary b9aadcb8e07c2df36c581ab38011ba290d6ed322fabc48f16f0de644e54bd962 Extracts every envelope, preparation, commit/tree OID (via verified_receipts::is_git_commit_oid), digest (via verified_selection::is_hex64_digest), plan, result and stored operation fact and delegates the complete decision to verified_receipts::admit_harness_report.
 #[allow(
     clippy::too_many_arguments,
     reason = "Confirmation binds report JSON, checkout root, expected argv, HEAD, optional base, raw profile/host bytes and injected Git query closure"
@@ -919,6 +977,7 @@ where
         initial_commit_has_tree_header,
         initial_commit_has_no_parent,
         delta_base_is_valid_oid,
+        delta_base_commit_exists,
         delta_base_differs_from_head,
         delta_base_matches_caller,
     ) = if initial {
@@ -932,10 +991,23 @@ where
             false,
             false,
             false,
+            false,
         )
     } else {
         let req_base = req.get("base").and_then(Value::as_str).unwrap_or("");
         let valid_oid = is_git_commit_oid(req_base);
+        let commit_exists = if valid_oid {
+            let base_commit_spec = format!("{req_base}^{{commit}}");
+            git_fn(&[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &base_commit_spec,
+            ])?
+            .is_some_and(|resolved| resolved == req_base)
+        } else {
+            false
+        };
         let differs = req_base != head;
         let matches_caller = base.is_none_or(|b| b == req_base);
         (
@@ -943,6 +1015,7 @@ where
             false,
             false,
             valid_oid,
+            commit_exists,
             differs,
             matches_caller,
         )
@@ -1195,6 +1268,7 @@ where
         initial_commit_has_tree_header,
         initial_commit_has_no_parent,
         delta_base_is_valid_oid,
+        delta_base_commit_exists,
         delta_base_differs_from_head,
         delta_base_matches_caller,
         changed_paths_nonempty: !changed_paths.is_empty(),
@@ -1274,7 +1348,7 @@ pub struct HarnessCheckContext<'a> {
     pub check_source_env: &'a str,
 }
 
-// verus-boundary 16c3312577104366aa0e536daa297c7126e8402759f0b02cc0059a2f7f33ae84 Delegates preflight admission to verified_receipts::decide_harness_preflight, invokes `.chrono-harness/bin/chrono-harness check`, verifies fresh report publication via verified_receipts::decide_harness_publication, confirms receipts, and verifies post-run stability via verified_receipts::admit_post_check_stability.
+// verus-boundary 6a4787e889dea9dd12ef2a21b4eaeb914647c813f7aaaf4af416cbb871756b48 Delegates preflight admission to verified_receipts::decide_harness_preflight, invokes `.chrono-harness/bin/chrono-harness check`, verifies fresh report publication via verified_receipts::decide_harness_publication, confirms receipts, and verifies post-run stability via verified_receipts::admit_post_check_stability.
 pub fn run_harness_check_with_runner<R, G>(
     root: &Path,
     step_argv: &[String],
@@ -1295,12 +1369,14 @@ where
     let host_bytes = read_bounded_stable(&host_path, CONFIG_READ_LIMIT)
         .map_err(|_| Stopped(INVALID_MSG.to_owned()))?;
     let host_obj = parse_json_object_bytes(&host_bytes, INVALID_MSG)?;
-    let (_, profile_path) = resolve_profile_path(root, &host_obj)?;
+    let (profile_rel, profile_path) = resolve_profile_path(root, &host_obj)?;
     let profile_bytes = read_bounded_stable(&profile_path, CONFIG_READ_LIMIT)
         .map_err(|_| Stopped(INVALID_MSG.to_owned()))?;
     let profile_obj = parse_json_object_bytes(&profile_bytes, INVALID_MSG)?;
 
-    let worktree_clean = if has_head && source_local {
+    let (flagged_file, worktree_clean, registrations_in_head) = if has_head && source_local {
+        let ls_vz = git_fn(&["ls-files", "-v", "-z"])?;
+        let flagged = first_flagged_tracked_file(ls_vz.as_deref());
         let porcelain = git_fn(&[
             "status",
             "--porcelain=v1",
@@ -1308,9 +1384,14 @@ where
             "--untracked-files=all",
             "--ignore-submodules=none",
         ])?;
-        is_worktree_clean_from_porcelain(root, &host_obj, &profile_obj, porcelain.as_deref())?
+        let clean =
+            is_worktree_clean_from_porcelain(root, &host_obj, &profile_obj, porcelain.as_deref())?;
+        let regs_ok = registrations_match_head(&profile_rel, &mut git_fn)?
+            && read_bounded_stable(&host_path, CONFIG_READ_LIMIT)? == host_bytes
+            && read_bounded_stable(&profile_path, CONFIG_READ_LIMIT)? == profile_bytes;
+        (flagged, clean, regs_ok)
     } else {
-        false
+        (None, false, false)
     };
     let argv_matches = registered_harness(root)? == step_argv;
     let runner_bin = inside_path(root, ".chrono-harness/bin", false)?.join("chrono-harness");
@@ -1321,7 +1402,9 @@ where
     match decide_harness_preflight(&HarnessPreflightFacts {
         has_committed_head: has_head,
         source_is_local: source_local,
+        no_hidden_index_flags: flagged_file.is_none(),
         worktree_is_clean: worktree_clean,
+        registrations_committed_in_head: registrations_in_head,
         argv_matches_registered: argv_matches,
         runner_is_executable_file: runner_exec,
     }) {
@@ -1334,9 +1417,21 @@ where
         HarnessPreflightVerdict::NonLocalSource => {
             return Err(Stopped("Use the local Harness input source.".to_owned()));
         }
+        HarnessPreflightVerdict::HiddenIndexFlags => {
+            let name = flagged_file.as_deref().unwrap_or("<unknown>");
+            return Err(Stopped(format!(
+                "Tracked file `{name}` has assume-unchanged or skip-worktree index flags. Clear the flag or commit the actual tree."
+            )));
+        }
         HarnessPreflightVerdict::DirtyWorktree => {
             return Err(Stopped(
                 "Harness requires a clean committed candidate. Keep edits intact and follow the project guide."
+                    .to_owned(),
+            ));
+        }
+        HarnessPreflightVerdict::UncommittedRegistration => {
+            return Err(Stopped(
+                "Global Harness checks require .chrono-harness/config.json and the selected CI profile to match HEAD."
                     .to_owned(),
             ));
         }
@@ -1443,6 +1538,8 @@ where
         &mut git_fn,
     )?;
 
+    let post_ls_vz = git_fn(&["ls-files", "-v", "-z"])?;
+    let post_no_flags = first_flagged_tracked_file(post_ls_vz.as_deref()).is_none();
     let post_porcelain = git_fn(&[
         "status",
         "--porcelain=v1",
@@ -1454,7 +1551,7 @@ where
         is_worktree_clean_from_porcelain(root, &host_obj, &profile_obj, post_porcelain.as_deref())?;
     let host_same = read_bounded_stable(&host_path, CONFIG_READ_LIMIT)? == host_bytes;
     let prof_same = read_bounded_stable(&profile_path, CONFIG_READ_LIMIT)? == profile_bytes;
-    if !admit_post_check_stability(post_clean, host_same, prof_same) {
+    if !admit_post_check_stability(post_clean, post_no_flags, host_same, prof_same) {
         return Err(Stopped(INVALID_MSG.to_owned()));
     }
 
@@ -1638,7 +1735,7 @@ fn present_summary(summary: &Map<String, Value>, machine: bool) {
     }
 }
 
-// verus-boundary c81ee042b454d095dc39c9f9346586c1291e3e671bb035c997886b7bf1daa987 Orchestrates `openchrono plan` or `openchrono check` and verifies unchanged checkout, authority, host config and HEAD before and after execution via verified_receipts::admit_unchanged_ci_state.
+// verus-boundary 625162ff41f821845aab6c0534d6a088ad45f7d83f278ad5ae562d1a48a8b35a Orchestrates `openchrono plan` or `openchrono check` and verifies unchanged checkout, authority, host config and HEAD before and after execution via verified_receipts::admit_unchanged_ci_state.
 fn perform_local_ci(
     summary: &mut Map<String, Value>,
     root: &Path,
@@ -1772,6 +1869,14 @@ fn perform_local_ci(
     if let Some(b_val) = row.get("base").cloned() {
         summary.insert("base".to_owned(), b_val);
     }
+
+    verify_unchanged()?;
+    if registered_harness(root)? != step_argv {
+        return Err(Stopped(
+            "The selected checks changed. Review the new plan.".to_owned(),
+        ));
+    }
+
     let row_status = match verdict {
         LocalCheckVerdict::Passed => "passed",
         LocalCheckVerdict::UnverifiedEmptySelection | LocalCheckVerdict::UnverifiedNoChanges => {
@@ -1781,13 +1886,6 @@ fn perform_local_ci(
     };
     row.insert("status".to_owned(), json!(row_status));
     summary.insert("checks".to_owned(), Value::Array(vec![Value::Object(row)]));
-
-    verify_unchanged()?;
-    if registered_harness(root)? != step_argv {
-        return Err(Stopped(
-            "The selected checks changed. Review the new plan.".to_owned(),
-        ));
-    }
 
     match verdict {
         LocalCheckVerdict::Passed => {

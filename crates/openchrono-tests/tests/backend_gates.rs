@@ -8341,3 +8341,487 @@ pub fn may_post(row: &policy::Row) -> (allowed: bool) {{
         });
     }
 }
+
+#[test]
+fn issue_125_tap_title_final_attr_verus_nextest_bad_values_and_double_dash_argv() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sha = "a".repeat(64);
+
+    // --- Point 1: TAP title comparison is final — a passed `fee` must NOT get credit for `not ok 1 - fee rounding`! ---
+    let tap_dir = tmp.path().join("tap_125");
+    write_file(
+        &tap_dir,
+        "src/lib.rs",
+        "pub fn fee_calc(n: u32) -> u32 { n + 2 }\n",
+    );
+    let tap_runner_rs = tmp.path().join("tap_runner_125.rs");
+    let tap_runner_bin = tmp.path().join("tap_runner_125");
+    fs::write(
+        &tap_runner_rs,
+        r#"fn main() {
+    let src = std::fs::read_to_string("src/lib.rs").unwrap_or_default();
+    println!("TAP version 13\n1..2");
+    if src.contains("n + 1") {
+        println!("not ok 1 - fee rounding");
+        println!("ok 2 - fee");
+        std::process::exit(1);
+    }
+    println!("ok 1 - fee rounding");
+    println!("ok 2 - fee");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                tap_runner_rs.to_str().unwrap(),
+                "-o",
+                tap_runner_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    for (expect_test, expect_fail_out, should_pass) in [
+        ("fee", "not ok 1 - fee", false),
+        ("fee", "not ok", false),
+        ("fee rounding", "not ok", true),
+        ("fee rounding", "not ok 1 - fee rounding", true),
+    ] {
+        write_file(
+            &tap_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "tap-title-final",
+                    "source": "src/lib.rs",
+                    "find": "n + 2",
+                    "replace": "n + 1",
+                    "test_argv": [tap_runner_bin.to_str().unwrap()],
+                    "expect_test": expect_test,
+                    "expect_failure_output": expect_fail_out
+                }]
+            })
+            .to_string(),
+        );
+        let res = run_gates(&tap_dir, "gates.json", "unit-mutants");
+        assert_eq!(
+            res.is_ok(),
+            should_pass,
+            "TAP expect_test={expect_test:?}, expect_failure_output={expect_fail_out:?} expected should_pass={should_pass} (#125 point 1), got: {res:?}"
+        );
+    }
+
+    // --- Point 2: Attribute in front of `verus!` (`#[rustfmt::skip]\nverus! { ... }`) in BOTH `boundary-flow` and `proof-controls`! ---
+    let attr_dir = tmp.path().join("attr_verus_125");
+    write_file(
+        &attr_dir,
+        "src/lib.rs",
+        &format!(
+            r#"use vstd::prelude::*;
+
+#[rustfmt::skip]
+verus! {{
+pub fn fee(amount: u32) -> (out: u32)
+    ensures out == amount / 10,
+{{
+    amount / 10
+}}
+}}
+
+// verus-boundary {sha} Reads the invoice amount and delegates calculation to fee.
+pub fn invoice_fee(amount: u32) -> u32 {{
+    amount
+}}
+"#
+        ),
+    );
+    write_file(
+        &attr_dir,
+        "bf_gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/lib.rs"]
+            }
+        })
+        .to_string(),
+    );
+    let bf_err = run_gates(&attr_dir, "bf_gates.json", "boundary-flow")
+        .expect_err("boundary-flow must see `fee` behind #[rustfmt::skip] verus! and refuse uncalled `fee` (#125 point 2)");
+    assert!(
+        bf_err.contains("does not call 'fee' in its body"),
+        "expected uncalled `fee` violation, got: {bf_err}"
+    );
+
+    // When `invoice_fee` actually calls `fee(amount)`, `boundary-flow` MUST pass!
+    write_file(
+        &attr_dir,
+        "src/lib.rs",
+        &format!(
+            r#"use vstd::prelude::*;
+
+#[rustfmt::skip]
+verus! {{
+pub fn fee(amount: u32) -> (out: u32)
+    ensures out == amount / 10,
+{{
+    amount / 10
+}}
+}}
+
+// verus-boundary {sha} Reads the invoice amount and delegates calculation to fee.
+pub fn invoice_fee(amount: u32) -> u32 {{
+    fee(amount)
+}}
+"#
+        ),
+    );
+    let bf_ok = run_gates(&attr_dir, "bf_gates.json", "boundary-flow")
+        .expect("boundary-flow must pass when `invoice_fee` calls `fee(amount)` behind #[rustfmt::skip] verus! (#125 point 2)");
+    assert_eq!(
+        bf_ok.results["boundary_flow"]["boundary_functions_checked"],
+        1
+    );
+
+    // `proof-controls` on `fee` behind `#[rustfmt::skip]\nverus! { ... }`:
+    let fake_verus_rs = tmp.path().join("fake_verus_125.rs");
+    let fake_verus_bin = tmp.path().join("fake_verus_125");
+    fs::write(
+        &fake_verus_rs,
+        r#"fn main() {
+    let src = std::fs::read_to_string("src/lib.rs").expect("read verus root");
+    if src.contains("OUTSIDE_SPAN_125") {
+        eprintln!("error: postcondition not satisfied\n  --> src/lib.rs:13:5\n   |\n13 | pub fn invoice_fee(amount: u32) -> u32 {{\n   |     ^^^^^^ failed this postcondition\nverification results:: 0 verified, 1 errors");
+        std::process::exit(1);
+    }
+    if src.contains("amount / 5") {
+        eprintln!("error: postcondition not satisfied\n  --> src/lib.rs:6:13\n   |\n6 |     ensures out == amount / 10,\n   |             ^^^^^^^^^^^^^^^^^^ failed this postcondition\nverification results:: 0 verified, 1 errors");
+        std::process::exit(1);
+    }
+    println!("verification results:: 1 verified, 0 errors");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                fake_verus_rs.to_str().unwrap(),
+                "-o",
+                fake_verus_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let mut verus_bins = vec![("standin", fake_verus_bin.to_str().unwrap())];
+    if Command::new("verus")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        verus_bins.push(("real", "verus"));
+    }
+    for (vlabel, vbin) in &verus_bins {
+        write_file(
+            &attr_dir,
+            "pc_gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "proof_controls": [{
+                    "id": "attr-verus-fee",
+                    "source": "src/lib.rs",
+                    "root": "src/lib.rs",
+                    "function": "fee",
+                    "find": "    amount / 10\n}",
+                    "replace": "    amount / 5\n}",
+                    "expect_output": "postcondition not satisfied",
+                    "verus": vbin
+                }]
+            })
+            .to_string(),
+        );
+        let pc_ok = run_gates(&attr_dir, "pc_gates.json", "proof-controls").unwrap_or_else(|e| {
+            panic!("proof-controls ({vlabel}) must find `fee` behind #[rustfmt::skip] verus! and pass (#125 point 2): {e}")
+        });
+        assert_eq!(pc_ok.results["proof_controls"]["controls_verified"], 1);
+    }
+
+    // Also verify span attribution rejects an error outside `fee` (at line 13 in `invoice_fee`):
+    write_file(
+        &attr_dir,
+        "pc_outside_gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "proof_controls": [{
+                "id": "attr-verus-outside",
+                "source": "src/lib.rs",
+                "root": "src/lib.rs",
+                "function": "fee",
+                "find": "    amount / 10\n}",
+                "replace": "    amount / 10 /* OUTSIDE_SPAN_125 */\n}",
+                "expect_output": "postcondition not satisfied",
+                "verus": fake_verus_bin.to_str().unwrap()
+            }]
+        })
+        .to_string(),
+    );
+    assert!(
+        run_gates(&attr_dir, "pc_outside_gates.json", "proof-controls").is_err(),
+        "proof-controls must reject Verus error outside `fee` span (#125 point 2)"
+    );
+
+    // --- Point 3: Nextest option without its value or with an unknown value must NOT overwrite the next flag or pass! ---
+    let nx_dir = tmp.path().join("nx_125");
+    write_file(
+        &nx_dir,
+        "Cargo.toml",
+        "[package]\nname = \"nx_125\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(
+        &nx_dir,
+        "Cargo.lock",
+        "# This file is automatically @generated by Cargo.\nversion = 4\n\n[[package]]\nname = \"nx_125\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(
+        &nx_dir,
+        "src/lib.rs",
+        "pub fn fee(n: u32) -> u32 { n + 2 }\n#[test]\nfn fee_test() { assert_eq!(fee(1), 3); }\n",
+    );
+
+    let nx_standin_rs = tmp.path().join("nx_cargo_125.rs");
+    let nx_standin_dir = tmp.path().join("fake_cargo_dir_125");
+    fs::create_dir_all(&nx_standin_dir).unwrap();
+    let nx_standin_bin = nx_standin_dir.join("cargo");
+    fs::write(
+        &nx_standin_rs,
+        r#"fn valid_val(opt: &str, v: &str) -> bool {
+    match opt {
+        "--color" => matches!(v, "auto" | "always" | "never"),
+        "--success-output" | "--failure-output" => matches!(v, "immediate" | "immediate-final" | "final" | "never"),
+        "--status-level" => matches!(v, "none" | "fail" | "retry" | "slow" | "leak" | "pass" | "skip" | "all"),
+        _ => true,
+    }
+}
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 1usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" { break; }
+        if matches!(a, "--color" | "--success-output" | "--failure-output" | "--status-level") {
+            let Some(v) = args.get(i + 1) else {
+                eprintln!("error: a value is required for '{a}' but none was supplied");
+                std::process::exit(2);
+            };
+            if !valid_val(a, v) {
+                eprintln!("error: invalid value '{v}' for '{a}'");
+                std::process::exit(2);
+            }
+            i += 2;
+            continue;
+        }
+        for opt in ["--color", "--success-output", "--failure-output", "--status-level"] {
+            let pref = format!("{opt}=");
+            if let Some(v) = a.strip_prefix(&pref) {
+                if !valid_val(opt, v) {
+                    eprintln!("error: invalid value '{v}' for '{opt}'");
+                    std::process::exit(2);
+                }
+            }
+        }
+        i += 1;
+    }
+    let src = std::fs::read_to_string("src/lib.rs").unwrap_or_default();
+    if src.contains("n + 1") {
+        eprintln!("        FAIL [   0.004s] (1/1) nx_125 fee_test");
+        eprintln!("     Summary [   0.005s] 1 test run: 0 passed, 1 failed, 0 skipped");
+        std::process::exit(100);
+    }
+    eprintln!("        PASS [   0.004s] (1/1) nx_125 fee_test");
+    eprintln!("     Summary [   0.005s] 1 test run: 1 passed, 0 skipped");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                nx_standin_rs.to_str().unwrap(),
+                "-o",
+                nx_standin_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let mut nx_runners: Vec<(&str, &str)> = vec![("standin", nx_standin_bin.to_str().unwrap())];
+    if Command::new("cargo")
+        .args(["nextest", "--version"])
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        nx_runners.push(("real", "cargo"));
+    }
+    for (rlabel, cprog) in &nx_runners {
+        for bad_tail in [
+            vec!["--success-output", "--locked"],
+            vec!["--color", "--locked"],
+            vec!["--failure-output", "--locked"],
+            vec!["--status-level", "--locked"],
+            vec!["--locked", "--success-output"],
+            vec!["--locked", "--success-output=always"],
+            vec!["--locked", "--color=vivid"],
+            vec!["--locked", "--failure-output=always"],
+            vec!["--locked", "--status-level=always"],
+        ] {
+            let mut argv = vec![(*cprog).to_owned(), "nextest".to_owned(), "run".to_owned()];
+            argv.extend(bad_tail.iter().map(|s| (*s).to_owned()));
+            write_file(
+                &nx_dir,
+                "gates.json",
+                &json!({
+                    "schema": "openchrono-backend-gates/v1",
+                    "unit_mutants": [{
+                        "id": "bad-nextest-arg",
+                        "source": "src/lib.rs",
+                        "find": "n + 2",
+                        "replace": "n + 1",
+                        "test_argv": argv,
+                        "expect_test": "fee_test"
+                    }]
+                })
+                .to_string(),
+            );
+            assert!(
+                run_gates(&nx_dir, "gates.json", "unit-mutants").is_err(),
+                "broken nextest options {bad_tail:?} ({rlabel}) must be refused (#125 point 3)"
+            );
+        }
+
+        // Valid nextest option values still normalize cleanly and pass:
+        write_file(
+            &nx_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "good-nextest-arg",
+                    "source": "src/lib.rs",
+                    "find": "n + 2",
+                    "replace": "n + 1",
+                    "test_argv": [
+                        *cprog,
+                        "nextest",
+                        "run",
+                        "--locked",
+                        "--color",
+                        "always",
+                        "--success-output=immediate",
+                        "--failure-output",
+                        "immediate-final",
+                        "--status-level=fail"
+                    ],
+                    "expect_test": "fee_test"
+                }]
+            })
+            .to_string(),
+        );
+        let nx_ok = run_gates(&nx_dir, "gates.json", "unit-mutants").unwrap_or_else(|e| {
+            panic!("valid nextest option values ({rlabel}) must pass (#125 point 3): {e}")
+        });
+        assert_eq!(nx_ok.results["unit_mutants"]["mutants_killed"], 1);
+    }
+
+    // --- Point 4: `cargo run --bin xtask -- test` (and `-- nextest`) is a custom runner, NOT `cargo test` / `cargo nextest`! ---
+    let xt_dir = tmp.path().join("xtask_125");
+    write_file(
+        &xt_dir,
+        "Cargo.toml",
+        "[package]\nname = \"xtask_125\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(
+        &xt_dir,
+        "Cargo.lock",
+        "# This file is automatically @generated by Cargo.\nversion = 4\n\n[[package]]\nname = \"xtask_125\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(
+        &xt_dir,
+        "src/lib.rs",
+        "pub fn calc_fee(n: u32) -> u32 { n + 2 }\n",
+    );
+    write_file(
+        &xt_dir,
+        "src/bin/xtask.rs",
+        r#"fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    assert!(args == ["test"] || args == ["nextest"], "unexpected xtask args: {args:?}");
+    if xtask_125::calc_fee(1) == 3 {
+        println!("XTASK_PASS calc_fee");
+        std::process::exit(0);
+    } else {
+        eprintln!("XTASK_FAIL calc_fee");
+        std::process::exit(1);
+    }
+}
+"#,
+    );
+
+    for subcmd in ["test", "nextest"] {
+        write_file(
+            &xt_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "xtask-custom-runner",
+                    "source": "src/lib.rs",
+                    "find": "n + 2",
+                    "replace": "n + 1",
+                    "test_argv": ["cargo", "run", "--locked", "--bin", "xtask", "--", subcmd],
+                    "expect_test": "calc_fee",
+                    "expect_failure_output": "XTASK_FAIL"
+                }]
+            })
+            .to_string(),
+        );
+        let xt_ok = run_gates(&xt_dir, "gates.json", "unit-mutants").unwrap_or_else(|e| {
+            panic!("`cargo run --locked --bin xtask -- {subcmd}` custom runner must pass (#125 point 4): {e}")
+        });
+        assert_eq!(xt_ok.results["unit_mutants"]["mutants_killed"], 1);
+    }
+
+    // Without `expect_failure_output`, `cargo run --bin xtask -- test` must be refused as an unrecognized custom runner!
+    write_file(
+        &xt_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "xtask-no-pattern",
+                "source": "src/lib.rs",
+                "find": "n + 2",
+                "replace": "n + 1",
+                "test_argv": ["cargo", "run", "--locked", "--bin", "xtask", "--", "test"],
+                "expect_test": "calc_fee"
+            }]
+        })
+        .to_string(),
+    );
+    let xt_no_pat_err = run_gates(&xt_dir, "gates.json", "unit-mutants")
+        .expect_err("`cargo run --bin xtask -- test` without expect_failure_output must be refused (#125 point 4)");
+    assert!(
+        xt_no_pat_err.contains("unrecognized test runner"),
+        "expected unrecognized test runner error, got: {xt_no_pat_err}"
+    );
+}

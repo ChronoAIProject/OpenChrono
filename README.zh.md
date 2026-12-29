@@ -32,19 +32,19 @@
 | **Antigravity (`agy`)** | 执行 `agy plugin install https://github.com/ChronoAIProject/OpenChrono`（或本地目录 `agy plugin install /path/to/OpenChrono`） |
 | **其他支持插件的 Agent Harness** | 直接读取仓库根目录遵循 Agent Plugins 1.0.0 标准的 `plugin.json` |
 
-### 安装指定已发布版本（`plugin-v0.5.3` / CLI `v0.5.3`）
+### 安装指定已发布版本（`plugin-v0.5.4` / CLI `v0.5.4`）
 
-1. **锁定已发布的插件标签版本**：检出附注插件标签（`git clone --branch plugin-v0.5.3 --depth 1 https://github.com/ChronoAIProject/OpenChrono.git`，打在已写入 `v0.5.3` CLI SHA-256 校验和的提交上），将客户端指向该本地检出目录（`claude --plugin-dir ./OpenChrono`、`agy plugin install ./OpenChrono`），或导出确定性独立压缩包（`mise exec -- openchrono kit export ./openchrono-plugin-v0.5.3.zip --root ./OpenChrono`）。
-2. **通过 `mise` 锁定已发布的 `openchrono` 二进制**（参见 [`skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml`](skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml) 与 [GitHub Releases](https://github.com/ChronoAIProject/OpenChrono/releases/tag/v0.5.3)）：
+1. **锁定已发布的插件标签版本**：检出附注插件标签（`git clone --branch plugin-v0.5.4 --depth 1 https://github.com/ChronoAIProject/OpenChrono.git`，打在已写入 `v0.5.4` CLI SHA-256 校验和的提交上），将客户端指向该本地检出目录（`claude --plugin-dir ./OpenChrono`、`agy plugin install ./OpenChrono`），或导出确定性独立压缩包（`mise exec -- openchrono kit export ./openchrono-plugin-v0.5.4.zip --root ./OpenChrono`）。
+2. **通过 `mise` 锁定已发布的 `openchrono` 二进制**（参见 [`skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml`](skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml) 与 [GitHub Releases](https://github.com/ChronoAIProject/OpenChrono/releases/tag/v0.5.4)）：
 
    ```toml
    # .config/mise/conf.d/openchrono.toml
    [tools."http:openchrono"]
-   version = "0.5.3"
+   version = "0.5.4"
    bin = "openchrono"
    [tools."http:openchrono".platforms]
-   linux-x64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.3/openchrono-linux-x86_64", checksum = "sha256:18cc576e8e278e45aeb3f3acf68bb44ac1abaafb4b0f0408aa489b12344cdc94" }
-   macos-arm64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.3/openchrono-macos-aarch64", checksum = "sha256:d059313acc78a9fb680216cf4d9b7d0ae192e616a663417f07ee3d6a573b2f63" }
+   linux-x64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.4/openchrono-linux-x86_64", checksum = "sha256:1b02fd10384ada5626ff89cd1c3f8a0a3b1f404cc7da176f24f3735343888fd8" }
+   macos-arm64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.4/openchrono-macos-aarch64", checksum = "sha256:ac5b9a351a521553e9a9946992d0fab78203c7b511a4c7f65362665b0695d84b" }
    ```
 
    然后运行 `mise trust && mise install && mise exec -- openchrono --version`。

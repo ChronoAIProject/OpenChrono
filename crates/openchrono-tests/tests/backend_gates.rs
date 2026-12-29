@@ -6877,50 +6877,191 @@ fn two() { assert_eq!(add_fee(2), 4); }
             .unwrap()
             .success()
     );
-    write_file(
-        &p3_dir,
-        "gates.json",
-        &json!({
-            "schema": "openchrono-backend-gates/v1",
-            "unit_mutants": [{
-                "id": "fee",
-                "source": "src/lib.rs",
-                "find": "n + 2",
-                "replace": "n + 1",
-                "test_argv": ["cargo", "nextest", "run", "--locked"],
-                "expect_test": "two"
-            }]
-        })
-        .to_string(),
-    );
-    for run_idx in 1..=6 {
-        let ok = run_gates(&p3_dir, "gates.json", "unit-mutants").unwrap_or_else(|e| {
-            panic!("nextest `failure-output = \"immediate-final\"` run {run_idx}/6 must kill `two` deterministically (#110 point 3): {e}")
-        });
-        assert_eq!(ok.results["unit_mutants"]["mutants_killed"], 1);
+
+    // Stand-in `cargo` nextest runner (always runs on hosted runners without `cargo-nextest` installed):
+    // reproduces `.config/nextest.toml` `failure-output = "immediate-final"` repeating unclosed `  stdout ───`
+    // blocks in the post-Summary final section unless `NEXTEST_FAILURE_OUTPUT=immediate` is set by `gates.rs`.
+    let p3_fake_bin_dir = p3_tmp.path().join("fake-bin");
+    fs::create_dir_all(&p3_fake_bin_dir).unwrap();
+    let p3_fake_cargo_rs = p3_fake_bin_dir.join("fake_cargo.rs");
+    let p3_fake_cargo_bin = p3_fake_bin_dir.join("cargo");
+    fs::write(
+        &p3_fake_cargo_rs,
+        r#"fn main() {
+    let src = std::fs::read_to_string("src/lib.rs").expect("read src/lib.rs");
+    let immediate_only =
+        std::env::var("NEXTEST_FAILURE_OUTPUT").ok().as_deref() == Some("immediate")
+            && !src.contains("SIMULATE_MISSING_IMMEDIATE_ENV");
+    let status_pass =
+        std::env::var("NEXTEST_STATUS_LEVEL").ok().as_deref() == Some("pass");
+    let final_fail =
+        std::env::var("NEXTEST_FINAL_STATUS_LEVEL").ok().as_deref() == Some("fail");
+
+    if src.contains("if n == 1") {
+        eprintln!("    Starting 2 tests across 1 binary");
+        eprintln!("        FAIL [   0.004s] (1/2) price one");
+        eprintln!("  stdout ───");
+        eprintln!("    running 1 test");
+        eprintln!("    test one ... FAILED");
+        if status_pass {
+            eprintln!("        PASS [   0.004s] (2/2) price two");
+        }
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.005s] 2 tests run: 1 passed, 1 failed, 0 skipped");
+        if final_fail {
+            eprintln!("        FAIL [   0.004s] (1/2) price one");
+            if !immediate_only {
+                eprintln!("  stdout ───");
+                eprintln!("    running 1 test");
+                eprintln!("    test one ... FAILED");
+            }
+        }
+        std::process::exit(100);
     }
-    // Negative 3b: when ONLY `one` fails while `two` passes under `failure-output = "immediate-final"`, `expect_test: "two"` MUST be refused!
+
+    if src.contains("n + 1") {
+        eprintln!("    Starting 2 tests across 1 binary");
+        eprintln!("        FAIL [   0.004s] (1/2) price one");
+        eprintln!("  stdout ───");
+        eprintln!("    running 1 test");
+        eprintln!("    test one ... FAILED");
+        eprintln!("        FAIL [   0.004s] (2/2) price two");
+        eprintln!("  stdout ───");
+        eprintln!("    running 1 test");
+        eprintln!("    test two ... FAILED");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.005s] 2 tests run: 0 passed, 2 failed, 0 skipped");
+        if final_fail {
+            eprintln!("        FAIL [   0.004s] (1/2) price one");
+            if !immediate_only {
+                eprintln!("  stdout ───");
+                eprintln!("    running 1 test");
+                eprintln!("    test one ... FAILED");
+            }
+            eprintln!("        FAIL [   0.004s] (2/2) price two");
+            if !immediate_only {
+                eprintln!("  stdout ───");
+                eprintln!("    running 1 test");
+                eprintln!("    test two ... FAILED");
+            }
+        }
+        std::process::exit(100);
+    }
+
+    eprintln!("    Starting 2 tests across 1 binary");
+    if status_pass {
+        eprintln!("        PASS [   0.004s] (1/2) price one");
+        eprintln!("        PASS [   0.004s] (2/2) price two");
+    }
+    eprintln!("────────────");
+    eprintln!("     Summary [   0.005s] 2 tests run: 2 passed, 0 skipped");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                p3_fake_cargo_rs.to_str().unwrap(),
+                "-o",
+                p3_fake_cargo_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let has_real_nextest = Command::new("cargo")
+        .args(["nextest", "--version"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let mut p3_runners: Vec<Vec<String>> = vec![vec![
+        p3_fake_cargo_bin.to_str().unwrap().to_owned(),
+        "nextest".to_owned(),
+        "run".to_owned(),
+        "--locked".to_owned(),
+    ]];
+    if has_real_nextest {
+        p3_runners.push(vec![
+            "cargo".to_owned(),
+            "nextest".to_owned(),
+            "run".to_owned(),
+            "--locked".to_owned(),
+        ]);
+    }
+
+    for test_argv in &p3_runners {
+        write_file(
+            &p3_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "fee",
+                    "source": "src/lib.rs",
+                    "find": "n + 2",
+                    "replace": "n + 1",
+                    "test_argv": test_argv,
+                    "expect_test": "two"
+                }]
+            })
+            .to_string(),
+        );
+        for run_idx in 1..=6 {
+            let ok = run_gates(&p3_dir, "gates.json", "unit-mutants").unwrap_or_else(|e| {
+                panic!("nextest `failure-output = \"immediate-final\"` run {run_idx}/6 must kill `two` deterministically (#110 point 3): {e}")
+            });
+            assert_eq!(ok.results["unit_mutants"]["mutants_killed"], 1);
+        }
+        // Negative 3b: when ONLY `one` fails while `two` passes under `failure-output = "immediate-final"`, `expect_test: "two"` MUST be refused!
+        write_file(
+            &p3_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "only-one-fails",
+                    "source": "src/lib.rs",
+                    "find": "n + 2",
+                    "replace": "if n == 1 { 0 } else { n + 2 }",
+                    "test_argv": test_argv,
+                    "expect_test": "two"
+                }]
+            })
+            .to_string(),
+        );
+        let err_p3_neg = run_gates(&p3_dir, "gates.json", "unit-mutants").expect_err(
+            "when only `one` fails under nextest immediate-final, `expect_test: \"two\"` must be refused (#110 point 3)",
+        );
+        assert!(
+            err_p3_neg.contains("expected test \"two\" did not fail"),
+            "got: {err_p3_neg}"
+        );
+    }
+    // Verify the stand-in reproduces the pre-fix failure when `NEXTEST_FAILURE_OUTPUT=immediate` is absent:
     write_file(
         &p3_dir,
         "gates.json",
         &json!({
             "schema": "openchrono-backend-gates/v1",
             "unit_mutants": [{
-                "id": "only-one-fails",
+                "id": "stand-in-self-check",
                 "source": "src/lib.rs",
                 "find": "n + 2",
-                "replace": "if n == 1 { 0 } else { n + 2 }",
-                "test_argv": ["cargo", "nextest", "run", "--locked"],
+                "replace": "n + 1 /* SIMULATE_MISSING_IMMEDIATE_ENV */",
+                "test_argv": [p3_fake_cargo_bin.to_str().unwrap(), "nextest", "run", "--locked"],
                 "expect_test": "two"
             }]
         })
         .to_string(),
     );
-    let err_p3_neg = run_gates(&p3_dir, "gates.json", "unit-mutants")
-        .expect_err("when only `one` fails under nextest immediate-final, `expect_test: \"two\"` must be refused (#110 point 3)");
+    let err_p3_standin = run_gates(&p3_dir, "gates.json", "unit-mutants").expect_err(
+        "stand-in must fail when `NEXTEST_FAILURE_OUTPUT=immediate` is not in effect (#110 point 3)",
+    );
     assert!(
-        err_p3_neg.contains("expected test \"two\" did not fail"),
-        "got: {err_p3_neg}"
+        err_p3_standin.contains("expected test \"two\" did not fail"),
+        "got: {err_p3_standin}"
     );
 
     // --- Point 4: exact test-name comparison when clean run contains an exact match (`fee` vs `retail::fee`),

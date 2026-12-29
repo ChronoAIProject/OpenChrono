@@ -1405,7 +1405,7 @@ fn parse_nextest_status_line(
     None
 }
 
-// verus-boundary 457e3c56446c4ff8b1a7f8b5487bd8d55ce6ee8c851de5f070e89e6503668766 mechanical: scans a single stdout or stderr stream from Cargo `libtest` (normal, `--quiet`, `--doc`, and `#[should_panic]`) or `cargo nextest` (indented status lines including `LEAK`, `TIMEOUT`, `TRY` retries, and `Summary`) while ignoring captured or `--no-capture` spoofed test output.
+// verus-boundary 3bdc18fd3af93e001d12177a3b39c27d97ddf89dc46b8b18785316dc3407b999 mechanical: scans a single stdout or stderr stream from Cargo `libtest` (normal, `--quiet`, `--doc`, and `#[should_panic]`) or `cargo nextest` (indented status lines including `LEAK`, `TIMEOUT`, `TRY` retries, and `Summary`) while ignoring captured or `--no-capture` spoofed test output.
 fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
     let mut in_failures_region = false;
     let mut in_captured_stdout = false;
@@ -1436,6 +1436,7 @@ fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
 
         if in_nextest_capture {
             let exits_capture = is_rule
+                || !raw_line.starts_with("    ")
                 || raw_line.starts_with("  Cancelling ")
                 || raw_line.starts_with("  Canceling ")
                 || parse_nextest_start_line(raw_line).is_some()
@@ -1560,39 +1561,22 @@ fn parse_cargo_test_stream(stream: &str, out: &mut ParsedCargoTestRun) {
         }
     }
 
-    if saw_nextest_summary && !post_summary_nextest_nonpass.is_empty() {
-        for (inst_key, (outcome, test_name)) in pre_summary_nextest {
-            if outcome == NextestAttemptOutcome::Pass
-                && !post_summary_nextest_nonpass.contains_key(&inst_key)
-            {
+    if saw_nextest_summary {
+        for (inst_key, entry) in post_summary_nextest_nonpass {
+            pre_summary_nextest.insert(inst_key, entry);
+        }
+    }
+    for (_, (outcome, test_name)) in pre_summary_nextest {
+        match outcome {
+            NextestAttemptOutcome::Pass => {
                 out.passed_tests.insert(test_name);
             }
-        }
-        for (_, (outcome, test_name)) in post_summary_nextest_nonpass {
-            match outcome {
-                NextestAttemptOutcome::Timeout => {
-                    out.timed_out_tests.insert(test_name);
-                }
-                NextestAttemptOutcome::Fail => {
-                    out.runner_confirmed_failure = true;
-                    out.failed_tests.insert(test_name);
-                }
-                NextestAttemptOutcome::Pass => {}
+            NextestAttemptOutcome::Timeout => {
+                out.timed_out_tests.insert(test_name);
             }
-        }
-    } else {
-        for (_, (outcome, test_name)) in pre_summary_nextest {
-            match outcome {
-                NextestAttemptOutcome::Pass => {
-                    out.passed_tests.insert(test_name);
-                }
-                NextestAttemptOutcome::Timeout => {
-                    out.timed_out_tests.insert(test_name);
-                }
-                NextestAttemptOutcome::Fail => {
-                    out.runner_confirmed_failure = true;
-                    out.failed_tests.insert(test_name);
-                }
+            NextestAttemptOutcome::Fail => {
+                out.runner_confirmed_failure = true;
+                out.failed_tests.insert(test_name);
             }
         }
     }
@@ -1700,7 +1684,7 @@ fn inspect_baseline_named_test_passed(
     }
 }
 
-// verus-boundary 5ebde483cebfdc0615ed903790b8649b68dc7651bc2379ebcdb7861ab243385c mechanical: inspects Cargo or custom test-runner output to reject compiler errors, detect runner-reported final test timeouts, and check whether the exact named `expect_test` failed assertions.
+// verus-boundary 198eb7525c3a728ddf6a5eda1af0eadfc1260faf7a23dc25a5b35b501fec987a mechanical: inspects Cargo or custom test-runner output to reject compiler errors, detect whether the exact named `expect_test` timed out, and check whether the exact named `expect_test` failed assertions.
 fn inspect_mutant_test_output(
     is_cargo_runner: bool,
     custom_failure_pattern: Option<&str>,
@@ -1713,17 +1697,18 @@ fn inspect_mutant_test_output(
         if parsed.compile_error {
             return (false, false, false);
         }
-        let runner_timed_out = !parsed.timed_out_tests.is_empty();
+        let named_timed_out = parsed
+            .timed_out_tests
+            .iter()
+            .any(|name| test_name_matches_expected(name, expect_test));
         let named_failed = parsed.runner_confirmed_failure
             && parsed
                 .failed_tests
                 .iter()
                 .any(|name| test_name_matches_expected(name, expect_test));
-        (
-            runner_timed_out,
-            parsed.runner_confirmed_failure,
-            named_failed,
-        )
+        let runner_confirmed =
+            parsed.runner_confirmed_failure || !parsed.timed_out_tests.is_empty();
+        (named_timed_out, runner_confirmed, named_failed)
     } else if let Some(pattern) = custom_failure_pattern {
         let combined = format!("{stdout}\n{stderr}");
         if combined.contains("error: could not compile")

@@ -3900,19 +3900,179 @@ fn issue_83_nextest_timeout_refusal_module_scoped_alias_boundary_flow_and_texts(
         "skills/verify/SKILL.md must scope missing-openchrono stop rule to commands requiring openchrono (#83 point 6)"
     );
 
-    // 2. Point 1: Real `cargo nextest` with `.config/nextest.toml` `slow-timeout`:
+    // 2. Point 1: `cargo nextest` with `.config/nextest.toml` `slow-timeout`:
     //    - final `TIMEOUT` without retries -> refused with timeout message,
     //    - final `TIMEOUT` with `retries = 1` -> refused with timeout message,
     //    - real assertion failure under the same settings (with and without `retries = 1`) -> killed!
-    let nx_probe = Command::new("cargo")
-        .args(["nextest", "--version"])
-        .output();
+    //    First verify deterministically via a Rust `cargo` stand-in emitting verbatim `cargo-nextest 0.9.151`
+    //    output (so CI hosts without `cargo-nextest` installed always exercise every branch), and then run
+    //    against the real `cargo nextest` binary whenever `cargo-nextest` is installed on the host.
+    let tmp_nx = tempfile::tempdir().unwrap();
+    let fake_bin_dir = tmp_nx.path().join("bin");
+    fs::create_dir_all(&fake_bin_dir).unwrap();
+    let fake_nx_rs = fake_bin_dir.join("fake_cargo_nextest.rs");
+    let fake_nx_bin = fake_bin_dir.join("cargo");
+    fs::write(
+        &fake_nx_rs,
+        r#"fn main() {
+    let cfg = std::fs::read_to_string(".config/nextest.toml").unwrap_or_default();
+    let src = std::fs::read_to_string("src/lib.rs").unwrap_or_default();
+    assert!(cfg.contains("slow-timeout"), "missing slow-timeout in .config/nextest.toml");
+    let has_retries = cfg.contains("retries = 1");
+    if src.contains("if n == 1 { return 7; } n -= 0;") {
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID b2d0bc4c-1891-4ece-a25a-1289d9158307 with nextest profile: default");
+        eprintln!("    Starting 2 tests across 1 binary");
+        if has_retries {
+            eprintln!("  TRY 1 FAIL [   0.007s] (───) nx_timeout_fixture tests::drains");
+            eprintln!("  stdout ───");
+            eprintln!("    test tests::drains ... FAILED");
+            eprintln!("  TRY 2 FAIL [   0.007s] (1/2) nx_timeout_fixture tests::drains");
+            eprintln!("  stdout ───");
+            eprintln!("    test tests::drains ... FAILED");
+            eprintln!("  Cancelling due to test failure: 1 test still running");
+            eprintln!("TRY 1 TRMNTG [>  0.300s] (───) nx_timeout_fixture tests::other");
+            eprintln!("   TRY 1 TMT [   0.303s] (2/2) nx_timeout_fixture tests::other");
+            eprintln!("  stdout ───");
+            eprintln!("    (test timed out)");
+            eprintln!("────────────");
+            eprintln!("     Summary [   0.304s] 1/2 tests run: 0 passed, 1 failed, 0 skipped");
+            eprintln!("  TRY 2 FAIL [   0.007s] (1/2) nx_timeout_fixture tests::drains");
+            eprintln!("warning: 1/2 tests were not run due to test failure");
+        } else {
+            eprintln!("        FAIL [   0.007s] (1/2) nx_timeout_fixture tests::drains");
+            eprintln!("  stdout ───");
+            eprintln!("    test tests::drains ... FAILED");
+            eprintln!("  stderr ───");
+            eprintln!("    assertion `left == right` failed");
+            eprintln!("  Cancelling due to test failure: 1 test still running");
+            eprintln!(" TERMINATING [>  0.300s] (───) nx_timeout_fixture tests::other");
+            eprintln!("     TIMEOUT [   0.303s] (2/2) nx_timeout_fixture tests::other");
+            eprintln!("  stdout ───");
+            eprintln!("    (test timed out)");
+            eprintln!("────────────");
+            eprintln!("     Summary [   0.304s] 2 tests run: 0 passed, 1 failed, 1 timed out, 0 skipped");
+            eprintln!("        FAIL [   0.007s] (1/2) nx_timeout_fixture tests::drains");
+            eprintln!("     TIMEOUT [   0.303s] (2/2) nx_timeout_fixture tests::other");
+        }
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    if src.contains("if n == 3 { n -= 0; } else { n -= 1; }") {
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID c2d0bc4c-1891-4ece-a25a-1289d9158307 with nextest profile: default");
+        eprintln!("    Starting 2 tests across 1 binary");
+        eprintln!("        PASS [   0.004s] (1/2) nx_timeout_fixture tests::drains");
+        if has_retries {
+            eprintln!("TRY 1 TRMNTG [>  0.300s] (───) nx_timeout_fixture tests::other");
+            eprintln!("   TRY 1 TMT [   0.302s] (───) nx_timeout_fixture tests::other");
+            eprintln!("TRY 2 TRMNTG [>  0.300s] (───) nx_timeout_fixture tests::other");
+            eprintln!("   TRY 2 TMT [   0.302s] (2/2) nx_timeout_fixture tests::other");
+            eprintln!("────────────");
+            eprintln!("     Summary [   0.606s] 2 tests run: 1 passed, 1 timed out, 0 skipped");
+            eprintln!("   TRY 2 TMT [   0.302s] (2/2) nx_timeout_fixture tests::other");
+        } else {
+            eprintln!(" TERMINATING [>  0.300s] (───) nx_timeout_fixture tests::other");
+            eprintln!("     TIMEOUT [   0.302s] (2/2) nx_timeout_fixture tests::other");
+            eprintln!("────────────");
+            eprintln!("     Summary [   0.303s] 2 tests run: 1 passed, 1 timed out, 0 skipped");
+            eprintln!("     TIMEOUT [   0.302s] (2/2) nx_timeout_fixture tests::other");
+        }
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    if src.contains("n -= 0;") {
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID 3d16b32f-5819-4bd2-b928-62c5beee2984 with nextest profile: default");
+        eprintln!("    Starting 2 tests across 1 binary");
+        if has_retries {
+            eprintln!("TRY 1 TRMNTG [>  0.300s] nx_timeout_fixture tests::drains");
+            eprintln!("   TRY 1 TMT [   0.302s] nx_timeout_fixture tests::drains");
+            eprintln!("  stdout ───");
+            eprintln!();
+            eprintln!("    running 1 test");
+            eprintln!();
+            eprintln!("    (test timed out)");
+            eprintln!();
+            eprintln!("TRY 2 TRMNTG [>  0.300s] nx_timeout_fixture tests::drains");
+            eprintln!("   TRY 2 TMT [   0.302s] nx_timeout_fixture tests::drains");
+        } else {
+            eprintln!(" TERMINATING [>  0.300s] nx_timeout_fixture tests::drains");
+            eprintln!("     TIMEOUT [   0.302s] nx_timeout_fixture tests::drains");
+        }
+        eprintln!("  stdout ───");
+        eprintln!();
+        eprintln!("    running 1 test");
+        eprintln!();
+        eprintln!("    (test timed out)");
+        eprintln!();
+        eprintln!("  Cancelling due to test failure");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.303s] 1 test run: 0 passed, 1 timed out, 0 skipped");
+        if has_retries {
+            eprintln!("   TRY 2 TMT [   0.302s] nx_timeout_fixture tests::drains");
+        } else {
+            eprintln!("     TIMEOUT [   0.302s] nx_timeout_fixture tests::drains");
+        }
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    if src.contains("return n;") {
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID 4d16b32f-5819-4bd2-b928-62c5beee2984 with nextest profile: default");
+        eprintln!("    Starting 2 tests across 1 binary");
+        if has_retries {
+            eprintln!("  TRY 1 FAIL [   0.005s] nx_timeout_fixture tests::drains");
+            eprintln!("  stdout ───");
+            eprintln!("    assertion `left == right` failed");
+            eprintln!("  TRY 2 FAIL [   0.005s] nx_timeout_fixture tests::drains");
+            eprintln!("  stdout ───");
+            eprintln!("    assertion `left == right` failed");
+        } else {
+            eprintln!("        FAIL [   0.005s] nx_timeout_fixture tests::drains");
+            eprintln!("  stdout ───");
+            eprintln!("    assertion `left == right` failed");
+        }
+        eprintln!("  Cancelling due to test failure");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.011s] 1 test run: 0 passed, 1 failed, 0 skipped");
+        if has_retries {
+            eprintln!("  TRY 2 FAIL [   0.005s] nx_timeout_fixture tests::drains");
+        } else {
+            eprintln!("        FAIL [   0.005s] nx_timeout_fixture tests::drains");
+        }
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+    eprintln!("────────────");
+    eprintln!(" Nextest run ID 5d16b32f-5819-4bd2-b928-62c5beee2984 with nextest profile: default");
+    eprintln!("    Starting 2 tests across 1 binary");
+    eprintln!("        PASS [   0.004s] (1/2) nx_timeout_fixture tests::drains");
+    eprintln!("        PASS [   0.004s] (2/2) nx_timeout_fixture tests::other");
+    eprintln!("────────────");
+    eprintln!("     Summary [   0.005s] 2 tests run: 2 passed, 0 skipped");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
     assert!(
-        nx_probe.as_ref().is_ok_and(|o| o.status.success()),
-        "cargo nextest must be available to verify #83 point 1"
+        Command::new("rustc")
+            .args([
+                fake_nx_rs.to_str().unwrap(),
+                "-o",
+                fake_nx_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
     );
 
-    let tmp_nx = tempfile::tempdir().unwrap();
     let nx_proj = tmp_nx.path().join("nx_timeout_proj");
     fs::create_dir_all(&nx_proj).unwrap();
     write_file(
@@ -3933,8 +4093,13 @@ fn issue_83_nextest_timeout_refusal_module_scoped_alias_boundary_flow_and_texts(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn target() {
-        assert_eq!(super::remaining(2), 0);
+    fn drains() {
+        assert_eq!(super::remaining(1), 0);
+    }
+
+    #[test]
+    fn other() {
+        assert_eq!(super::remaining(3), 0);
     }
 }
 "#,
@@ -3946,77 +4111,182 @@ mod tests {
         .unwrap();
     assert!(write_lock.success());
 
-    for (profile_label, nextest_toml) in [
-        (
-            "no_retries",
-            "[profile.default]\nslow-timeout = { period = \"300ms\", terminate-after = 1 }\n",
-        ),
-        (
-            "retries_1",
-            "[profile.default]\nretries = 1\nslow-timeout = { period = \"300ms\", terminate-after = 1 }\n",
-        ),
-    ] {
-        write_file(&nx_proj, ".config/nextest.toml", nextest_toml);
+    let has_real_nextest = Command::new("cargo")
+        .args(["nextest", "--version"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let mut nextest_runners: Vec<(&str, &str)> =
+        vec![("standin_nextest", fake_nx_bin.to_str().unwrap())];
+    if has_real_nextest {
+        nextest_runners.push(("real_nextest", "cargo"));
+    }
 
-        // Endless-loop mutant hits nextest TIMEOUT -> MUST be refused with its own timeout message!
-        write_file(
-            &nx_proj,
-            ".chrono-harness/backend-gates.json",
-            &json!({
-                "schema": "openchrono-backend-gates/v1",
-                "unit_mutants": [{
-                    "id": "endless-loop",
-                    "source": "src/lib.rs",
-                    "find": "n -= 1;",
-                    "replace": "n -= 0;",
-                    "test_argv": ["cargo", "nextest", "run", "--locked"],
-                    "expect_test": "target"
-                }]
-            })
-            .to_string(),
-        );
-        let Err(timeout_err) = run_gates(
-            &nx_proj,
-            ".chrono-harness/backend-gates.json",
-            "unit-mutants",
-        ) else {
-            panic!(
-                "nextest TIMEOUT ({profile_label}) must be refused, not counted as a killed mutant (#83 point 1)"
+    for (runner_label, cargo_prog) in nextest_runners {
+        for (profile_label, nextest_toml) in [
+            (
+                "no_retries",
+                "[profile.default]\nslow-timeout = { period = \"300ms\", terminate-after = 1 }\n",
+            ),
+            (
+                "retries_1",
+                "[profile.default]\nretries = 1\nslow-timeout = { period = \"300ms\", terminate-after = 1 }\n",
+            ),
+        ] {
+            write_file(&nx_proj, ".config/nextest.toml", nextest_toml);
+
+            // (a) Endless-loop mutant hits nextest TIMEOUT on the named test -> MUST be refused with its own timeout message!
+            write_file(
+                &nx_proj,
+                ".chrono-harness/backend-gates.json",
+                &json!({
+                    "schema": "openchrono-backend-gates/v1",
+                    "unit_mutants": [{
+                        "id": "endless-loop",
+                        "source": "src/lib.rs",
+                        "find": "n -= 1;",
+                        "replace": "n -= 0;",
+                        "test_argv": [cargo_prog, "nextest", "run", "--locked"],
+                        "expect_test": "drains"
+                    }]
+                })
+                .to_string(),
             );
-        };
-        assert!(
-            timeout_err.contains("Unit mutant \"endless-loop\" timed out"),
-            "nextest TIMEOUT ({profile_label}) must report dedicated timeout message, got: {timeout_err}"
-        );
+            let Err(timeout_err) = run_gates(
+                &nx_proj,
+                ".chrono-harness/backend-gates.json",
+                "unit-mutants",
+            ) else {
+                panic!(
+                    "nextest TIMEOUT ({runner_label}/{profile_label}) must be refused, not counted as a killed mutant (#83 point 1)"
+                );
+            };
+            assert!(
+                timeout_err.contains("Unit mutant \"endless-loop\" timed out"),
+                "nextest TIMEOUT ({runner_label}/{profile_label}) must report dedicated timeout message, got: {timeout_err}"
+            );
 
-        // Real assertion failure under the exact same `.config/nextest.toml` -> MUST still be killed!
-        write_file(
-            &nx_proj,
-            ".chrono-harness/backend-gates.json",
-            &json!({
-                "schema": "openchrono-backend-gates/v1",
-                "unit_mutants": [{
-                    "id": "real-assertion-fail",
-                    "source": "src/lib.rs",
-                    "find": "n -= 1;",
-                    "replace": "return n;",
-                    "test_argv": ["cargo", "nextest", "run", "--locked"],
-                    "expect_test": "target"
-                }]
-            })
-            .to_string(),
-        );
-        let killed_ok = run_gates(
-            &nx_proj,
-            ".chrono-harness/backend-gates.json",
-            "unit-mutants",
-        )
-        .unwrap_or_else(|e| {
-            panic!(
-                "real assertion failure under nextest slow-timeout ({profile_label}) must still be killed: {e}"
+            // (b) Real assertion failure under the exact same `.config/nextest.toml` -> MUST still be killed!
+            write_file(
+                &nx_proj,
+                ".chrono-harness/backend-gates.json",
+                &json!({
+                    "schema": "openchrono-backend-gates/v1",
+                    "unit_mutants": [{
+                        "id": "real-assertion-fail",
+                        "source": "src/lib.rs",
+                        "find": "n -= 1;",
+                        "replace": "return n;",
+                        "test_argv": [cargo_prog, "nextest", "run", "--locked"],
+                        "expect_test": "drains"
+                    }]
+                })
+                .to_string(),
+            );
+            let killed_ok = run_gates(
+                &nx_proj,
+                ".chrono-harness/backend-gates.json",
+                "unit-mutants",
             )
-        });
-        assert_eq!(killed_ok.results["unit_mutants"]["mutants_killed"], 1);
+            .unwrap_or_else(|e| {
+                panic!(
+                    "real assertion failure under nextest slow-timeout ({runner_label}/{profile_label}) must still be killed: {e}"
+                )
+            });
+            assert_eq!(killed_ok.results["unit_mutants"]["mutants_killed"], 1);
+
+            // (c) PR #86 review case: named test `drains` fails its assertion while `other` times out -> MUST be killed!
+            write_file(
+                &nx_proj,
+                ".chrono-harness/backend-gates.json",
+                &json!({
+                    "schema": "openchrono-backend-gates/v1",
+                    "unit_mutants": [{
+                        "id": "named-fails-other-times-out",
+                        "source": "src/lib.rs",
+                        "find": "n -= 1;",
+                        "replace": "if n == 1 { return 7; } n -= 0;",
+                        "test_argv": [cargo_prog, "nextest", "run", "--locked"],
+                        "expect_test": "drains"
+                    }]
+                })
+                .to_string(),
+            );
+            let mixed_killed = run_gates(
+                &nx_proj,
+                ".chrono-harness/backend-gates.json",
+                "unit-mutants",
+            )
+            .unwrap_or_else(|e| {
+                panic!(
+                    "named test `drains` failing assertion while `other` times out ({runner_label}/{profile_label}) must count as killed: {e}"
+                )
+            });
+            assert_eq!(mixed_killed.results["unit_mutants"]["mutants_killed"], 1);
+
+            // (d) Converse: on the exact same mutant, if `expect_test` is `other` (which timed out while `drains` failed),
+            //     it MUST be refused as timed out!
+            write_file(
+                &nx_proj,
+                ".chrono-harness/backend-gates.json",
+                &json!({
+                    "schema": "openchrono-backend-gates/v1",
+                    "unit_mutants": [{
+                        "id": "named-times-out-while-drains-fails",
+                        "source": "src/lib.rs",
+                        "find": "n -= 1;",
+                        "replace": "if n == 1 { return 7; } n -= 0;",
+                        "test_argv": [cargo_prog, "nextest", "run", "--locked"],
+                        "expect_test": "other"
+                    }]
+                })
+                .to_string(),
+            );
+            let Err(other_timeout_err) = run_gates(
+                &nx_proj,
+                ".chrono-harness/backend-gates.json",
+                "unit-mutants",
+            ) else {
+                panic!(
+                    "when expect_test `other` times out ({runner_label}/{profile_label}), gate must refuse even if `drains` failed"
+                );
+            };
+            assert!(
+                other_timeout_err
+                    .contains("Unit mutant \"named-times-out-while-drains-fails\" timed out"),
+                "got: {other_timeout_err}"
+            );
+
+            // (e) Named test `drains` passes while `other` times out -> refused because `drains` did not fail!
+            write_file(
+                &nx_proj,
+                ".chrono-harness/backend-gates.json",
+                &json!({
+                    "schema": "openchrono-backend-gates/v1",
+                    "unit_mutants": [{
+                        "id": "named-passes-other-times-out",
+                        "source": "src/lib.rs",
+                        "find": "n -= 1;",
+                        "replace": "if n == 3 { n -= 0; } else { n -= 1; }",
+                        "test_argv": [cargo_prog, "nextest", "run", "--locked"],
+                        "expect_test": "drains"
+                    }]
+                })
+                .to_string(),
+            );
+            let Err(named_pass_other_tmt) = run_gates(
+                &nx_proj,
+                ".chrono-harness/backend-gates.json",
+                "unit-mutants",
+            ) else {
+                panic!(
+                    "named test `drains` passing while `other` times out ({runner_label}/{profile_label}) must be refused"
+                );
+            };
+            assert!(
+                named_pass_other_tmt.contains("expected test \"drains\" did not fail"),
+                "expected OtherTestFailed diagnostic, got: {named_pass_other_tmt}"
+            );
+        }
     }
 
     // 3. Points 2 & 3: `boundary-flow` accepts `self as <alias>` module aliases and isolates `use` imports per lexical module!

@@ -1966,6 +1966,13 @@ fn interrupt_message_and_unchanged_checkout_exit_3_issue_29() {
 /// - `TerminalExecutionFacts::operations_count_matches_executed`: `admit_harness_report` also
 ///   verifies `executed_matches_operations` (`executed.len() == operations_count`) and
 ///   `ops.len() == f.operations_count`, which together imply `ops.len() == executed.len()`.
+/// - `OperationReceiptFacts::in_executed_set`: when `executed.get(name)` is `None`,
+///   `collect_terminal_receipt_facts` also sets `receipt_fields_match_executed = false` and
+///   `process_receipt_passed = false`.
+/// - `is_strict_zero_i64::is_integer`: `is_json_zero` passes `(v.is_some_and(Value::is_i64),
+///   v.and_then(Value::as_i64))`; in `serde_json`, `Value::as_i64` returns `None` for every
+///   non-integer JSON value (`false`, `0.0`, `"0"`, `null`), so `value == Some(0)` already implies
+///   `is_integer == true`.
 /// - `admit_unchanged_ci_state::authority_unchanged`: `perform_local_ci` only runs `verify_unchanged`
 ///   when `entry == Some(Authority::Harness)`, so `original_host_id` is `Some(...)`; changing
 ///   `resolve_authority` to `Ok(None)` or `Ok(Some(Authority::Driver))` requires removing
@@ -2465,6 +2472,10 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
             "The project or its CI registration changed during this run.",
         ),
         (
+            "change_enclosing_checkout",
+            "The project or its CI registration changed during this run.",
+        ),
+        (
             "dirty_before",
             "Harness requires a clean committed candidate. Keep edits intact and follow the project guide.",
         ),
@@ -2478,11 +2489,15 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
             "/bin/\n/state/\n",
         )
         .unwrap();
+        fs::write(repo_root.join(".gitignore"), "/sub/\n").unwrap();
+        let sub_cwd = repo_root.join("sub");
+        fs::create_dir_all(&sub_cwd).unwrap();
         git_in(
             &repo_root,
             &[
                 "add",
                 "--",
+                ".gitignore",
                 ".chrono-harness/.gitignore",
                 HOST_CONFIG,
                 HARNESS_PROFILE_DEFAULT,
@@ -2655,6 +2670,7 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
             "replace_host_inode" => format!(
                 "cp {HOST_CONFIG} {p_host_bak:?} && rm {HOST_CONFIG} && cp {p_host_bak:?} {HOST_CONFIG}"
             ),
+            "change_enclosing_checkout" => "git init -q sub >/dev/null 2>&1".to_owned(),
             "dirty_before" => {
                 fs::write(repo_root.join("uncommitted.txt"), b"dirty").unwrap();
                 ":".to_owned()
@@ -2673,9 +2689,14 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
         .unwrap();
         fs::set_permissions(&runner_bin, fs::Permissions::from_mode(0o755)).unwrap();
 
+        let invoke_cwd = if mode == "change_enclosing_checkout" {
+            &sub_cwd
+        } else {
+            &repo_root
+        };
         let out = Command::new(&bin)
             .args(["check", "--json"])
-            .current_dir(&repo_root)
+            .current_dir(invoke_cwd)
             .env_remove("OPENCHRONO_PROJECT_DISPATCH")
             .env_remove("CHRONO_CHECK_SOURCE")
             .output()
@@ -2691,16 +2712,97 @@ fn every_extracted_fact_in_local_ci_is_enforced_end_to_end_issue_34() {
     // 6. Remaining `admit_referenced_state_blob`, `HarnessReportFacts`, `TerminalExecutionFacts`,
     //    and `OperationReceiptFacts` single-field mutations.
     {
-        // 6a. `admit_referenced_state_blob: under_state_dir=true`
-        let mut sh = SyntheticHarness::new(false, false, true);
-        let outside_ref = sh.write_json("outside-state.json", &sh.state);
-        sh.report["response"]["evidence"]["operation_state"] = outside_ref;
-        assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());
+        // 6a. `admit_referenced_state_blob`:
+        //     - `under_state_dir` alone: set `plan.binding.operation_state` to `"outside-ops"` so
+        //       `op_state_path_matches`, `plan_orig_path_matches` and `is_operation_result_path`
+        //       all hold, making `under_state_dir == false` the sole failing fact.
+        //     - `length_matches` and `sha256_matches` (both together AND individually): overwrite
+        //       the referenced `result.json` on disk with valid passing JSON bytes whose length
+        //       and/or SHA-256 differ from `evidence.operation_state`.
+        let mut sh_outside = SyntheticHarness::new(false, false, true);
+        let out_dir = "outside-ops";
+        sh_outside.plan["binding"]["operation_state"] = json!(out_dir);
+        let out_plan_ref = sh_outside.write_json(&format!("{out_dir}/plan.json"), &sh_outside.plan);
+        let out_op_ref = sh_outside.write_json(
+            &format!("{out_dir}.operation-0/result.json"),
+            &sh_outside.operation,
+        );
+        sh_outside.state["plan_original"] = out_plan_ref;
+        sh_outside.state["operations"] = json!([out_op_ref]);
+        let out_state_ref =
+            sh_outside.write_json(&format!("{out_dir}/result.json"), &sh_outside.state);
+        sh_outside.evidence["plan"] = sh_outside.plan.clone();
+        sh_outside.evidence["operation_state"] = out_state_ref;
+        sh_outside.report["response"]["evidence"] = sh_outside.evidence.clone();
+        assert!(
+            sh_outside
+                .confirm_with_git(Some(BASE), |_| Ok(None))
+                .is_err()
+        );
+
+        let dir = directory_rel();
+        let state_disk_path = format!("{dir}/result.json");
+
+        // Swapped valid JSON evidence file on disk (both length AND sha256 differ from descriptor,
+        // while the swapped file itself is 100% valid passing `chrono-project-execution-result/v1` JSON!).
+        let sh_swapped = SyntheticHarness::new(false, false, true);
+        let mut padded_bytes = fs::read(sh_swapped.root.join(&state_disk_path)).unwrap();
+        padded_bytes.extend_from_slice(b"    \n");
+        fs::write(sh_swapped.root.join(&state_disk_path), &padded_bytes).unwrap();
+        assert!(
+            sh_swapped
+                .confirm_with_git(Some(BASE), |_| Ok(None))
+                .is_err(),
+            "exchanged valid JSON evidence file with stale length+sha256 must be refused"
+        );
+
+        // `length_matches` false ALONE (`sha256` updated to match padded valid JSON, `length` left stale).
+        let mut sh_len_only = SyntheticHarness::new(false, false, true);
+        let mut padded2 = fs::read(sh_len_only.root.join(&state_disk_path)).unwrap();
+        padded2.extend_from_slice(b"    \n");
+        fs::write(sh_len_only.root.join(&state_disk_path), &padded2).unwrap();
+        sh_len_only.report["response"]["evidence"]["operation_state"]["sha256"] =
+            json!(sha256_hex(&padded2));
+        assert!(
+            sh_len_only
+                .confirm_with_git(Some(BASE), |_| Ok(None))
+                .is_err(),
+            "stale length with matching sha256 on valid JSON must be refused"
+        );
+
+        // `sha256_matches` false ALONE (exact same byte length valid passing JSON on disk).
+        let mut sh_sha_only = SyntheticHarness::new(false, false, true);
+        sh_sha_only.state["note"] = json!("a");
+        let orig_ref = sh_sha_only.write_json(&state_disk_path, &sh_sha_only.state);
+        sh_sha_only.report["response"]["evidence"]["operation_state"] = orig_ref;
+        let mut swapped_same_len = sh_sha_only.state.clone();
+        swapped_same_len["note"] = json!("b");
+        let same_len_bytes = serde_json::to_vec(&swapped_same_len).unwrap();
+        fs::write(sh_sha_only.root.join(&state_disk_path), &same_len_bytes).unwrap();
+        assert!(
+            sh_sha_only
+                .confirm_with_git(Some(BASE), |_| Ok(None))
+                .is_err(),
+            "same-length valid JSON evidence swap with stale sha256 must be refused"
+        );
+
+        // `HarnessReportFacts::delta_base_is_valid_oid=true` (when caller `base` is `None`,
+        // `delta_base_matches_caller` is `true`, so `delta_base_is_valid_oid == false` is sole failing fact).
+        let mut sh_bad_base = SyntheticHarness::new(false, false, true);
+        sh_bad_base.request["base"] = json!("not-a-valid-40-hex-oid");
+        sh_bad_base.request["observations"]["preparation"]["result"]["base"] =
+            json!("not-a-valid-40-hex-oid");
+        sh_bad_base.evidence["base"] = json!("not-a-valid-40-hex-oid");
+        sh_bad_base.plan["binding"]["base"] = json!("not-a-valid-40-hex-oid");
+        sh_bad_base.seal();
+        assert!(
+            sh_bad_base.confirm_with_git(None, |_| Ok(None)).is_err(),
+            "non-OID delta base without caller base pin must be refused"
+        );
 
         // 6b. `TerminalExecutionFacts::tests_count_matches_selected=true`
         let mut sh = SyntheticHarness::new(false, false, true);
         sh.state["tests"] = json!({"caller": "passed", "extra_unselected": "passed"});
-        let dir = directory_rel();
         let state_ref = sh.write_json(&format!("{dir}/result.json"), &sh.state);
         sh.report["response"]["evidence"]["operation_state"] = state_ref;
         assert!(sh.confirm_with_git(Some(BASE), |_| Ok(None)).is_err());

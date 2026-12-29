@@ -292,6 +292,16 @@ fn crate_boundaries_enforce_acyclic_internal_and_external_allowlists_issue_4() {
     );
 }
 
+/// Proof-control and unit-mutant negative tests (#5, #34).
+///
+/// Documented logical implications where a second-stage proof input in `gates.rs` is already
+/// gated by an earlier preflight check on the same config entry:
+/// - `is_proof_control_verified::{has_expected_pattern, has_target_function}`: `check_proof_controls`
+///   refuses empty `expect_output`, invalid Rust `function` identifiers, and missing AST function
+///   spans before running Verus or calling `is_proof_control_verified`.
+/// - `classify_mutant_process::runner_admitted`: `check_unit_mutants` refuses
+///   `!is_mutant_runner_admitted(...)` in its preflight loop before running baseline or mutant
+///   subprocesses.
 #[test]
 fn proof_controls_enforce_safe_ids_target_function_span_and_expected_output_issue_5() {
     let tmp = setup_sample();
@@ -307,6 +317,10 @@ for arg in "$@"; do
   fi
   prev="$arg"
 done
+if grep -q "TIMEOUT_CTRL" "$src"; then
+  sleep 10
+  exit 1
+fi
 if grep -q "SYNTAX_ERR" "$src"; then
   echo "error: expected \`;\`" >&2
   exit 1
@@ -444,6 +458,82 @@ exit 1
         err_id.contains("Invalid or duplicate proof control id"),
         "got: {err_id}"
     );
+
+    // 7. Reopened #34 Row 3: Verus fails inside target function span (`TargetVerificationFailed`),
+    //    but output does NOT contain `expect_output` ("invariant not satisfied" vs "postcondition not satisfied").
+    fs::write(
+        &cfg_path,
+        base_cfg("mismatched-expect", "Ok(0)", "invariant not satisfied"),
+    )
+    .unwrap();
+    let err_mismatch = run_gates(
+        tmp.path(),
+        ".chrono-harness/backend-gates.json",
+        "proof-controls",
+    )
+    .expect_err("target verification failure without matching expect_output must fail");
+    assert!(
+        err_mismatch.contains("did not produce expected diagnostic"),
+        "got: {err_mismatch}"
+    );
+
+    // 8. Proof control timeout (`classify_proof_control_process` `timed_out = true`).
+    fs::write(
+        &cfg_path,
+        json!({
+            "schema": "openchrono-backend-gates/v1",
+            "proof_controls": [{
+                "id": "timeout-control",
+                "source": "crates/policy/src/lib.rs",
+                "root": "crates/policy/src/lib.rs",
+                "function": "reserve_units",
+                "find": "Ok(balance - amount)",
+                "replace": "Ok(0) /* TIMEOUT_CTRL */",
+                "expect_output": "postcondition not satisfied",
+                "timeout_seconds": 1,
+                "verus": stub.to_str().unwrap()
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err_to = run_gates(
+        tmp.path(),
+        ".chrono-harness/backend-gates.json",
+        "proof-controls",
+    )
+    .expect_err("timing-out proof control must fail");
+    assert!(err_to.contains("timed out"), "got: {err_to}");
+
+    // 9. Invalid Rust `function` identifier (`has_target_fn = false`).
+    fs::write(
+        &cfg_path,
+        json!({
+            "schema": "openchrono-backend-gates/v1",
+            "proof_controls": [{
+                "id": "bad-fn-ident",
+                "source": "crates/policy/src/lib.rs",
+                "root": "crates/policy/src/lib.rs",
+                "function": "invalid-hyphen-fn",
+                "find": "Ok(balance - amount)",
+                "replace": "Ok(0)",
+                "expect_output": "postcondition not satisfied",
+                "verus": stub.to_str().unwrap()
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err_fn = run_gates(
+        tmp.path(),
+        ".chrono-harness/backend-gates.json",
+        "proof-controls",
+    )
+    .expect_err("hyphenated function identifier must fail");
+    assert!(
+        err_fn.contains("valid Rust 'function' identifier"),
+        "got: {err_fn}"
+    );
 }
 
 #[test]
@@ -578,6 +668,54 @@ fn unit_mutants_kill_named_test_and_reject_unknown_runners_compile_errors_or_sur
     assert!(
         err_surv.contains("Surviving unit mutant"),
         "got: {err_surv}"
+    );
+
+    // 6. `is_mutant_runner_admitted` `has_cargo_test_subcommand`: `cargo check` (program is `cargo`,
+    //    subcommand is NOT `test` or `nextest`, no `expect_failure_output`) must be refused!
+    fs::write(
+        &cfg_path,
+        json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "cargo-check-not-test",
+                "source": "crates/adapter/src/lib.rs",
+                "find": "store.write_balance(account, remaining)?;",
+                "replace": "store.write_balance(account, current)?;",
+                "test_argv": ["cargo", "check", "--locked", "--manifest-path", "Cargo.toml", "-p", "sample-adapter"],
+                "expect_test": "persists_verified_remainder_and_preserves_balance_on_refusal"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err_cargo_chk = run_gates(
+        tmp.path(),
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    )
+    .expect_err("cargo check without test/nextest subcommand must be refused");
+    assert!(
+        err_cargo_chk.contains("unrecognized test runner"),
+        "got: {err_cargo_chk}"
+    );
+
+    // 7. Reopened #34 Row 4: unchanged baseline tests ALREADY fail on `expect_test` before mutation
+    //    (`is_mutant_killed(baseline_passed, outcome)` receives `baseline_passed == false`).
+    let broken_base = setup_sample();
+    write_file(
+        broken_base.path(),
+        "crates/adapter/tests/adapter_test.rs",
+        "#[test]\nfn persists_verified_remainder_and_preserves_balance_on_refusal() {\n    panic!(\"baseline test already broken before any mutation\");\n}\n",
+    );
+    let err_broken_base = run_gates(
+        broken_base.path(),
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    )
+    .expect_err("broken unchanged baseline test must be refused");
+    assert!(
+        err_broken_base.contains("Baseline unit tests failed before mutation"),
+        "got: {err_broken_base}"
     );
 }
 

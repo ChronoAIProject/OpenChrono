@@ -2484,3 +2484,474 @@ fn épreuve() {
         String::from_utf8_lossy(&out_pc_p9.stderr)
     );
 }
+
+#[test]
+fn gates_accept_nextest_should_panic_macro_refs_path_delegations_uncached_patch_and_silent_custom_runner_issue_68_followup()
+ {
+    let bin = openchrono_tests::openchrono_test_binary();
+
+    // --- Follow-up Point 1: `unit-mutants` works with real `cargo-nextest` indented output & `(1/1)` counter
+    //     while ignoring spoofed status lines inside `  stdout ───` / `  stderr ───` captured blocks! ---
+    let nx_tmp = tempfile::tempdir().unwrap();
+    let nx_dir = nx_tmp.path();
+    let nx_bin_dir = tempfile::tempdir().unwrap();
+    let fake_cargo_rs = nx_bin_dir.path().join("fake_cargo_nextest.rs");
+    let fake_cargo_bin = nx_bin_dir.path().join("cargo");
+    fs::write(
+        &fake_cargo_rs,
+        r#"fn main() {
+    let text = std::fs::read_to_string("src/lib.rs").unwrap_or_default();
+    if text.contains("MUTANT_TARGET_FAIL") {
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID 9a1c922f-c3bd-434f-897f-89325e57e464 with nextest profile: default");
+        eprintln!("    Starting 1 test across 1 binary");
+        eprintln!("        FAIL [   0.004s] (1/1) fixture target");
+        eprintln!("  stdout ───");
+        eprintln!("");
+        eprintln!("    running 1 test");
+        eprintln!("    test target ... FAILED");
+        eprintln!("  Cancelling due to test failure");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped");
+        eprintln!("        FAIL [   0.004s] (1/1) fixture target");
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    if text.contains("MUTANT_OTHER_SPOOF") {
+        eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+        eprintln!("────────────");
+        eprintln!(" Nextest run ID 9a1c922f-c3bd-434f-897f-89325e57e464 with nextest profile: default");
+        eprintln!("    Starting 2 tests across 1 binary");
+        eprintln!("        PASS [   0.004s] (1/2) fixture target");
+        eprintln!("        FAIL [   0.004s] (2/2) fixture other");
+        eprintln!("  stdout ───");
+        eprintln!("        FAIL [   0.004s] (1/1) fixture target");
+        eprintln!("  stderr ───");
+        eprintln!("        FAIL [   0.004s] (1/1) fixture target");
+        eprintln!("  Cancelling due to test failure");
+        eprintln!("────────────");
+        eprintln!("     Summary [   0.010s] 2 tests run: 1 passed, 1 failed, 0 skipped");
+        eprintln!("        FAIL [   0.004s] (2/2) fixture other");
+        eprintln!("error: test run failed");
+        std::process::exit(100);
+    }
+    eprintln!("    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s");
+    eprintln!("────────────");
+    eprintln!(" Nextest run ID 0ff3c36e-4c40-4d8f-9807-96e4f3a61d1f with nextest profile: default");
+    eprintln!("    Starting 2 tests across 1 binary");
+    eprintln!("        PASS [   0.004s] (1/2) fixture target");
+    eprintln!("        PASS [   0.004s] (2/2) fixture other");
+    eprintln!("────────────");
+    eprintln!("     Summary [   0.010s] 2 tests run: 2 passed, 0 skipped");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                fake_cargo_rs.to_str().unwrap(),
+                "-o",
+                fake_cargo_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    write_file(nx_dir, "src/lib.rs", "pub fn val() -> u8 { 1 }\n");
+    write_file(
+        nx_dir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "nextest-indented-pass-and-fail",
+                "source": "src/lib.rs",
+                "find": "pub fn val() -> u8 { 1 }",
+                "replace": "pub fn val() -> u8 { 2 /* MUTANT_TARGET_FAIL */ }",
+                "test_argv": [fake_cargo_bin.to_str().unwrap(), "+1.100.1", "nextest", "run", "--locked"],
+                "expect_test": "target"
+            }]
+        })
+        .to_string(),
+    );
+    let ok_nx = run_gates(nx_dir, ".chrono-harness/backend-gates.json", "unit-mutants")
+        .expect("real cargo-nextest indented PASS/FAIL output with (1/1) counter must pass (#68 follow-up 1)");
+    assert_eq!(ok_nx.results["unit_mutants"]["mutants_killed"], 1);
+
+    write_file(
+        nx_dir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "nextest-spoofed-captured-stdout",
+                "source": "src/lib.rs",
+                "find": "pub fn val() -> u8 { 1 }",
+                "replace": "pub fn val() -> u8 { 2 /* MUTANT_OTHER_SPOOF */ }",
+                "test_argv": [fake_cargo_bin.to_str().unwrap(), "+1.100.1", "nextest", "run", "--locked"],
+                "expect_test": "target"
+            }]
+        })
+        .to_string(),
+    );
+    let err_nx_spoof = run_gates(nx_dir, ".chrono-harness/backend-gates.json", "unit-mutants")
+        .expect_err("nextest captured stdout/stderr spoofing FAIL [ ... ] must be ignored");
+    assert!(
+        err_nx_spoof.contains("expected test \"target\" did not fail"),
+        "got: {err_nx_spoof}"
+    );
+
+    // --- Follow-up Point 2 & Point 6: `unit-mutants` accepts `#[should_panic]` tests under real `cargo test`
+    //     AND accepts exit code `0` for silent-on-pass custom `expect_failure_output` test programs! ---
+    let sp_tmp = tempfile::tempdir().unwrap();
+    let sp_dir = sp_tmp.path();
+    write_file(
+        sp_dir,
+        "Cargo.toml",
+        "[package]\nname = \"should_panic_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(
+        sp_dir,
+        "Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"should_panic_fixture\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(
+        sp_dir,
+        "src/lib.rs",
+        r#"pub fn enforce_non_zero(x: u8) {
+    if x == 0 {
+        panic!("zero refused");
+    }
+}
+
+#[test]
+#[should_panic(expected = "zero refused")]
+fn target() {
+    enforce_non_zero(0);
+}
+"#,
+    );
+    let silent_runner_dir = tempfile::tempdir().unwrap();
+    let silent_runner_rs = silent_runner_dir.path().join("silent_runner.rs");
+    let silent_runner_bin = silent_runner_dir.path().join("silent_runner");
+    fs::write(
+        &silent_runner_rs,
+        r#"fn main() {
+    let text = std::fs::read_to_string("src/lib.rs").unwrap_or_default();
+    if !text.contains("panic!(\"zero refused\")") {
+        eprintln!("CUSTOM_ERR: target did not panic");
+        std::process::exit(1);
+    }
+    // Print nothing at all when clean baseline succeeds!
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                silent_runner_rs.to_str().unwrap(),
+                "-o",
+                silent_runner_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    write_file(
+        sp_dir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [
+                {
+                    "id": "should-panic-cargo-test",
+                    "source": "src/lib.rs",
+                    "find": "panic!(\"zero refused\");",
+                    "replace": "let _ = x;",
+                    "test_argv": ["cargo", "test", "--offline", "--locked", "--manifest-path", "Cargo.toml"],
+                    "expect_test": "target"
+                },
+                {
+                    "id": "silent-custom-runner-exit-0",
+                    "source": "src/lib.rs",
+                    "find": "panic!(\"zero refused\");",
+                    "replace": "let _ = x;",
+                    "test_argv": [silent_runner_bin.to_str().unwrap()],
+                    "expect_test": "target",
+                    "expect_failure_output": "CUSTOM_ERR:"
+                }
+            ]
+        })
+        .to_string(),
+    );
+    let ok_sp = run_gates(sp_dir, ".chrono-harness/backend-gates.json", "unit-mutants").expect(
+        "#[should_panic] under cargo test and silent custom runner exiting 0 must pass (#68 follow-up 2, 6)",
+    );
+    assert_eq!(ok_sp.results["unit_mutants"]["mutants_killed"], 2);
+
+    // --- Follow-up Point 3 & Point 4: `boundary-flow` accepts references `&` and closures `|...|` inside macros,
+    //     all 6 path/method delegation forms, and all 5 callback methods (`.partition`, `.retain`, `.fold`,
+    //     `.map_while`, `.reduce`), while still rejecting clearly conflicting imports (`use crate::input::allowed`)! ---
+    let bf_tmp = tempfile::tempdir().unwrap();
+    let bdir = bf_tmp.path();
+    let sha = "d".repeat(64);
+    write_file(
+        bdir,
+        "src/policy.rs",
+        r#"vstd::prelude::verus! {
+pub struct Amount(pub u8);
+impl Amount {
+    pub fn admit(&self) -> (r: bool) ensures r == (self.0 > 0) { self.0 > 0 }
+}
+pub fn allowed(b: &bool) -> (r: bool) ensures r == *b { *b }
+pub fn add(acc: u8, x: u8) -> (r: u8) ensures true { acc.wrapping_add(x) }
+pub fn step(x: u8) -> (r: Option<u8>) ensures true { Some(x) }
+pub fn combine(a: u8, b: u8) -> (r: u8) ensures true { a.wrapping_add(b) }
+}
+"#,
+    );
+    write_file(
+        bdir,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/adapter.rs"]
+            }
+        })
+        .to_string(),
+    );
+
+    // Point 3 (all 3 macro reference/closure wrappers) + Point 4 (all 6 table rows + all 5 callbacks):
+    for (label, adapter_src) in [
+        (
+            "macro_refs_and_closures",
+            format!(
+                "// verus-boundary {sha} Reads a name.\npub fn f(x: &String) -> String {{ format!(\"{{}}\", &x[1..]) }}\n\
+                 // verus-boundary {sha} Reads a slice.\npub fn g(x: &[u8]) {{ println!(\"{{:?}}\", &x); }}\n\
+                 // verus-boundary {sha} Maps one value.\npub fn h(x: u8) -> Vec<u8> {{ vec![Some(x).map(|y| y + 1).unwrap()] }}\n"
+            ),
+        ),
+        (
+            "row1_crate_policy_allowed_via_use_crate_policy",
+            format!(
+                "use crate::policy;\n// verus-boundary {sha} Checks flag and delegates decision to crate::policy::allowed.\npub fn gate(b: &bool) -> bool {{ policy::allowed(b) }}\n"
+            ),
+        ),
+        (
+            "row2_fixture_policy_allowed_via_use_fn",
+            format!(
+                "use crate::policy::allowed;\n// verus-boundary {sha} Checks flag and delegates decision to fixture::policy::allowed.\npub fn gate(b: &bool) -> bool {{ allowed(b) }}\n"
+            ),
+        ),
+        (
+            "row3_policy_allowed_via_module_alias",
+            format!(
+                "use crate::policy as p;\n// verus-boundary {sha} Checks flag and delegates decision to policy::allowed.\npub fn gate(b: &bool) -> bool {{ p::allowed(b) }}\n"
+            ),
+        ),
+        (
+            "row4_policy_allowed_via_crate_root_reexport",
+            format!(
+                "use crate::allowed;\n// verus-boundary {sha} Checks flag and delegates decision to policy::allowed.\npub fn gate(b: &bool) -> bool {{ allowed(b) }}\n"
+            ),
+        ),
+        (
+            "row5_amount_admit_via_method_call",
+            format!(
+                "use crate::policy::Amount;\n// verus-boundary {sha} Checks amount and delegates decision to Amount::admit.\npub fn gate(a: &Amount) -> bool {{ a.admit() }}\n"
+            ),
+        ),
+        (
+            "row6_policy_amount_admit_via_ufcs",
+            format!(
+                "use crate::policy::Amount;\n// verus-boundary {sha} Checks amount and delegates decision to policy::Amount::admit.\npub fn gate(a: &Amount) -> bool {{ Amount::admit(a) }}\n"
+            ),
+        ),
+        (
+            "callbacks_partition_retain_fold_map_while_reduce",
+            format!(
+                "use crate::policy::{{allowed, add, step, combine}};\n\
+                 // verus-boundary {sha} Partitions flags by delegating callback checks to policy::allowed.\n\
+                 pub fn p1(v: Vec<bool>) -> (Vec<bool>, Vec<bool>) {{ v.into_iter().partition(allowed) }}\n\
+                 // verus-boundary {sha} Filters flags in place by delegating callback checks to policy::allowed.\n\
+                 pub fn p2(mut v: Vec<bool>) -> Vec<bool> {{ v.retain(allowed); v }}\n\
+                 // verus-boundary {sha} Folds byte items by delegating accumulation to policy::add.\n\
+                 pub fn p3(v: Vec<u8>) -> u8 {{ v.into_iter().fold(0, add) }}\n\
+                 // verus-boundary {sha} Maps byte items while valid by delegating step checks to policy::step.\n\
+                 pub fn p4(v: Vec<u8>) -> Vec<u8> {{ v.into_iter().map_while(step).collect() }}\n\
+                 // verus-boundary {sha} Reduces byte items by delegating combination to policy::combine.\n\
+                 pub fn p5(v: Vec<u8>) -> Option<u8> {{ v.into_iter().reduce(combine) }}\n"
+            ),
+        ),
+    ] {
+        write_file(bdir, "src/adapter.rs", &adapter_src);
+        run_gates(bdir, ".chrono-harness/backend-gates.json", "boundary-flow")
+            .unwrap_or_else(|e| panic!("valid boundary-flow case `{label}` was refused: {e}"));
+    }
+
+    // Negative controls: clearly different imported module or aliased module must still be refused!
+    for (neg_label, bad_src) in [
+        (
+            "imported_from_wrong_module",
+            format!(
+                "use crate::input::allowed;\n// verus-boundary {sha} Checks flag and delegates decision to policy::allowed.\npub fn gate(b: &bool) -> bool {{ allowed(b) }}\n"
+            ),
+        ),
+        (
+            "aliased_from_wrong_module",
+            format!(
+                "use crate::input as p;\n// verus-boundary {sha} Checks flag and delegates decision to policy::allowed.\npub fn gate(b: &bool) -> bool {{ p::allowed(b) }}\n"
+            ),
+        ),
+    ] {
+        write_file(bdir, "src/adapter.rs", &bad_src);
+        let neg_err = run_gates(bdir, ".chrono-harness/backend-gates.json", "boundary-flow")
+            .expect_err(&format!(
+                "conflicting module import `{neg_label}` must be refused"
+            ));
+        assert!(
+            neg_err.contains("does not call 'allowed'"),
+            "{neg_label}: {neg_err}"
+        );
+    }
+
+    // --- Follow-up Point 5: `boundaries` refuses all 3 `[patch]` TOML forms even with an empty `CARGO_HOME`
+    //     and an uncached registry dependency, and still enforces `forbidden_external_dependencies` on
+    //     same-named external registry dependencies! ---
+    let empty_cargo_home = tempfile::tempdir().unwrap();
+    let p5_tmp = tempfile::tempdir().unwrap();
+    let p5_ws = p5_tmp.path();
+    write_file(
+        p5_ws,
+        "a/Cargo.toml",
+        r#"[package]
+name = "domain"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+edge_store = "=0.1.0"
+uncached_registry_dep = "0.1.0"
+"#,
+    );
+    write_file(p5_ws, "a/src/lib.rs", "");
+    write_file(
+        p5_ws,
+        "b/Cargo.toml",
+        "[package]\nname = \"edge_store\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(p5_ws, "b/src/lib.rs", "");
+    write_file(
+        p5_ws,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundaries": {
+                "manifest_path": "Cargo.toml",
+                "packages": {
+                    "domain": { "allowed_dependencies": [] },
+                    "edge_store": { "allowed_dependencies": [] }
+                }
+            }
+        })
+        .to_string(),
+    );
+
+    for (patch_label, patch_table) in [
+        (
+            "single_quoted_inline_path",
+            "[patch.crates-io]\nedge_store = { path = 'b' }\n",
+        ),
+        (
+            "dotted_key_path",
+            "[patch.crates-io]\nedge_store.path = \"b\"\n",
+        ),
+        (
+            "top_level_patch_inline_crates_io",
+            "[patch]\ncrates-io = { edge_store = { path = \"b\" } }\n",
+        ),
+    ] {
+        write_file(
+            p5_ws,
+            "Cargo.toml",
+            &format!("[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n\n{patch_table}"),
+        );
+        let out_p5 = Command::new(bin)
+            .args([
+                "gates",
+                "boundaries",
+                "--root",
+                p5_ws.to_str().unwrap(),
+                "--config",
+                ".chrono-harness/backend-gates.json",
+            ])
+            .env("CARGO_HOME", empty_cargo_home.path())
+            .output()
+            .unwrap();
+        assert!(
+            !out_p5.status.success(),
+            "patch form `{patch_label}` with empty CARGO_HOME must be refused"
+        );
+        let stderr_p5 = String::from_utf8_lossy(&out_p5.stderr);
+        assert!(
+            stderr_p5.contains("domain -> edge_store")
+                && stderr_p5.contains("cargo metadata --offline"),
+            "{patch_label} stderr: {stderr_p5}"
+        );
+    }
+
+    // Also verify with empty `CARGO_HOME` and NO `[patch]` that an external registry dependency
+    // sharing the workspace crate name `edge_store` still triggers `forbidden_external_dependencies`!
+    write_file(
+        p5_ws,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n",
+    );
+    write_file(
+        p5_ws,
+        ".chrono-harness/backend-gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundaries": {
+                "manifest_path": "Cargo.toml",
+                "packages": {
+                    "domain": {
+                        "allowed_dependencies": ["edge_store"],
+                        "forbidden_external_dependencies": ["edge_store"]
+                    },
+                    "edge_store": { "allowed_dependencies": [] }
+                }
+            }
+        })
+        .to_string(),
+    );
+    let out_ext_forbid = Command::new(bin)
+        .args([
+            "gates",
+            "boundaries",
+            "--root",
+            p5_ws.to_str().unwrap(),
+            "--config",
+            ".chrono-harness/backend-gates.json",
+        ])
+        .env("CARGO_HOME", empty_cargo_home.path())
+        .output()
+        .unwrap();
+    assert!(
+        !out_ext_forbid.status.success(),
+        "external registry dep sharing workspace crate name must still fail forbidden_external_dependencies"
+    );
+    let stderr_ext_forbid = String::from_utf8_lossy(&out_ext_forbid.stderr);
+    assert!(
+        stderr_ext_forbid.contains("domain -> edge_store")
+            && stderr_ext_forbid.contains("forbidden_external_dependencies"),
+        "got: {stderr_ext_forbid}"
+    );
+}

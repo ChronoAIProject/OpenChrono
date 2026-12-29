@@ -287,61 +287,30 @@ pub fn is_deciding_combinator(method_name: &str) -> (deciding: bool)
         || method_name == "saturating_sub"
 }
 
-/// Classifies whether a method call (`receiver.<method>(callback)`) is a standard
-/// `Option` / `Result` / `Iterator` combinator that invokes a function-item callback
-/// argument directly (as opposed to storing or wrapping it like `Some(f)`).
-pub fn is_invoking_callback_method(method_name: &str) -> (invoking: bool)
+/// Classifies whether a function or method call (`receiver.<method>(cb)` or lowercase
+/// helper `helper(cb)`) can invoke a direct function-item callback argument, as opposed
+/// to tuple-struct / enum-variant constructors (`Some(cb)`, `Ok(cb)`) or value wrappers
+/// (`Box::new(cb)`, `From::from(cb)`, `drop(cb)`, `forget(cb)`).
+pub fn is_callback_carrier_call(
+    is_method: bool,
+    starts_with_lower: bool,
+    callee_name: &str,
+) -> (invoking: bool)
     ensures
         invoking
-            == (method_name@ == "map"@
-                || method_name@ == "map_or"@
-                || method_name@ == "map_or_else"@
-                || method_name@ == "map_err"@
-                || method_name@ == "and_then"@
-                || method_name@ == "or_else"@
-                || method_name@ == "unwrap_or_else"@
-                || method_name@ == "ok_or_else"@
-                || method_name@ == "filter"@
-                || method_name@ == "filter_map"@
-                || method_name@ == "flat_map"@
-                || method_name@ == "find"@
-                || method_name@ == "find_map"@
-                || method_name@ == "any"@
-                || method_name@ == "all"@
-                || method_name@ == "position"@
-                || method_name@ == "rposition"@
-                || method_name@ == "take_while"@
-                || method_name@ == "skip_while"@
-                || method_name@ == "is_some_and"@
-                || method_name@ == "is_none_or"@
-                || method_name@ == "is_ok_and"@
-                || method_name@ == "is_err_and"@
-                || method_name@ == "inspect"@),
+            == (is_method
+                || (starts_with_lower
+                    && callee_name@ != "new"@
+                    && callee_name@ != "from"@
+                    && callee_name@ != "drop"@
+                    && callee_name@ != "forget"@)),
 {
-    method_name == "map"
-        || method_name == "map_or"
-        || method_name == "map_or_else"
-        || method_name == "map_err"
-        || method_name == "and_then"
-        || method_name == "or_else"
-        || method_name == "unwrap_or_else"
-        || method_name == "ok_or_else"
-        || method_name == "filter"
-        || method_name == "filter_map"
-        || method_name == "flat_map"
-        || method_name == "find"
-        || method_name == "find_map"
-        || method_name == "any"
-        || method_name == "all"
-        || method_name == "position"
-        || method_name == "rposition"
-        || method_name == "take_while"
-        || method_name == "skip_while"
-        || method_name == "is_some_and"
-        || method_name == "is_none_or"
-        || method_name == "is_ok_and"
-        || method_name == "is_err_and"
-        || method_name == "inspect"
+    is_method
+        || (starts_with_lower
+            && callee_name != "new"
+            && callee_name != "from"
+            && callee_name != "drop"
+            && callee_name != "forget")
 }
 
 } // verus!

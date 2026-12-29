@@ -2583,9 +2583,12 @@ fn every_extracted_fact_in_rehearse_kit_and_verus_is_enforced_issue_34() {
         ("ready_status_bad", "did not report readiness"),
         ("account_cannot_deploy", "failed contract verification"),
         ("account_is_admin", "failed contract verification"),
+        ("account_subject_missing", "failed contract verification"),
+        ("account_subject_blank", "failed contract verification"),
         ("missing_wrong_error", "failed contract verification"),
         ("created_gen_bad", "failed contract verification"),
         ("created_owner_missing", "failed contract verification"),
+        ("created_owner_bad", "failed contract verification"),
         ("owner_missing_in_both", "failed contract verification"),
         ("owner_blank_in_both", "failed contract verification"),
         ("owner_wrong_org_in_both", "failed contract verification"),
@@ -2624,7 +2627,11 @@ fn every_extracted_fact_in_rehearse_kit_and_verus_is_enforced_issue_34() {
         );
         if matches!(
             cmode,
-            "account_cannot_deploy" | "account_is_admin" | "missing_wrong_error"
+            "account_cannot_deploy"
+                | "account_is_admin"
+                | "account_subject_missing"
+                | "account_subject_blank"
+                | "missing_wrong_error"
         ) {
             assert!(
                 !state_dir.join("put_seen").exists() && !state_dir.join("patch_seen").exists(),

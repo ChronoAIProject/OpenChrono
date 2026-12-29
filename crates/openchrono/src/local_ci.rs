@@ -1674,7 +1674,7 @@ fn extract_optional_base_arg(rest: &[String]) -> Option<&str> {
     base
 }
 
-// verus-boundary 365e83d7ae0b41e7bd1c7ff0973ca79beca378d8a220b04d6410acfd45b8d822 Checks whether `--base` registered a verifier and requires `.agents/skills/verify/verify` to be committed cleanly in `HEAD` via verified_receipts::admit_driver_passthrough before legacy passthrough.
+// verus-boundary 1906965e2f72d92334ea59235cf4a65e8dc613d2e0e5f2df95c252fcefb6341d Checks whether `--base` registered a verifier and requires `.agents/skills/verify/verify` to exist in `HEAD` via verified_receipts::admit_driver_passthrough before legacy passthrough.
 fn verify_driver_passthrough_migration(root: &Path, rest: &[String]) -> Result<(), Stopped> {
     let Some(base_rev) = extract_optional_base_arg(rest) else {
         return Ok(());
@@ -1698,19 +1698,7 @@ fn verify_driver_passthrough_migration(root: &Path, rest: &[String]) -> Result<(
     let base_had_verifier = !prior.is_empty();
     let driver_in_head = run_git_query(root, &["ls-tree", "--name-only", "HEAD", "--", DRIVER])?
         .is_some_and(|s| s.lines().any(|l| l == DRIVER));
-    let driver_clean_in_head = driver_in_head
-        && run_git_query(
-            root,
-            &[
-                "status",
-                "--porcelain=v1",
-                "--untracked-files=all",
-                "--",
-                DRIVER,
-            ],
-        )?
-        .is_some_and(|s| s.is_empty());
-    if !admit_driver_passthrough(base_had_verifier, driver_clean_in_head) {
+    if !admit_driver_passthrough(base_had_verifier, driver_in_head) {
         return Err(Stopped(
             "The comparison base had a verifier. Register its replacement before running checks."
                 .to_owned(),

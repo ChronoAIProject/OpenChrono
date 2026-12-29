@@ -3622,6 +3622,58 @@ fn leftover_gitignored_legacy_driver_and_merge_conflict_give_right_refusals_issu
         String::from_utf8_lossy(&ok_migrated.stderr)
     );
 
+    // Reopened #69 Point B: When `.agents/skills/verify/verify` IS in `HEAD` (and in `HEAD^`),
+    // editing it on disk without committing MUST still run the edited driver with `--base HEAD^`
+    // instead of claiming the verifier was removed!
+    git_in(
+        &root,
+        &[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "Second commit with driver in both base and HEAD",
+        ],
+    );
+    // Modify the tracked driver binary in-place (append a trailing byte so `git status` shows `M`,
+    // and change its stand-in exit code to `3` so we prove the edited driver actually ran!).
+    let mut edited_driver_bytes = fs::read(&driver).unwrap();
+    edited_driver_bytes.push(0);
+    fs::write(&driver, edited_driver_bytes).unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut drv_cfg = driver.as_os_str().to_os_string();
+    drv_cfg.push(".standin.json");
+    fs::write(
+        PathBuf::from(drv_cfg),
+        serde_json::to_vec(&json!({
+            "kind": "verify_passthrough",
+            "exit_code": 3
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !git_in(&root, &["status", "--porcelain=v1", "--", DRIVER]).is_empty(),
+        "driver must be dirty in working tree"
+    );
+    let edited_out = Command::new(&bin)
+        .args(["check", "--base", "HEAD^"])
+        .current_dir(&root)
+        .env_remove("OPENCHRONO_PROJECT_DISPATCH")
+        .output()
+        .unwrap();
+    assert_eq!(
+        edited_out.status.code(),
+        Some(3),
+        "edited driver present in HEAD must execute with --base HEAD^: {}",
+        String::from_utf8_lossy(&edited_out.stderr)
+    );
+
     // --- Point 2: Unresolved merge conflict (`git ls-files -v` tag `M`) reports a dirty candidate
     //     rather than `assume-unchanged or skip-worktree index flags`! ---
     let mrepo = tempfile::tempdir().unwrap();

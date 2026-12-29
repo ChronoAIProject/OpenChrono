@@ -449,10 +449,13 @@ fn local_check_receipt_adjudication_distinguishes_passed_unverified_and_failed()
         true, false
     ));
     assert!(openchrono::verified_receipts::admit_rehearsal_pre_write(
-        true, true, true
+        true, true, true, true
     ));
     assert!(!openchrono::verified_receipts::admit_rehearsal_pre_write(
-        true, true, false
+        true, true, false, true
+    ));
+    assert!(!openchrono::verified_receipts::admit_rehearsal_pre_write(
+        true, true, true, false
     ));
 
     let clean_pre = HarnessPreflightFacts {

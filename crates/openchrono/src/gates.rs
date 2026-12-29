@@ -1332,11 +1332,14 @@ fn part_has_ident_word_and_matches(part: &str, expect_test: &str) -> (bool, bool
     (has_ident_word, matched)
 }
 
-// verus-boundary 56726180c06abb8db7cc2646226c7979035de667cafec569dcf5370c998ee696 mechanical: scans a custom test-runner failure line for `pattern`, computes the left and right single-`:` colon bounds around `pattern`, and checks the complete contiguous line slice between those bounds (including `pattern`) for a Rust path token matching `expect_test`.
+// verus-boundary 1a968ffffdf8f57c1d4318607bc52c66d90d674985c3fae2e8a12a5ff2b2592e mechanical: scans a custom test-runner failure line for `pattern`, checks TAP `not ok` titles first, computes the left and right single-`:` colon bounds around `pattern`, and checks the complete contiguous line slice between those bounds (including `pattern`) for a Rust path token matching `expect_test`.
 fn custom_line_mentions_test_name(line: &str, pattern: &str, expect_test: &str) -> bool {
     let Some(pat_idx) = line.find(pattern) else {
         return false;
     };
+    if tap_failure_title(line) == Some(expect_test.trim()) {
+        return true;
+    }
     let pat_end = pat_idx + pattern.len();
     let before_trimmed = line[..pat_idx].trim_end();
     let before_no_colon = if before_trimmed.ends_with(':') && !before_trimmed.ends_with("::") {
@@ -1365,6 +1368,16 @@ fn custom_line_mentions_test_name(line: &str, pattern: &str, expect_test: &str) 
     };
     let (_, matched) = part_has_ident_word_and_matches(&line[left_bound..right_bound], expect_test);
     matched
+}
+
+// verus-boundary 7681011f159836fe7032efc373d3422e47b230460ecbcf70276808085660af22 mechanical: reads the complete test title of a TAP line `not ok [number] [- ]<title>[ # directive]`.
+fn tap_failure_title(line: &str) -> Option<&str> {
+    let rest = line.trim().strip_prefix("not ok ")?.trim_start();
+    let rest = rest
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .trim_start();
+    let rest = rest.strip_prefix("- ").unwrap_or(rest);
+    Some(rest.split(" # ").next().unwrap_or(rest).trim())
 }
 
 #[derive(Default)]
@@ -1756,7 +1769,7 @@ fn parse_cargo_test_run(stdout: &str, stderr: &str) -> ParsedCargoTestRun {
     out
 }
 
-// verus-boundary 203c06cdd44a07e522f0b27c87c558939827b10fb3a57c9f1753e6310b5103d2 mechanical: normalizes Cargo test arguments so baseline `cargo test` runs strip `--quiet`/`-q` and `cargo nextest` runs normalize `--color` to `never`, mutant `--failure-output` to `never`, and `--status-level` below `pass` to `pass`.
+// verus-boundary bd7b10a9aedd57806a45a063aa86b5050e3fa28e5340b4460f09bc9ef2fdfb6e mechanical: normalizes Cargo test arguments so baseline `cargo test` runs strip `--quiet`/`-q` and `cargo nextest` runs normalize `--color` and `--success-output` to `never`, mutant `--failure-output` to `never`, and `--status-level` below `pass` to `pass`.
 fn normalize_cargo_mutant_argv(argv: &[String], for_baseline: bool) -> Vec<String> {
     let is_nextest = argv.iter().skip(1).any(|a| a == "nextest");
     if !is_nextest {
@@ -1790,7 +1803,10 @@ fn normalize_cargo_mutant_argv(argv: &[String], for_baseline: bool) -> Vec<Strin
             continue;
         }
         if !after_double_dash {
-            if a == "--color" || (!for_baseline && a == "--failure-output") {
+            if a == "--color"
+                || a == "--success-output"
+                || (!for_baseline && a == "--failure-output")
+            {
                 out.push(a.clone());
                 if argv.get(i + 1).is_some() {
                     out.push("never".to_owned());
@@ -1800,6 +1816,11 @@ fn normalize_cargo_mutant_argv(argv: &[String], for_baseline: bool) -> Vec<Strin
             }
             if a.starts_with("--color=") {
                 out.push("--color=never".to_owned());
+                i += 1;
+                continue;
+            }
+            if a.starts_with("--success-output=") {
+                out.push("--success-output=never".to_owned());
                 i += 1;
                 continue;
             }
@@ -1918,7 +1939,7 @@ fn inspect_mutant_test_output(
     }
 }
 
-// verus-boundary 621103ebd72f27943fd9a725a2221d5452f00f1185f1e7df9cd341e60665a572 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary 3a0e0afffa5d52f310a39eda76f1ffee13bddbb59e1fc801a8b9f63dd8ccc711 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -2084,14 +2105,17 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
                 .map_err(|e| format!("Failed creating mutant build dir: {e}"))?;
             let mutant_target_str = mutant_target.to_string_lossy().into_owned();
             let mutant_build_str = mutant_build.to_string_lossy().into_owned();
-            let mutant_env = [
+            let mut mutant_env = vec![
                 ("CARGO_TARGET_DIR", mutant_target_str.as_str()),
                 ("CARGO_BUILD_BUILD_DIR", mutant_build_str.as_str()),
                 ("NEXTEST_STATUS_LEVEL", "pass"),
                 ("NEXTEST_SUCCESS_OUTPUT", "never"),
-                ("NEXTEST_FAILURE_OUTPUT", "never"),
                 ("NEXTEST_FINAL_STATUS_LEVEL", "fail"),
             ];
+            if is_cargo {
+                // A custom runner may need the captured output for `expect_failure_output`.
+                mutant_env.push(("NEXTEST_FAILURE_OUTPUT", "never"));
+            }
 
             let custom_pat = item
                 .expect_failure_output

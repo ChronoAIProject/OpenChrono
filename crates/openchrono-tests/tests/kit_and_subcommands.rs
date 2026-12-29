@@ -6,9 +6,9 @@ use openchrono::ci_cmd::{
 };
 use openchrono::kit::{
     FORBIDDEN_HOST_PATHS, GUIDELINES, SKILLS, check_checkout, export_plugin,
-    format_third_party_licenses_markdown, load_plugin_sources, parse_zip_archive,
-    resolve_locked_third_party_licenses, validate_plugin, verify_checkout_licenses,
-    verify_third_party_licenses_markdown,
+    extract_documented_proven_functions, format_third_party_licenses_markdown, heading_anchor,
+    load_plugin_sources, parse_zip_archive, resolve_locked_third_party_licenses, validate_plugin,
+    verify_checkout_licenses, verify_third_party_licenses_markdown,
 };
 use openchrono::local_ci::sha256_hex;
 use openchrono::rehearse::{
@@ -883,7 +883,17 @@ fn install_standin(dst: &Path, cfg: Value) {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).unwrap();
     }
-    fs::copy(env!("CARGO_BIN_EXE_test_standin"), dst).unwrap();
+    let _ = fs::remove_file(dst);
+    let src_exe = env!("CARGO_BIN_EXE_test_standin");
+    if fs::hard_link(src_exe, dst).is_err() {
+        assert!(
+            Command::new("cp")
+                .args([src_exe, dst.to_str().unwrap()])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     fs::set_permissions(dst, fs::Permissions::from_mode(0o755)).unwrap();
     let mut cfg_os = dst.as_os_str().to_os_string();
     cfg_os.push(".standin.json");
@@ -4723,5 +4733,98 @@ fn issue_102_landed_check_inspects_every_matching_pr_in_both_orders() {
         sub_dispatches.contains("--ref main")
             && sub_dispatches.contains(&format!("candidate={merge_main_sha}")),
         "subprocess landed-check must still dispatch main before exiting 1, got: {sub_dispatches}"
+    );
+}
+
+#[test]
+fn issue_120_kit_multiline_proven_fn_lists_and_linked_heading_anchors() {
+    let ws = workspace_root();
+
+    // --- Point 8: A single line break between documented Verus-proved function names MUST continue
+    //     extracting the list, while an empty line (paragraph boundary) MUST stop extraction! ---
+    for multiline_sample in [
+        "Verus-proved predicates: `admit_harness_report` and\n`admit_harness_reprot`.",
+        "Verus-proved predicates:\n`admit_harness_report`,\n`admit_harness_reprot`.",
+        "Verus-proved predicates: `admit_harness_report` or\n`admit_harness_reprot`.",
+        "Verus-proved predicates: `admit_harness_report` /\n`admit_harness_reprot`.",
+    ] {
+        let extracted: Vec<String> = extract_documented_proven_functions(multiline_sample)
+            .into_iter()
+            .map(|(_, short)| short)
+            .collect();
+        assert_eq!(
+            extracted,
+            vec![
+                "admit_harness_report".to_owned(),
+                "admit_harness_reprot".to_owned()
+            ],
+            "single line break must not cut off documented proven-function list (#120 point 8): {multiline_sample:?}"
+        );
+    }
+
+    // Empty line (paragraph break) MUST stop extraction before unrelated backticked code in the next paragraph:
+    let para_break = "Verus-proved predicates: `admit_harness_report`\n\n`unrelated_next_paragraph_ident` runs later.";
+    let extracted_para: Vec<String> = extract_documented_proven_functions(para_break)
+        .into_iter()
+        .map(|(_, short)| short)
+        .collect();
+    assert_eq!(extracted_para, vec!["admit_harness_report".to_owned()]);
+
+    // End-to-end `check_checkout` verification for Point 8 (`admit_harness_reprot` after a line break MUST be refused)
+    // and Point 9 (`## See [Verify](../SKILL.md)` anchor is `#see-verify`, NOT `#see-verifyskillmd`):
+    assert_eq!(heading_anchor("See [Verify](../SKILL.md)"), "see-verify");
+    assert_eq!(
+        heading_anchor("See [Verify](../SKILL.md) and [CI](../../guidelines/chrono-harness-ci.md)"),
+        "see-verify-and-ci"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let clone_dir = tmp.path().join("kit120");
+    openchrono::gates::copy_workspace(&ws, &clone_dir).unwrap();
+
+    let local_ci_path = clone_dir.join("skills/verify/references/local-ci.md");
+    let orig_local_ci = fs::read_to_string(&local_ci_path).unwrap();
+
+    // 8b. Typo `admit_harness_reprot` after `and\n` in a plugin skill reference MUST fail `check_checkout`:
+    fs::write(
+        &local_ci_path,
+        format!(
+            "{orig_local_ci}\nVerus-proved predicates: `admit_harness_report` and\n`admit_harness_reprot`.\n"
+        ),
+    )
+    .unwrap();
+    let err_p8 = check_checkout(&clone_dir).expect_err(
+        "misspelled proven function after a line break must fail kit check (#120 point 8)",
+    );
+    assert!(
+        err_p8.contains("admit_harness_reprot"),
+        "expected misspelled name in error, got: {err_p8}"
+    );
+
+    // 9a. Heading `## See [Verify](../SKILL.md)` linked via `#see-verify` MUST pass `check_checkout`:
+    fs::write(
+        &local_ci_path,
+        format!(
+            "{orig_local_ci}\n## See [Verify](../SKILL.md)\n\nJump to [section](#see-verify).\n"
+        ),
+    )
+    .unwrap();
+    check_checkout(&clone_dir)
+        .expect("heading with Markdown link must match `#see-verify` anchor (#120 point 9)");
+
+    // 9b. Linking to `#see-verifyskillmd` for `## See [Verify](../SKILL.md)` MUST fail `check_checkout`:
+    fs::write(
+        &local_ci_path,
+        format!(
+            "{orig_local_ci}\n## See [Verify](../SKILL.md)\n\nJump to [broken](#see-verifyskillmd).\n"
+        ),
+    )
+    .unwrap();
+    let err_p9 = check_checkout(&clone_dir).expect_err(
+        "`#see-verifyskillmd` including the link target must be rejected (#120 point 9)",
+    );
+    assert!(
+        err_p9.contains("#see-verifyskillmd"),
+        "expected broken anchor `#see-verifyskillmd` error, got: {err_p9}"
     );
 }

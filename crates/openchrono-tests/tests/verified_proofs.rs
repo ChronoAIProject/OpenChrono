@@ -34,7 +34,7 @@ use openchrono::verified_receipts::{
 };
 use openchrono::verified_selection::{
     decide_boundary_flow_coverage, decide_boundary_function, decide_gate_coverage,
-    is_deciding_combinator,
+    is_deciding_combinator, is_deciding_without_arguments,
 };
 use std::process::Command;
 
@@ -224,6 +224,17 @@ fn selection_and_boundary_decisions_reject_empty_checks_unlisted_files_and_unexp
         "pop_front_if",
         "pop_back_if",
         "next_if",
+        "rfind",
+        "partition_point",
+        "map_while",
+        "min_by",
+        "min_by_key",
+        "max_by",
+        "max_by_key",
+        "dedup_by",
+        "dedup_by_key",
+        "binary_search_by",
+        "binary_search_by_key",
     ] {
         assert!(
             is_deciding_combinator(method),
@@ -231,6 +242,19 @@ fn selection_and_boundary_decisions_reject_empty_checks_unlisted_files_and_unexp
         );
     }
     assert!(!is_deciding_combinator("push"));
+
+    for zero_arg_deciding in ["min", "max", "unwrap_or_default"] {
+        assert!(
+            is_deciding_without_arguments(zero_arg_deciding),
+            "{zero_arg_deciding} must count as deciding without arguments"
+        );
+    }
+    for zero_arg_getter in ["partition", "position", "filter", "find", "push"] {
+        assert!(
+            !is_deciding_without_arguments(zero_arg_getter),
+            "{zero_arg_getter} without arguments must be treated as a getter"
+        );
+    }
 }
 
 #[test]

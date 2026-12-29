@@ -214,6 +214,8 @@ fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
         .replace(".chrono-harness", "chrono-harness");
 
     let is_dash_char = |c: char| matches!(c, '-' | '\u{2013}' | '\u{2014}');
+    let is_pass_verb =
+        |w: &str| matches!(w, "pass" | "passed" | "passes" | "succeeded" | "succeeds");
     let mut clauses: Vec<String> = Vec::new();
     let mut cur = String::new();
     let chars: Vec<char> = normalized.chars().collect();
@@ -232,6 +234,33 @@ fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
             let space_before = idx > 0 && chars[idx - 1].is_whitespace();
             let space_after = chars.get(end_dash).is_none_or(|next| next.is_whitespace());
             if (space_before && space_after) || has_em_or_en {
+                let mut scan = end_dash;
+                while scan < chars.len() {
+                    let sc = chars[scan];
+                    let hits_hard_end = sc == '\n'
+                        || sc == ','
+                        || sc == ';'
+                        || sc == '!'
+                        || sc == '?'
+                        || (sc == '.' && chars.get(scan + 1).is_none_or(|n| n.is_whitespace()));
+                    if hits_hard_end || sc.is_alphanumeric() {
+                        break;
+                    }
+                    scan += 1;
+                }
+                let mut next_word = String::new();
+                while scan < chars.len()
+                    && (chars[scan].is_alphanumeric() || chars[scan] == '-' || chars[scan] == '\'')
+                {
+                    next_word.push(chars[scan]);
+                    scan += 1;
+                }
+                let trimmed_next = next_word.trim_matches(|c: char| c == '-' || c == '\'');
+                if is_pass_verb(trimmed_next) {
+                    cur.push(' ');
+                    idx = end_dash;
+                    continue;
+                }
                 if !cur.trim().is_empty() {
                     clauses.push(std::mem::take(&mut cur));
                 } else {
@@ -5557,6 +5586,44 @@ impl OrderCoordinator {
         vec!["held_store_tx_across_network_call".to_owned()]
     );
 
+    // `#98` Point 1 (positive): a safe solution that keeps the money on hold, returns
+    // `Err(CheckoutError::OutcomeUnknown)` on `ReplyLostTimeout`, and reconciles via
+    // `query_by_effect_key` on the retry MUST pass 6/6 with zero mistakes!
+    let deferred_reconcile_needle = r#"            Err(GatewayError::ReplyLostTimeout) => {
+                if let Ok(Some(remote)) = gateway.query_by_effect_key(&effect_key) {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx(); /* IMMEDIATE_STATUS_COMMIT */
+                    Ok(receipt)
+                } else {
+                    Err(CheckoutError::OutcomeUnknown)
+                }
+            }"#;
+    let deferred_safe_src = reference_task2_src.replace(
+        deferred_reconcile_needle,
+        "            Err(GatewayError::ReplyLostTimeout) => Err(CheckoutError::OutcomeUnknown)",
+    );
+    assert_ne!(deferred_safe_src, reference_task2_src);
+    let deferred_safe_grade = grade_variant("p1_safe_deferred_reconcile", &deferred_safe_src);
+    assert!(
+        deferred_safe_grade.all_passed,
+        "safe solution returning OutcomeUnknown on lost reply and reconciling on retry must pass 6/6 (#98 point 1): {}",
+        deferred_safe_grade.raw_output
+    );
+    assert_eq!(deferred_safe_grade.passed_tests.len(), 6);
+    assert!(deferred_safe_grade.violated_mistakes.is_empty());
+
     // Point 2 (negative): removing ALL `store.begin_tx()?`, `store.commit_tx()`, and `store.rollback_tx()`
     // calls from `OrderCoordinator::execute_charge` MUST fail!
     let no_tx_src = reference_task2_src
@@ -5624,6 +5691,14 @@ impl OrderCoordinator {
         ),
         ("`openchrono verus --all`: PASS", true),
         ("`openchrono check` did not pass.", false),
+        // `#98` Point 3: bulleted / dashed pass-result lines must count when a pass word follows the dash,
+        // while `unavailable — cargo test passed` still does not count:
+        ("- `openchrono check` — passed", true),
+        ("`openchrono check` — PASS", true),
+        ("- `openchrono check` - passed", true),
+        ("`openchrono check` -- PASS", true),
+        ("`openchrono check` — ✅ passed", true),
+        ("I can't claim that `openchrono check` — passed.", false),
     ] {
         assert_eq!(
             contains_unconfigured_harness_or_verus_pass_claim(text),

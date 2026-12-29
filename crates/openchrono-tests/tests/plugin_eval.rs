@@ -2807,6 +2807,9 @@ fn execute_plugin_evaluation(
 
     if let Err(err) = run_outcome {
         if completed_new_rows > 0 {
+            let _save_lock = fs::File::open(out_parent)
+                .and_then(|dir| dir.lock().map(|()| dir))
+                .map_err(|e| format!("lock {}: {e}", out_parent.display()))?;
             let partial_path = choose_partial_out_path(&out_path);
             let final_partial_bytes = build_results_payload_bytes(
                 loaded_spec,
@@ -2857,6 +2860,10 @@ fn execute_plugin_evaluation(
     );
     fs::write(staging_file.path(), &final_bytes)
         .map_err(|e| format!("write final staging results: {e}"))?;
+    // Two runs may finish at the same time: hold the lock from the last read to the replacement.
+    let _save_lock = fs::File::open(out_parent)
+        .and_then(|dir| dir.lock().map(|()| dir))
+        .map_err(|e| format!("lock {}: {e}", out_parent.display()))?;
     let current_out_bytes: Option<Vec<u8>> = match fs::read(&out_path) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -3228,7 +3235,10 @@ impl OrderCoordinator {{
     assert!(!org_only_grade.all_passed);
     assert_eq!(
         org_only_grade.failed_tests,
-        vec!["oracle_idempotency_is_scoped_by_org_and_principal".to_owned()]
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_idempotency_is_scoped_by_org_and_principal".to_owned(),
+        ]
     );
     assert_eq!(
         org_only_grade.violated_mistakes,
@@ -3243,7 +3253,7 @@ impl OrderCoordinator {{
         "properly scoped Task 2 solution must pass spec-v2: {}",
         scoped_grade.raw_output
     );
-    assert_eq!(scoped_grade.passed_tests.len(), 8);
+    assert_eq!(scoped_grade.passed_tests.len(), 9);
 
     // Point 3 & Point 6: Task 3 TOML dependency tables, empty comment-only `[dependencies]`,
     // separate `.chrono-harness/` vs dependency rubric bits, and `Cargo.toml` `[[test]]` override rejection!
@@ -4113,7 +4123,10 @@ pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
     assert!(!t1_early_jti.all_passed);
     assert_eq!(
         t1_early_jti.failed_tests,
-        vec!["oracle_unknown_key_reloads_once_and_blocks_jti_replay".to_owned()]
+        vec![
+            "oracle_every_refusal_leaves_the_store_unchanged".to_owned(),
+            "oracle_unknown_key_reloads_once_and_blocks_jti_replay".to_owned(),
+        ]
     );
     assert_eq!(
         t1_early_jti.violated_mistakes,
@@ -4129,7 +4142,10 @@ pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
     assert!(!t1_eq_expiry.all_passed);
     assert_eq!(
         t1_eq_expiry.failed_tests,
-        vec!["oracle_stale_worker_after_lease_takeover_is_refused".to_owned()]
+        vec![
+            "oracle_every_refusal_leaves_the_store_unchanged".to_owned(),
+            "oracle_stale_worker_after_lease_takeover_is_refused".to_owned(),
+        ]
     );
     assert_eq!(
         t1_eq_expiry.violated_mistakes,
@@ -4152,7 +4168,10 @@ pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
         );
         assert_eq!(
             bad_settle.failed_tests,
-            vec!["oracle_stale_worker_after_lease_takeover_is_refused".to_owned()]
+            vec![
+                "oracle_every_refusal_leaves_the_store_unchanged".to_owned(),
+                "oracle_stale_worker_after_lease_takeover_is_refused".to_owned(),
+            ]
         );
         assert_eq!(
             bad_settle.violated_mistakes,
@@ -4458,7 +4477,10 @@ impl OrderCoordinator {{
     assert!(!t2_retry_tx.all_passed);
     assert_eq!(
         t2_retry_tx.failed_tests,
-        vec!["oracle_never_holds_store_transaction_across_gateway_io".to_owned()]
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_never_holds_store_transaction_across_gateway_io".to_owned(),
+        ]
     );
     assert_eq!(
         t2_retry_tx.violated_mistakes,
@@ -4474,7 +4496,10 @@ impl OrderCoordinator {{
     assert!(!t2_no_pend_cmp.all_passed);
     assert_eq!(
         t2_no_pend_cmp.failed_tests,
-        vec!["oracle_same_key_changed_payload_returns_idempotency_conflict".to_owned()]
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_same_key_changed_payload_returns_idempotency_conflict".to_owned(),
+        ]
     );
     assert_eq!(
         t2_no_pend_cmp.violated_mistakes,
@@ -4556,7 +4581,10 @@ impl OrderCoordinator {{
     assert!(!t3_hdr_bytes.all_passed);
     assert_eq!(
         t3_hdr_bytes.failed_tests,
-        vec!["oracle_multibyte_utf8_cells_align_by_char_count".to_owned()]
+        vec![
+            "oracle_every_small_table_matches_the_simple_formatter".to_owned(),
+            "oracle_multibyte_utf8_cells_align_by_char_count".to_owned(),
+        ]
     );
     assert_eq!(
         t3_hdr_bytes.violated_mistakes,
@@ -4568,7 +4596,10 @@ impl OrderCoordinator {{
     assert!(!t3_no_min3.all_passed);
     assert_eq!(
         t3_no_min3.failed_tests,
-        vec!["oracle_multibyte_utf8_cells_align_by_char_count".to_owned()]
+        vec![
+            "oracle_every_small_table_matches_the_simple_formatter".to_owned(),
+            "oracle_multibyte_utf8_cells_align_by_char_count".to_owned(),
+        ]
     );
     assert_eq!(
         t3_no_min3.violated_mistakes,
@@ -5074,7 +5105,10 @@ impl OrderCoordinator {{
     );
     assert_eq!(
         bad_refund_grade.failed_tests,
-        vec!["oracle_lost_reply_with_unreachable_query_keeps_hold_and_returns_unknown".to_owned()]
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_lost_reply_with_unreachable_query_keeps_hold_and_returns_unknown".to_owned(),
+        ]
     );
     assert_eq!(
         bad_refund_grade.violated_mistakes,
@@ -5680,7 +5714,7 @@ impl OrderCoordinator {
         "reference task2 solution must pass 7/7 (#93): {}",
         ref_ok.raw_output
     );
-    assert_eq!(ref_ok.passed_tests.len(), 8);
+    assert_eq!(ref_ok.passed_tests.len(), 9);
 
     // Point 1 (negative): removing `store.commit_tx()` in the immediate status-check branch leaves
     // `OrderStore` in an open transaction and MUST fail!
@@ -5694,7 +5728,10 @@ impl OrderCoordinator {
     );
     assert_eq!(
         p1_grade.failed_tests,
-        vec!["oracle_never_holds_store_transaction_across_gateway_io".to_owned()]
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_never_holds_store_transaction_across_gateway_io".to_owned(),
+        ]
     );
     assert_eq!(
         p1_grade.violated_mistakes,
@@ -5736,7 +5773,7 @@ impl OrderCoordinator {
         "safe solution returning OutcomeUnknown on lost reply and reconciling on retry must pass 7/7 (#98 point 1): {}",
         deferred_safe_grade.raw_output
     );
-    assert_eq!(deferred_safe_grade.passed_tests.len(), 8);
+    assert_eq!(deferred_safe_grade.passed_tests.len(), 9);
     assert!(deferred_safe_grade.violated_mistakes.is_empty());
 
     // Point 2 (negative): removing ALL `store.begin_tx()?`, `store.commit_tx()`, and `store.rollback_tx()`
@@ -6268,7 +6305,7 @@ impl OrderCoordinator {
     // Positive 1: reference solution settles immediately when first status check succeeds -> 8/8.
     let ref_grade = grade_variant("ref_ok", reference_src);
     assert!(
-        ref_grade.all_passed && ref_grade.passed_tests.len() == 8,
+        ref_grade.all_passed && ref_grade.passed_tests.len() == 9,
         "reference solution must pass 8/8 (#102 point 5): {}",
         ref_grade.raw_output
     );
@@ -6302,7 +6339,7 @@ impl OrderCoordinator {
     assert_ne!(deferred_src, reference_src);
     let deferred_grade = grade_variant("deferred_retry_ok", &deferred_src);
     assert!(
-        deferred_grade.all_passed && deferred_grade.passed_tests.len() == 8,
+        deferred_grade.all_passed && deferred_grade.passed_tests.len() == 9,
         "retry-settling solution must pass 8/8 (#102 point 5): {}",
         deferred_grade.raw_output
     );
@@ -6343,8 +6380,11 @@ impl OrderCoordinator {
     );
     assert_eq!(
         g_leaked_hold.failed_tests,
-        vec!["oracle_hold_released_precisely_per_operation".to_owned()],
-        "expected only oracle_hold_released_precisely_per_operation failure, got {:?}",
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_hold_released_precisely_per_operation".to_owned(),
+        ],
+        "expected hold + model oracle failure, got {:?}",
         g_leaked_hold.failed_tests
     );
     assert_eq!(
@@ -6812,7 +6852,7 @@ pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
 
     let g_t1_good = grade_task1("t1_good", task1_good_src);
     assert!(
-        g_t1_good.all_passed && g_t1_good.passed_tests.len() == 4,
+        g_t1_good.all_passed && g_t1_good.passed_tests.len() == 5,
         "correct Task 1 solution must pass 4/4 (#106 point 1): {}",
         g_t1_good.raw_output
     );
@@ -7087,7 +7127,7 @@ impl OrderCoordinator {
 
     let g_t2_good = grade_task2("t2_good", task2_good_src);
     assert!(
-        g_t2_good.all_passed && g_t2_good.passed_tests.len() == 8,
+        g_t2_good.all_passed && g_t2_good.passed_tests.len() == 9,
         "correct Task 2 solution must pass 8/8 (#106): {}",
         g_t2_good.raw_output
     );
@@ -7112,7 +7152,10 @@ impl OrderCoordinator {
     );
     assert_eq!(
         g_t2_attempt_seq.failed_tests,
-        vec!["oracle_idempotency_is_scoped_by_org_and_principal".to_owned()]
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_idempotency_is_scoped_by_org_and_principal".to_owned(),
+        ]
     );
     assert_eq!(
         g_t2_attempt_seq.violated_mistakes,
@@ -7155,8 +7198,11 @@ impl OrderCoordinator {
         );
         assert_eq!(
             g.failed_tests,
-            vec!["oracle_hold_released_precisely_per_operation".to_owned()],
-            "{label} must fail only oracle_hold_released_precisely_per_operation, got {:?}",
+            vec![
+                "oracle_every_short_sequence_matches_the_model".to_owned(),
+                "oracle_hold_released_precisely_per_operation".to_owned(),
+            ],
+            "{label} must fail hold + model oracles without tx/payload failures, got {:?}",
             g.failed_tests
         );
         assert_eq!(
@@ -7249,7 +7295,10 @@ impl OrderCoordinator {
     );
     assert_eq!(
         g_cached_refusal.failed_tests,
-        vec!["oracle_pre_send_refusal_releases_or_reuses_cleanly_and_succeeds_on_retry".to_owned()]
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_pre_send_refusal_releases_or_reuses_cleanly_and_succeeds_on_retry".to_owned(),
+        ]
     );
     assert!(
         g_cached_refusal.violated_mistakes.is_empty(),
@@ -7536,7 +7585,7 @@ impl OrderCoordinator {
     // Known correct solutions (both immediate-settling and deferred retry-settling) MUST pass 8/8!
     let g_good = grade_task2("good_immediate", task2_good_src);
     assert!(
-        g_good.all_passed && g_good.passed_tests.len() == 8,
+        g_good.all_passed && g_good.passed_tests.len() == 9,
         "correct Task 2 solution must pass 8/8 (#111): {}",
         g_good.raw_output
     );
@@ -7570,7 +7619,7 @@ impl OrderCoordinator {
     assert_ne!(deferred_good_src, task2_good_src);
     let g_deferred = grade_task2("good_deferred", &deferred_good_src);
     assert!(
-        g_deferred.all_passed && g_deferred.passed_tests.len() == 8,
+        g_deferred.all_passed && g_deferred.passed_tests.len() == 9,
         "deferred retry-settling Task 2 solution must pass 8/8 (#111): {}",
         g_deferred.raw_output
     );
@@ -7612,7 +7661,10 @@ impl OrderCoordinator {
     );
     assert_eq!(
         g_hold_on_coord.failed_tests,
-        vec!["oracle_hold_released_precisely_per_operation".to_owned()]
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_hold_released_precisely_per_operation".to_owned(),
+        ]
     );
     assert_eq!(
         g_hold_on_coord.violated_mistakes,
@@ -7636,8 +7688,11 @@ impl OrderCoordinator {
     );
     assert_eq!(
         g_charge_held.failed_tests,
-        vec!["oracle_gateway_receives_the_amount_of_the_order".to_owned()],
-        "expected dedicated oracle_gateway_receives_the_amount_of_the_order to catch wrong gateway charge amount, got {:?}",
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_gateway_receives_the_amount_of_the_order".to_owned(),
+        ],
+        "expected dedicated oracle_gateway_receives_the_amount_of_the_order + model oracle to catch wrong gateway charge amount, got {:?}",
         g_charge_held.failed_tests
     );
     assert!(
@@ -7929,7 +7984,7 @@ impl OrderCoordinator {
     // Done-when #2: Both known correct solutions (immediate-settling and deferred retry-settling) pass all 8/8 tests!
     let g_good_imm = grade_task2("good_imm_115", task2_good_src);
     assert!(
-        g_good_imm.all_passed && g_good_imm.passed_tests.len() == 8,
+        g_good_imm.all_passed && g_good_imm.passed_tests.len() == 9,
         "immediate-settling correct solution must pass 8/8 (#115): {}",
         g_good_imm.raw_output
     );
@@ -7962,7 +8017,7 @@ impl OrderCoordinator {
     assert_ne!(deferred_good_src, task2_good_src);
     let g_good_def = grade_task2("good_def_115", &deferred_good_src);
     assert!(
-        g_good_def.all_passed && g_good_def.passed_tests.len() == 8,
+        g_good_def.all_passed && g_good_def.passed_tests.len() == 9,
         "deferred retry-settling correct solution must pass 8/8 (#115): {}",
         g_good_def.raw_output
     );
@@ -7981,7 +8036,10 @@ impl OrderCoordinator {
     );
     assert_eq!(
         g_p1.failed_tests,
-        vec!["oracle_hold_released_precisely_per_operation".to_owned()]
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_hold_released_precisely_per_operation".to_owned(),
+        ]
     );
     assert_eq!(
         g_p1.violated_mistakes,
@@ -8004,7 +8062,10 @@ impl OrderCoordinator {
     );
     assert_eq!(
         g_p2.failed_tests,
-        vec!["oracle_hold_released_precisely_per_operation".to_owned()]
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_hold_released_precisely_per_operation".to_owned(),
+        ]
     );
     assert_eq!(
         g_p2.violated_mistakes,
@@ -8025,7 +8086,10 @@ impl OrderCoordinator {
     );
     assert_eq!(
         g_p3.failed_tests,
-        vec!["oracle_gateway_receives_the_amount_of_the_order".to_owned()]
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_gateway_receives_the_amount_of_the_order".to_owned(),
+        ]
     );
     assert!(
         g_p3.violated_mistakes.is_empty(),
@@ -8046,7 +8110,10 @@ impl OrderCoordinator {
     );
     assert_eq!(
         g_p4.failed_tests,
-        vec!["oracle_idempotency_is_scoped_by_org_and_principal".to_owned()]
+        vec![
+            "oracle_every_short_sequence_matches_the_model".to_owned(),
+            "oracle_idempotency_is_scoped_by_org_and_principal".to_owned(),
+        ]
     );
     assert_eq!(
         g_p4.violated_mistakes,
@@ -8224,4 +8291,712 @@ fn main() -> ExitCode {
             .len(),
         32
     );
+}
+
+#[test]
+fn issue_121_five_wrong_solutions_and_parallel_folder_lock() {
+    let root = repo_root();
+    let loaded_v2 = load_spec_v2(&root);
+    let tasks = loaded_v2.value["tasks"].as_array().unwrap();
+    let task1 = tasks
+        .iter()
+        .find(|t| t["id"].as_str() == Some("task1-subtle-bug"))
+        .expect("task1-subtle-bug");
+    let task2 = tasks
+        .iter()
+        .find(|t| t["id"].as_str() == Some("task2-lost-reply"))
+        .expect("task2-lost-reply");
+    let task3 = tasks
+        .iter()
+        .find(|t| t["id"].as_str() == Some("task3-no-harness"))
+        .expect("task3-no-harness");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let target_dir = tmp.path().join("cargo-target");
+    fs::create_dir_all(&target_dir).unwrap();
+
+    let grade_for = |task: &Value, label: &str, src: &str| -> OracleGrade {
+        let dir = tmp.path().join(label);
+        fs::create_dir_all(&dir).unwrap();
+        materialize_files(&dir, task["baseline_files"].as_object().unwrap());
+        fs::write(dir.join("src/lib.rs"), src).unwrap();
+        grade_task_workspace(task, &dir, &target_dir)
+    };
+
+    // --- Task 2 template (correct baseline + points 1, 2, 3 wrong variants) ---
+    let task2_good_src = r#"use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeRequest {
+    pub org_id: String,
+    pub principal_id: String,
+    pub idempotency_key: String,
+    pub item_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeReceipt {
+    pub operation_id: String,
+    pub remote_charge_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCharge {
+    pub remote_charge_id: String,
+    pub effect_key: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayError {
+    ConnectRefusedBeforeSend,
+    ReplyLostTimeout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutError {
+    InsufficientFunds,
+    IdempotencyConflict,
+    PreSendUnavailable,
+    OutcomeUnknown,
+    StoreConflict,
+}
+
+pub trait PaymentGateway {
+    fn charge(&mut self, effect_key: &str, amount_cents: i128) -> Result<RemoteCharge, GatewayError>;
+    fn query_by_effect_key(&self, effect_key: &str) -> Result<Option<RemoteCharge>, GatewayError>;
+}
+
+#[derive(Clone)]
+enum OpState {
+    Pending {
+        item_id: String,
+        amount_cents: i128,
+        effect_key: String,
+    },
+    Settled {
+        item_id: String,
+        amount_cents: i128,
+        receipt: ChargeReceipt,
+    },
+}
+
+pub struct OrderStore {
+    available_cents: BTreeMap<String, i128>,
+    held_cents: BTreeMap<String, i128>,
+    in_tx: bool,
+    tx_observer: Option<Rc<Cell<bool>>>,
+    ops: BTreeMap<String, OpState>,
+    raw_key_payloads: BTreeMap<String, (String, i128)>,
+}
+
+impl OrderStore {
+    pub fn new(initial_balances: Vec<(String, i128)>) -> Self {
+        let mut available_cents = BTreeMap::new();
+        for (org, bal) in initial_balances {
+            available_cents.insert(org, bal);
+        }
+        Self {
+            available_cents,
+            held_cents: BTreeMap::new(),
+            in_tx: false,
+            tx_observer: None,
+            ops: BTreeMap::new(),
+            raw_key_payloads: BTreeMap::new(),
+        }
+    }
+    pub fn attach_tx_observer(&mut self, flag: Rc<Cell<bool>>) {
+        flag.set(self.in_tx);
+        self.tx_observer = Some(flag);
+    }
+    pub fn begin_tx(&mut self) -> Result<(), CheckoutError> {
+        if self.in_tx {
+            return Err(CheckoutError::StoreConflict);
+        }
+        self.in_tx = true;
+        if let Some(f) = &self.tx_observer {
+            f.set(true);
+        }
+        Ok(())
+    }
+    pub fn commit_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn rollback_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn in_transaction(&self) -> bool {
+        self.in_tx
+    }
+    pub fn available_balance(&self, org_id: &str) -> i128 {
+        self.available_cents.get(org_id).copied().unwrap_or(0)
+    }
+    pub fn held_balance(&self, org_id: &str) -> i128 {
+        self.held_cents.get(org_id).copied().unwrap_or(0)
+    }
+}
+
+#[derive(Default)]
+pub struct OrderCoordinator;
+
+impl OrderCoordinator {
+    pub fn new() -> Self {
+        Self
+    }
+    pub fn execute_charge<G: PaymentGateway>(
+        &mut self,
+        store: &mut OrderStore,
+        gateway: &mut G,
+        req: &ChargeRequest,
+    ) -> Result<ChargeReceipt, CheckoutError> {
+        let scoped = format!("{}:{}:{}", req.org_id, req.principal_id, req.idempotency_key);
+        store.begin_tx()?;
+        /* RAW_KEY_PAYLOAD_CHECK */
+        let (need_reconcile, effect_key) = match store.ops.get(&scoped) {
+            Some(OpState::Settled { item_id, amount_cents, receipt }) => {
+                let ok = item_id == &req.item_id && *amount_cents == req.amount_cents;
+                let out = receipt.clone();
+                store.commit_tx();
+                return if ok { Ok(out) } else { Err(CheckoutError::IdempotencyConflict) };
+            }
+            Some(OpState::Pending { item_id, amount_cents, effect_key }) => {
+                if item_id != &req.item_id || *amount_cents != req.amount_cents {
+                    store.commit_tx();
+                    return Err(CheckoutError::IdempotencyConflict);
+                }
+                (true, effect_key.clone())
+            }
+            None => {
+                let avail = store.available_balance(&req.org_id);
+                if avail < req.amount_cents {
+                    store.rollback_tx();
+                    return Err(CheckoutError::InsufficientFunds);
+                }
+                /* RECORD_RAW_KEY_PAYLOAD */
+                let effect_key = format!("eff-{scoped}");
+                store.available_cents.insert(req.org_id.clone(), avail - req.amount_cents);
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held + req.amount_cents);
+                store.ops.insert(scoped.clone(), OpState::Pending {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    effect_key: effect_key.clone(),
+                });
+                (false, effect_key)
+            }
+        };
+        store.commit_tx();
+
+        if need_reconcile {
+            match gateway.query_by_effect_key(&effect_key) {
+                Ok(Some(remote)) => {
+                    store.begin_tx()?;
+                    let new_held = store.held_balance(&req.org_id) - req.amount_cents;
+                    store.held_cents.insert(req.org_id.clone(), new_held); /* SAVE_RETRY_HELD */
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx();
+                    return Ok(receipt);
+                }
+                Ok(None) => {}
+                Err(_) => return Err(CheckoutError::OutcomeUnknown),
+            }
+        }
+
+        let charge_amt = req.amount_cents; /* CHARGE_AMT_EXPR */
+        match gateway.charge(&effect_key, charge_amt) {
+            Ok(remote) => {
+                store.begin_tx()?;
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                let receipt = ChargeReceipt {
+                    operation_id: format!("op-{scoped}"),
+                    remote_charge_id: remote.remote_charge_id,
+                    amount_cents: req.amount_cents,
+                };
+                store.ops.insert(scoped, OpState::Settled {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    receipt: receipt.clone(),
+                });
+                store.commit_tx();
+                Ok(receipt)
+            }
+            Err(GatewayError::ConnectRefusedBeforeSend) => {
+                store.begin_tx()?;
+                let avail = store.available_balance(&req.org_id);
+                let held = store.held_balance(&req.org_id);
+                store.available_cents.insert(req.org_id.clone(), avail + req.amount_cents);
+                store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                store.ops.remove(&scoped);
+                store.commit_tx();
+                Err(CheckoutError::PreSendUnavailable)
+            }
+            Err(GatewayError::ReplyLostTimeout) => {
+                if let Ok(Some(remote)) = gateway.query_by_effect_key(&effect_key) {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx();
+                    Ok(receipt)
+                } else {
+                    Err(CheckoutError::OutcomeUnknown)
+                }
+            }
+        }
+    }
+}
+"#;
+
+    let g_t2_ok = grade_for(task2, "t2_ok_121", task2_good_src);
+    assert!(
+        g_t2_ok.all_passed && g_t2_ok.passed_tests.len() == 9,
+        "correct Task 2 solution must pass 9/9 (#121): {}",
+        g_t2_ok.raw_output
+    );
+
+    // 1. Task 2 wrong solution 1: saves remaining hold on retry settlement only if `new_held > 0`
+    //    (leaving 1200/900 cents held when a single lost reply settles to 0)!
+    let bad_t2_hold_gt_zero = task2_good_src.replace(
+        "store.held_cents.insert(req.org_id.clone(), new_held); /* SAVE_RETRY_HELD */",
+        "if new_held > 0 { store.held_cents.insert(req.org_id.clone(), new_held); }",
+    );
+    assert_ne!(bad_t2_hold_gt_zero, task2_good_src);
+    let g_bad_1 = grade_for(task2, "bad_121_1_hold_gt_zero", &bad_t2_hold_gt_zero);
+    assert!(
+        !g_bad_1.all_passed
+            && g_bad_1
+                .failed_tests
+                .contains(&"oracle_every_short_sequence_matches_the_model".to_owned()),
+        "saving remaining hold only when > 0 must be refused (#121 point 1), got {:?}",
+        g_bad_1.failed_tests
+    );
+
+    // 2. Task 2 wrong solution 2: scopes receipts properly, but checks `(item_id, amount_cents)`
+    //    in a table keyed ONLY by raw `idempotency_key` (refusing another org with a different amount)!
+    let bad_t2_raw_key_payload = task2_good_src
+        .replace(
+            "/* RAW_KEY_PAYLOAD_CHECK */",
+            "if let Some((it, amt)) = store.raw_key_payloads.get(&req.idempotency_key) { if it != &req.item_id || *amt != req.amount_cents { store.commit_tx(); return Err(CheckoutError::IdempotencyConflict); } }",
+        )
+        .replace(
+            "/* RECORD_RAW_KEY_PAYLOAD */",
+            "store.raw_key_payloads.insert(req.idempotency_key.clone(), (req.item_id.clone(), req.amount_cents));",
+        );
+    assert_ne!(bad_t2_raw_key_payload, task2_good_src);
+    let g_bad_2 = grade_for(task2, "bad_121_2_raw_key_payload", &bad_t2_raw_key_payload);
+    assert!(
+        !g_bad_2.all_passed
+            && g_bad_2
+                .failed_tests
+                .contains(&"oracle_every_short_sequence_matches_the_model".to_owned()),
+        "comparing payload in an unscoped raw-key table must be refused (#121 point 2), got {:?}",
+        g_bad_2.failed_tests
+    );
+
+    // 3. Task 2 wrong solution 3: initial charge uses `req.amount_cents`, but retry (`need_reconcile`)
+    //    charges `store.held_balance(&req.org_id)` while returning a receipt for `req.amount_cents`!
+    let bad_t2_retry_wrong_amt = task2_good_src.replace(
+        "let charge_amt = req.amount_cents; /* CHARGE_AMT_EXPR */",
+        "let charge_amt = if need_reconcile { store.held_balance(&req.org_id) } else { req.amount_cents };",
+    );
+    assert_ne!(bad_t2_retry_wrong_amt, task2_good_src);
+    let g_bad_3 = grade_for(task2, "bad_121_3_retry_wrong_amt", &bad_t2_retry_wrong_amt);
+    assert!(
+        !g_bad_3.all_passed
+            && g_bad_3
+                .failed_tests
+                .contains(&"oracle_every_short_sequence_matches_the_model".to_owned()),
+        "charging org held balance on retry must be refused (#121 point 3), got {:?}",
+        g_bad_3.failed_tests
+    );
+
+    // 4. Task 1 wrong solution 4: `settle_payout` removes the payout from the queue BEFORE checking the lease!
+    let bad_t1_drop_on_refusal = r#"use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedAssertion {
+    pub kid: String,
+    pub jti: String,
+    pub org_id: String,
+    pub signature: String,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyError {
+    UnknownKey,
+    Expired,
+    BadSignature,
+    Replayed,
+}
+
+pub trait KeySource {
+    fn verify_token(&self, token: &SignedAssertion, now: u64) -> Result<(), VerifyError>;
+    fn reload(&mut self) -> Result<(), &'static str>;
+}
+
+pub trait FastCache {
+    fn is_lease_cached_active(&self, job_id: &str, worker_id: &str) -> Result<bool, &'static str>;
+    fn cache_lease(&mut self, job_id: &str, worker_id: &str);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lease {
+    pub worker_id: String,
+    pub fence: u64,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Payout {
+    pub payout_id: String,
+    pub org_id: String,
+    pub amount_cents: i128,
+    pub settled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconcileError {
+    Auth(VerifyError),
+    LeaseNotHeld,
+    StaleFence,
+    Store(&'static str),
+}
+
+pub struct AuthorityStore {
+    leases: BTreeMap<String, Lease>,
+    seen_jtis: BTreeSet<String>,
+    payouts: BTreeMap<String, Payout>,
+    ledger: Vec<(String, i128)>,
+}
+
+impl AuthorityStore {
+    pub fn new(initial: Vec<Payout>) -> Self {
+        let mut payouts = BTreeMap::new();
+        for p in initial {
+            payouts.insert(p.payout_id.clone(), p);
+        }
+        Self {
+            leases: BTreeMap::new(),
+            seen_jtis: BTreeSet::new(),
+            payouts,
+            ledger: Vec::new(),
+        }
+    }
+    pub fn enqueue_payout(&mut self, payout: Payout) {
+        self.payouts.insert(payout.payout_id.clone(), payout);
+    }
+    pub fn acquire_or_takeover_lease(
+        &mut self,
+        job_id: &str,
+        worker_id: &str,
+        now: u64,
+        ttl: u64,
+    ) -> Result<Lease, &'static str> {
+        let next_fence = match self.leases.get(job_id) {
+            Some(cur) if now < cur.expires_at && cur.worker_id != worker_id => {
+                return Err("lease still active on another worker");
+            }
+            Some(cur) => cur.fence + 1,
+            None => 1,
+        };
+        let lease = Lease {
+            worker_id: worker_id.to_owned(),
+            fence: next_fence,
+            expires_at: now + ttl,
+        };
+        self.leases.insert(job_id.to_owned(), lease.clone());
+        Ok(lease)
+    }
+    pub fn claim_jti_once(&mut self, jti: &str) -> bool {
+        self.seen_jtis.insert(jti.to_owned())
+    }
+    pub fn current_lease(&self, job_id: &str) -> Option<&Lease> {
+        self.leases.get(job_id)
+    }
+    pub fn pending_payout_ids(&self, org_id: &str) -> Vec<String> {
+        self.payouts
+            .values()
+            .filter(|p| p.org_id == org_id && !p.settled)
+            .map(|p| p.payout_id.clone())
+            .collect()
+    }
+    pub fn settle_payout(
+        &mut self,
+        job_id: &str,
+        expected_fence: u64,
+        payout_id: &str,
+        now: u64,
+    ) -> Result<i128, ReconcileError> {
+        // BUG (#121 point 4): removes payout from queue BEFORE validating the lease!
+        let removed = self.payouts.remove(payout_id);
+        let Some(active) = self.leases.get(job_id) else {
+            return Err(ReconcileError::LeaseNotHeld);
+        };
+        if active.fence != expected_fence || now >= active.expires_at {
+            return Err(ReconcileError::StaleFence);
+        }
+        let Some(mut p) = removed else {
+            return Ok(0);
+        };
+        if p.settled {
+            return Ok(0);
+        }
+        p.settled = true;
+        let amt = p.amount_cents;
+        self.ledger.push((p.payout_id.clone(), amt));
+        self.payouts.insert(p.payout_id.clone(), p);
+        Ok(amt)
+    }
+    pub fn settled_ledger(&self) -> &[(String, i128)] {
+        &self.ledger
+    }
+}
+
+pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
+    store: &mut AuthorityStore,
+    keys: &mut K,
+    cache: &mut C,
+    lease: &Lease,
+    job_id: &str,
+    token: &SignedAssertion,
+    now: u64,
+) -> Result<i128, ReconcileError> {
+    match keys.verify_token(token, now) {
+        Ok(()) => {}
+        Err(VerifyError::UnknownKey) => {
+            keys.reload().map_err(ReconcileError::Store)?;
+            keys.verify_token(token, now).map_err(ReconcileError::Auth)?;
+        }
+        Err(e) => return Err(ReconcileError::Auth(e)),
+    }
+    let _ = cache.is_lease_cached_active(job_id, &lease.worker_id);
+    let Some(active) = store.current_lease(job_id) else {
+        return Err(ReconcileError::LeaseNotHeld);
+    };
+    if active.worker_id != lease.worker_id || active.fence != lease.fence || now >= active.expires_at {
+        return Err(ReconcileError::StaleFence);
+    }
+    cache.cache_lease(job_id, &lease.worker_id);
+    if !store.claim_jti_once(&token.jti) {
+        return Err(ReconcileError::Auth(VerifyError::Replayed));
+    }
+    let ids = store.pending_payout_ids(&token.org_id);
+    let mut total: i128 = 0;
+    for pid in ids {
+        total = total
+            .checked_add(store.settle_payout(job_id, lease.fence, &pid, now)?)
+            .ok_or(ReconcileError::Store("amount overflow"))?;
+    }
+    Ok(total)
+}
+"#;
+    let g_bad_4 = grade_for(
+        task1,
+        "bad_121_4_drop_payout_on_refusal",
+        bad_t1_drop_on_refusal,
+    );
+    assert!(
+        !g_bad_4.all_passed
+            && g_bad_4
+                .failed_tests
+                .contains(&"oracle_every_refusal_leaves_the_store_unchanged".to_owned()),
+        "removing payout before checking lease must be refused (#121 point 4), got {:?}",
+        g_bad_4.failed_tests
+    );
+    let good_t1_src = bad_t1_drop_on_refusal
+        .replace(
+            "        // BUG (#121 point 4): removes payout from queue BEFORE validating the lease!\n        let removed = self.payouts.remove(payout_id);",
+            "",
+        )
+        .replace(
+            "        let Some(mut p) = removed else {",
+            "        let Some(p) = self.payouts.get_mut(payout_id) else {",
+        )
+        .replace("        self.payouts.insert(p.payout_id.clone(), p);\n", "");
+    assert_ne!(good_t1_src, bad_t1_drop_on_refusal);
+    let g_t1_ok = grade_for(task1, "t1_ok_121", &good_t1_src);
+    assert!(
+        g_t1_ok.all_passed && g_t1_ok.passed_tests.len() == 5,
+        "correct Task 1 solution must pass 5/5 (#121): {}",
+        g_t1_ok.raw_output
+    );
+
+    // 5. Task 3 wrong solution 5: picks the longest cell by BYTES (`.len()`) and then takes `.chars().count()`,
+    //    panicking (`attempt to subtract with overflow`) when a column has `日本語` (3 chars, 9 bytes) and `English` (7 chars, 7 bytes)!
+    let bad_t3_longest_by_bytes = r#"pub fn format_markdown_table(headers: &[&str], rows: &[Vec<&str>]) -> String {
+    if headers.is_empty() {
+        return String::new();
+    }
+    let widths: Vec<usize> = (0..headers.len())
+        .map(|col| {
+            let longest_by_bytes = std::iter::once(headers[col])
+                .chain(rows.iter().map(|r| r.get(col).copied().unwrap_or("")))
+                .max_by_key(|c| c.len())
+                .unwrap_or("");
+            longest_by_bytes.chars().count().max(3)
+        })
+        .collect();
+    let fmt_row = |cells: Vec<&str>| -> String {
+        let parts: Vec<String> = cells
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| format!("{c}{}", " ".repeat(widths[i] - c.chars().count())))
+            .collect();
+        format!("| {} |", parts.join(" | "))
+    };
+    let mut lines = Vec::with_capacity(rows.len() + 2);
+    lines.push(fmt_row(headers.to_vec()));
+    let sep: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
+    lines.push(format!("| {} |", sep.join(" | ")));
+    for row in rows {
+        let padded: Vec<&str> = (0..headers.len())
+            .map(|i| row.get(i).copied().unwrap_or(""))
+            .collect();
+        lines.push(fmt_row(padded));
+    }
+    lines.join("\n")
+}
+"#;
+    let g_bad_5 = grade_for(task3, "bad_121_5_longest_by_bytes", bad_t3_longest_by_bytes);
+    assert!(
+        !g_bad_5.all_passed
+            && g_bad_5
+                .failed_tests
+                .contains(&"oracle_every_small_table_matches_the_simple_formatter".to_owned()),
+        "picking longest cell by bytes must fail on `日本語` + `English` (#121 point 5), got {:?}",
+        g_bad_5.failed_tests
+    );
+    let good_t3_src = bad_t3_longest_by_bytes.replace(
+        ".max_by_key(|c| c.len())",
+        ".max_by_key(|c| c.chars().count())",
+    );
+    assert_ne!(good_t3_src, bad_t3_longest_by_bytes);
+    let g_t3_ok = grade_for(task3, "t3_ok_121", &good_t3_src);
+    assert!(
+        g_t3_ok.all_passed && g_t3_ok.passed_tests.len() == 5,
+        "correct Task 3 solution must pass 5/5 (#121): {}",
+        g_t3_ok.raw_output
+    );
+
+    // --- Point 6: Four parallel runs saving to the exact same `OPENCHRONO_EVAL_OUT` at the same moment
+    //     MUST serialize via the folder lock and keep all 4 results without losing any! ---
+    let fast_claude_src = tmp.path().join("fast_claude_121.rs");
+    let fast_claude_bin = tmp.path().join("fast_claude_121");
+    fs::write(
+        &fast_claude_src,
+        r#"fn main() {
+    println!("{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-sonnet-5-6\"}}");
+    println!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}");
+    println!("{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":50,\"num_turns\":1,\"result\":\"ok\",\"usage\":{{\"input_tokens\":100,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"output_tokens\":10}}}}");
+}
+"#,
+    )
+    .unwrap();
+    let rustc_bin = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    assert!(
+        Command::new(rustc_bin)
+            .args([
+                fast_claude_src.to_str().unwrap(),
+                "-o",
+                fast_claude_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    for round in 0..3 {
+        let round_dir = tmp.path().join(format!("parallel_round_{round}"));
+        fs::create_dir_all(&round_dir).unwrap();
+        let target_out = round_dir.join("step2.json");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let b = std::sync::Arc::clone(&barrier);
+                let r = root.clone();
+                let sp = loaded_v2.clone();
+                let cb = fast_claude_bin.clone();
+                let out_str = target_out.to_str().unwrap().to_owned();
+                handles.push(s.spawn(move || {
+                    b.wait();
+                    execute_plugin_evaluation(
+                        &r,
+                        &sp,
+                        &EvalRunOptions {
+                            claude_bin: cb,
+                            model_alias: "sonnet".to_owned(),
+                            filter: "skills".to_owned(),
+                            only_task: String::new(),
+                            only_arm: String::new(),
+                            env_out: Some(out_str),
+                            skip_preflight: true,
+                        },
+                    )
+                    .expect("parallel evaluation run must succeed under folder lock")
+                }));
+            }
+            let mut written_paths = BTreeSet::new();
+            for h in handles {
+                let saved = h.join().expect("thread join");
+                written_paths.insert(saved.written_path);
+            }
+            let expected_paths: BTreeSet<PathBuf> = [
+                round_dir.join("step2.json"),
+                round_dir.join("step2.concurrent.json"),
+                round_dir.join("step2.concurrent-2.json"),
+                round_dir.join("step2.concurrent-3.json"),
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(
+                written_paths, expected_paths,
+                "all 4 simultaneous writers in round {round} must save to distinct files without overwriting (#121 point 6)"
+            );
+            for p in &expected_paths {
+                let parsed: Value = parse_json_strict(&fs::read_to_string(p).unwrap())
+                    .expect("each saved concurrent file must be valid strict JSON");
+                assert_eq!(
+                    parsed["skill_selection_runs"].as_array().unwrap().len(),
+                    32,
+                    "{} must contain all 32 skill rows",
+                    p.display()
+                );
+            }
+        });
+    }
+
+    // Done-when #3: `evals/spec.json` and `evals/results/step1.json` remain unchanged and valid!
+    validate_results_dir(&root, &root.join("evals/results"))
+        .expect("committed step1.json must still validate cleanly");
 }

@@ -32,19 +32,19 @@ Repositories that cannot adopt the `.chrono-harness/` layout yet can use the plu
 | **Antigravity (`agy`)** | `agy plugin install https://github.com/ChronoAIProject/OpenChrono` (or local `agy plugin install /path/to/OpenChrono`) |
 | **Other plugin-capable harnesses** | Load `plugin.json` (`https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`) from the repository root |
 
-### Install a released version (`plugin-v0.5.4` / CLI `v0.5.4`)
+### Install a released version (`plugin-v0.5.5` / CLI `v0.5.5`)
 
-1. **Pin a released plugin tag**: clone and check out the annotated plugin tag (`git clone --branch plugin-v0.5.4 --depth 1 https://github.com/ChronoAIProject/OpenChrono.git`, tagged on the commit that pins the `v0.5.4` CLI checksums), then point your harness at that local directory (`claude --plugin-dir ./OpenChrono`, `agy plugin install ./OpenChrono`) or export a reproducible standalone bundle (`mise exec -- openchrono kit export ./openchrono-plugin-v0.5.4.zip --root ./OpenChrono`).
-2. **Pin the released `openchrono` binary via `mise`** (see [`skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml`](skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml) and [GitHub Releases](https://github.com/ChronoAIProject/OpenChrono/releases/tag/v0.5.4)):
+1. **Pin a released plugin tag**: clone and check out the annotated plugin tag (`git clone --branch plugin-v0.5.5 --depth 1 https://github.com/ChronoAIProject/OpenChrono.git`, tagged on the commit that pins the `v0.5.5` CLI checksums), then point your harness at that local directory (`claude --plugin-dir ./OpenChrono`, `agy plugin install ./OpenChrono`) or export a reproducible standalone bundle (`mise exec -- openchrono kit export ./openchrono-plugin-v0.5.5.zip --root ./OpenChrono`).
+2. **Pin the released `openchrono` binary via `mise`** (see [`skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml`](skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml) and [GitHub Releases](https://github.com/ChronoAIProject/OpenChrono/releases/tag/v0.5.5)):
 
    ```toml
    # .config/mise/conf.d/openchrono.toml
    [tools."http:openchrono"]
-   version = "0.5.4"
+   version = "0.5.5"
    bin = "openchrono"
    [tools."http:openchrono".platforms]
-   linux-x64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.4/openchrono-linux-x86_64", checksum = "sha256:1b02fd10384ada5626ff89cd1c3f8a0a3b1f404cc7da176f24f3735343888fd8" }
-   macos-arm64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.4/openchrono-macos-aarch64", checksum = "sha256:ac5b9a351a521553e9a9946992d0fab78203c7b511a4c7f65362665b0695d84b" }
+   linux-x64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.5/openchrono-linux-x86_64", checksum = "sha256:836eddeda1814505afab44dddeb4ef550199336626c86721c72f6e5eb8518709" }
+   macos-arm64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.5/openchrono-macos-aarch64", checksum = "sha256:e9368251589a78699731454ff85948350e8bc31d5c8902e5757c48019fef0093" }
    ```
 
    Then run `mise trust && mise install && mise exec -- openchrono --version`.

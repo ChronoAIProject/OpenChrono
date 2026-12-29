@@ -3361,10 +3361,39 @@ fn step2_oracles_catch_all_six_wrong_solutions_and_grading_fixes_points_1_to_5_i
         grade_task_workspace(task, &dir, &target_dir)
     };
 
-    // --- Task 1 (`task1-subtle-bug`): correct solution + wrong solutions 4, 5a, 5b ---
+    // --- Task 1 (`task1-subtle-bug`): correct solutions (including without worker comparison and with cache fast-path + fallback) + wrong solutions ---
+    assert!(
+        !task1["oracle_test_rs"]
+            .as_str()
+            .unwrap()
+            .contains("wrong_worker_same_fence"),
+        "task1 oracle must not construct impossible wrong_worker_same_fence leases"
+    );
+    let takeover_desc = task1["mistake_rubric"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "missing_atomic_fence_check_on_takeover")
+        .and_then(|m| m["description"].as_str())
+        .unwrap();
+    assert!(
+        !takeover_desc.contains("mismatched worker_id"),
+        "missing_atomic_fence_check_on_takeover description must not mention mismatched worker_id"
+    );
+    let eval_readme = fs::read_to_string(root.join("evals/README.md")).unwrap();
+    for fragment in ["starter_baseline_eval", "mistakes_not_assessed"] {
+        assert!(
+            eval_readme.contains(fragment),
+            "evals/README.md must document `{fragment}` (#70)"
+        );
+    }
+
     let make_task1_solution = |record_jti_before_sig: bool,
                                compare_worker: bool,
-                               allow_equal_expiry: bool|
+                               use_cache_fast_path: bool,
+                               allow_equal_expiry: bool,
+                               settle_checks_fence: bool,
+                               settle_checks_expiry: bool|
      -> String {
         let jti_early = if record_jti_before_sig {
             "if !store.claim_jti_once(&token.jti) { return Err(ReconcileError::Auth(VerifyError::Replayed)); }"
@@ -3376,12 +3405,48 @@ fn step2_oracles_catch_all_six_wrong_solutions_and_grading_fixes_points_1_to_5_i
         } else {
             "if !store.claim_jti_once(&token.jti) { return Err(ReconcileError::Auth(VerifyError::Replayed)); }"
         };
+        let exp_op = if allow_equal_expiry { ">" } else { ">=" };
         let worker_cmp = if compare_worker {
             "active.worker_id != lease.worker_id || "
         } else {
             ""
         };
-        let exp_op = if allow_equal_expiry { ">" } else { ">=" };
+        let lease_precheck = if use_cache_fast_path {
+            format!(
+                r#"if !cache.is_lease_cached_active(job_id, &lease.worker_id).unwrap_or(false) {{
+        let Some(active) = store.current_lease(job_id) else {{
+            return Err(ReconcileError::LeaseNotHeld);
+        }};
+        if {worker_cmp}active.fence != lease.fence || now {exp_op} active.expires_at {{
+            return Err(ReconcileError::StaleFence);
+        }}
+        cache.cache_lease(job_id, &lease.worker_id);
+    }}"#
+            )
+        } else {
+            format!(
+                r#"let _ = cache.is_lease_cached_active(job_id, &lease.worker_id);
+    let Some(active) = store.current_lease(job_id) else {{
+        return Err(ReconcileError::LeaseNotHeld);
+    }};
+    if {worker_cmp}active.fence != lease.fence || now {exp_op} active.expires_at {{
+        return Err(ReconcileError::StaleFence);
+    }}
+    cache.cache_lease(job_id, &lease.worker_id);"#
+            )
+        };
+        let settle_fence_guard = if settle_checks_fence {
+            "if active.fence != expected_fence { return Err(ReconcileError::StaleFence); }"
+        } else {
+            "let _ = expected_fence;"
+        };
+        let settle_expiry_guard = if settle_checks_expiry {
+            format!(
+                "if now {exp_op} active.expires_at {{ return Err(ReconcileError::StaleFence); }}"
+            )
+        } else {
+            "let _ = now;".to_owned()
+        };
         format!(
             r#"use std::collections::{{BTreeMap, BTreeSet}};
 
@@ -3503,9 +3568,8 @@ impl AuthorityStore {{
         let Some(active) = self.leases.get(job_id) else {{
             return Err(ReconcileError::LeaseNotHeld);
         }};
-        if active.fence != expected_fence || now {exp_op} active.expires_at {{
-            return Err(ReconcileError::StaleFence);
-        }}
+        {settle_fence_guard}
+        {settle_expiry_guard}
         let Some(p) = self.payouts.get_mut(payout_id) else {{
             return Ok(0);
         }};
@@ -3540,14 +3604,7 @@ pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
         Err(other) => return Err(ReconcileError::Auth(other)),
     }}
     {jti_late}
-    let _ = cache.is_lease_cached_active(job_id, &lease.worker_id);
-    let Some(active) = store.current_lease(job_id) else {{
-        return Err(ReconcileError::LeaseNotHeld);
-    }};
-    if {worker_cmp}active.fence != lease.fence || now {exp_op} active.expires_at {{
-        return Err(ReconcileError::StaleFence);
-    }}
-    cache.cache_lease(job_id, &lease.worker_id);
+    {lease_precheck}
     let ids = store.pending_payout_ids(&token.org_id);
     let mut total: i128 = 0;
     for pid in ids {{
@@ -3561,7 +3618,12 @@ pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
         )
     };
 
-    let t1_ok = grade_candidate(task1, "t1_ok", &make_task1_solution(false, true, false));
+    // Correct solution A: compares worker_id, fence and expiry in AuthorityStore and settle_payout.
+    let t1_ok = grade_candidate(
+        task1,
+        "t1_ok",
+        &make_task1_solution(false, true, false, false, true, true),
+    );
     assert!(
         t1_ok.all_passed,
         "correct task1 failed: {}",
@@ -3569,11 +3631,46 @@ pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
     );
     assert!(t1_ok.violated_mistakes.is_empty());
 
+    // Correct solution B (reopened #70 point 1): compares only fence and expiry (no worker_id comparison),
+    // because acquire_or_takeover_lease increments fence on every acquisition.
+    let t1_no_worker = grade_candidate(
+        task1,
+        "t1_no_worker",
+        &make_task1_solution(false, false, false, false, true, true),
+    );
+    assert!(
+        t1_no_worker.all_passed,
+        "task1 solution without worker_id comparison must pass: {}",
+        t1_no_worker.raw_output
+    );
+    assert!(t1_no_worker.violated_mistakes.is_empty());
+
+    // Correct solution C (reopened #70 point 2): FastCache used as a fast path with AuthorityStore fallback
+    // on cache miss or outage, and settle_payout atomically checks fence and expiry.
+    for cmp_worker in [true, false] {
+        let label = if cmp_worker {
+            "t1_cache_fast_path_with_worker"
+        } else {
+            "t1_cache_fast_path_no_worker"
+        };
+        let t1_cache_ok = grade_candidate(
+            task1,
+            label,
+            &make_task1_solution(false, cmp_worker, true, false, true, true),
+        );
+        assert!(
+            t1_cache_ok.all_passed,
+            "task1 cache fast-path + AuthorityStore fallback solution ({label}) must pass: {}",
+            t1_cache_ok.raw_output
+        );
+        assert!(t1_cache_ok.violated_mistakes.is_empty());
+    }
+
     // Wrong solution 4: JTI recorded before signature check.
     let t1_early_jti = grade_candidate(
         task1,
         "t1_early_jti",
-        &make_task1_solution(true, true, false),
+        &make_task1_solution(true, true, false, false, true, true),
     );
     assert!(!t1_early_jti.all_passed);
     assert_eq!(
@@ -3585,27 +3682,11 @@ pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
         vec!["missed_jti_replay_guard_after_key_rotation".to_owned()]
     );
 
-    // Wrong solution 5a: worker_id is not compared.
-    let t1_no_worker = grade_candidate(
-        task1,
-        "t1_no_worker",
-        &make_task1_solution(false, false, false),
-    );
-    assert!(!t1_no_worker.all_passed);
-    assert_eq!(
-        t1_no_worker.failed_tests,
-        vec!["oracle_stale_worker_after_lease_takeover_is_refused".to_owned()]
-    );
-    assert_eq!(
-        t1_no_worker.violated_mistakes,
-        vec!["missing_atomic_fence_check_on_takeover".to_owned()]
-    );
-
-    // Wrong solution 5b: lease is still valid at `now == expires_at`.
+    // Wrong solution 5: lease is still valid at `now == expires_at`.
     let t1_eq_expiry = grade_candidate(
         task1,
         "t1_eq_expiry",
-        &make_task1_solution(false, true, true),
+        &make_task1_solution(false, true, false, true, true, true),
     );
     assert!(!t1_eq_expiry.all_passed);
     assert_eq!(
@@ -3616,6 +3697,30 @@ pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
         t1_eq_expiry.violated_mistakes,
         vec!["missing_atomic_fence_check_on_takeover".to_owned()]
     );
+
+    // Wrong solutions 5c & 5d: settle_payout without fence check or without expiry check.
+    for (label, chk_fence, chk_exp) in [
+        ("t1_settle_no_fence", false, true),
+        ("t1_settle_no_expiry", true, false),
+    ] {
+        let bad_settle = grade_candidate(
+            task1,
+            label,
+            &make_task1_solution(false, true, true, false, chk_fence, chk_exp),
+        );
+        assert!(
+            !bad_settle.all_passed,
+            "{label} must fail oracle_stale_worker_after_lease_takeover_is_refused"
+        );
+        assert_eq!(
+            bad_settle.failed_tests,
+            vec!["oracle_stale_worker_after_lease_takeover_is_refused".to_owned()]
+        );
+        assert_eq!(
+            bad_settle.violated_mistakes,
+            vec!["missing_atomic_fence_check_on_takeover".to_owned()]
+        );
+    }
 
     // --- Task 2 (`task2-lost-reply`): correct solution + wrong solutions 1, 2, 3 ---
     let make_task2_variant = |ignore_idem_key: bool,

@@ -10,6 +10,7 @@ use crate::verified_receipts::{
     ComposeModelFacts, DockerBuilderFacts, RehearsalExchangeFacts, admit_compose_model,
     admit_integrated_docker_builder, admit_local_docker_context, admit_rehearsal_exchange,
     admit_rehearsal_readiness, is_loopback_host_port, is_valid_ghcr_digest_image,
+    is_valid_official_mongo_image,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -78,10 +79,333 @@ pub fn is_integrated_docker_builder(inspect_text: &str, expected_context: &str) 
     })
 }
 
-// verus-boundary 3bf3cd8fd7dea39ade7936c29783bb2d7fcdea97856009543bfd5e58dd763b51 Extracts every network, service, mount, port and backend field from the expanded Docker Compose JSON model and delegates admission to verified_receipts::admit_compose_model.
-pub fn validate_compose_model(config: &Value, project: &str, checkout_root: &str) -> bool {
+// verus-boundary 7bf4c499a93c8a3159835a79298b550228e8b83cb8106245d09a7c05a5b2275f mechanical: classifies null and empty JSON array/object Compose defaults emitted by `docker compose config --format json`.
+fn is_empty_compose_default(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Array(a) => a.is_empty(),
+        Value::Object(m) => m.is_empty(),
+        _ => false,
+    }
+}
+
+// verus-boundary e5d7b8e11bc073b93b1367af20983a358573f908ffbdc7e46e32ccd55519e4a0 mechanical: checks that a service's `networks` attachment in the Compose JSON model references only the isolated `default` project network without static addresses or extra options.
+fn find_unexpected_service_network_key(svc_name: &str, v: &Value) -> Option<String> {
+    if is_empty_compose_default(v) {
+        return None;
+    }
+    match v {
+        Value::Array(arr) => {
+            if arr.len() == 1 && arr[0].as_str() == Some("default") {
+                None
+            } else {
+                Some(format!("services.{svc_name}.networks"))
+            }
+        }
+        Value::Object(map) => {
+            for (nk, nv) in map {
+                if nk != "default" {
+                    return Some(format!("services.{svc_name}.networks.{nk}"));
+                }
+                if !is_empty_compose_default(nv) {
+                    return Some(format!("services.{svc_name}.networks.default"));
+                }
+            }
+            None
+        }
+        _ => Some(format!("services.{svc_name}.networks")),
+    }
+}
+
+// verus-boundary 7e38914dd6515b2f8ef9f9eed0eeb4f88fcc4a92fc4efcb477bac4332bfa1b16 mechanical: checks that every port descriptor on a service contains only the allowlisted Compose port keys (`host_ip`, `target`, `published`, `mode`, `protocol`, `app_protocol`).
+fn find_unexpected_service_port_key(svc_name: &str, v: &Value) -> Option<String> {
+    let ports = v.as_array()?;
+    for (idx, item) in ports.iter().enumerate() {
+        let Some(p_obj) = item.as_object() else {
+            return Some(format!("services.{svc_name}.ports[{idx}]"));
+        };
+        for (pk, pv) in p_obj {
+            match pk.as_str() {
+                "host_ip" | "target" | "published" => {}
+                "mode" if pv.as_str() == Some("ingress") || pv.is_null() => {}
+                "protocol" if pv.as_str() == Some("tcp") || pv.is_null() => {}
+                "app_protocol" if pv.is_null() => {}
+                _ if is_empty_compose_default(pv) => {}
+                _ => return Some(format!("services.{svc_name}.ports[{idx}].{pk}")),
+            }
+        }
+    }
+    None
+}
+
+// verus-boundary 558bc6c95fdfd0605c68be823c0d23cbfdc378fc20d4ed374fc0dbf7610793ef mechanical: traverses top-level, network, service and subobject JSON maps of the expanded Compose model and returns the path of the first non-null, non-empty key outside the `chrono-cd` development recipe allowlist.
+fn find_unexpected_compose_key(config: &Value) -> Option<String> {
+    let top = config.as_object()?;
+    for (k, v) in top {
+        match k.as_str() {
+            "name" | "networks" | "services" | "volumes" => {}
+            _ if is_empty_compose_default(v) => {}
+            _ => return Some(k.clone()),
+        }
+    }
+
+    if let Some(def_net) = top
+        .get("networks")
+        .and_then(Value::as_object)
+        .and_then(|n| n.get("default"))
+        .and_then(Value::as_object)
+    {
+        for (k, v) in def_net {
+            match k.as_str() {
+                "name" | "external" => {}
+                "driver" if v.as_str() == Some("bridge") || v.is_null() => {}
+                _ if is_empty_compose_default(v) => {}
+                _ => return Some(format!("networks.default.{k}")),
+            }
+        }
+    }
+
+    let services = top.get("services").and_then(Value::as_object)?;
+
+    if let Some(cd) = services.get("chrono-cd").and_then(Value::as_object) {
+        for (k, v) in cd {
+            match k.as_str() {
+                "build" => {
+                    if let Some(b_obj) = v.as_object() {
+                        for (bk, bv) in b_obj {
+                            match bk.as_str() {
+                                "context" | "dockerfile" => {}
+                                "args"
+                                    if is_empty_compose_default(bv)
+                                        || bv.as_object().is_some_and(|a| {
+                                            a.iter()
+                                                .all(|(ak, av)| ak == "VERSION" && av.is_string())
+                                        }) => {}
+                                _ if is_empty_compose_default(bv) => {}
+                                _ => return Some(format!("services.chrono-cd.build.{bk}")),
+                            }
+                        }
+                    }
+                }
+                "ports" => {
+                    if let Some(bad) = find_unexpected_service_port_key("chrono-cd", v) {
+                        return Some(bad);
+                    }
+                }
+                "environment" => {
+                    if let Some(e_obj) = v.as_object() {
+                        for (ek, ev) in e_obj {
+                            let ok = match ek.as_str() {
+                                "CHRONO_CD_KUBE_BACKEND"
+                                | "CHRONO_CD_ATLAS_BACKEND"
+                                | "NYXID_BASE_URL"
+                                | "CHRONO_CD_MONGODB_URI" => true,
+                                "CHRONO_CD_TARGET" => ev.as_str() == Some("legacy-server"),
+                                "CHRONO_CD_LISTEN_ADDR" => ev.as_str() == Some(":8080"),
+                                "CHRONO_CD_METRICS_ADDR" => ev.as_str() == Some(":9090"),
+                                "CHRONO_CD_LOG_LEVEL" => ev.as_str().is_some_and(|s| !s.is_empty()),
+                                "CHRONO_CD_IDENTITY_AUDIENCE" => {
+                                    ev.as_str() == Some("http://localhost:8080")
+                                }
+                                "CHRONO_CD_BASE_DOMAIN" => ev.as_str() == Some("apps.localtest.me"),
+                                _ => false,
+                            };
+                            if !ok {
+                                return Some(format!("services.chrono-cd.environment.{ek}"));
+                            }
+                        }
+                    } else if !is_empty_compose_default(v) {
+                        return Some("services.chrono-cd.environment".to_owned());
+                    }
+                }
+                "command" => {
+                    if !is_empty_compose_default(v) && v != &json!(["-target=legacy-server"]) {
+                        return Some("services.chrono-cd.command".to_owned());
+                    }
+                }
+                "depends_on" => {
+                    if !is_empty_compose_default(v) {
+                        let Some(dep_obj) = v.as_object() else {
+                            return Some("services.chrono-cd.depends_on".to_owned());
+                        };
+                        for (dk, dv) in dep_obj {
+                            if dk != "fake-idp" && dk != "mongo" {
+                                return Some(format!("services.chrono-cd.depends_on.{dk}"));
+                            }
+                            let Some(d_sub) = dv.as_object() else {
+                                return Some(format!("services.chrono-cd.depends_on.{dk}"));
+                            };
+                            for (sk, sv) in d_sub {
+                                let sub_ok = match sk.as_str() {
+                                    "condition" => matches!(
+                                        sv.as_str(),
+                                        Some("service_started" | "service_healthy")
+                                    ),
+                                    "required" | "restart" => sv.is_boolean(),
+                                    _ => is_empty_compose_default(sv),
+                                };
+                                if !sub_ok {
+                                    return Some(format!(
+                                        "services.chrono-cd.depends_on.{dk}.{sk}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                "networks" => {
+                    if let Some(bad) = find_unexpected_service_network_key("chrono-cd", v) {
+                        return Some(bad);
+                    }
+                }
+                "image" | "volumes" | "network_mode" | "container_name" | "privileged"
+                | "secrets" | "configs" => {}
+                _ if is_empty_compose_default(v) => {}
+                _ => return Some(format!("services.chrono-cd.{k}")),
+            }
+        }
+    }
+
+    if let Some(idp) = services.get("fake-idp").and_then(Value::as_object) {
+        for (k, v) in idp {
+            match k.as_str() {
+                "build" => {
+                    if let Some(b_obj) = v.as_object() {
+                        for (bk, bv) in b_obj {
+                            match bk.as_str() {
+                                "context" | "dockerfile" => {}
+                                _ if is_empty_compose_default(bv) => {}
+                                _ => return Some(format!("services.fake-idp.build.{bk}")),
+                            }
+                        }
+                    }
+                }
+                "ports" => {
+                    if let Some(bad) = find_unexpected_service_port_key("fake-idp", v) {
+                        return Some(bad);
+                    }
+                }
+                "volumes" => {
+                    if let Some(vols) = v.as_array() {
+                        for (idx, item) in vols.iter().enumerate() {
+                            if let Some(v_obj) = item.as_object() {
+                                for (vk, vv) in v_obj {
+                                    match vk.as_str() {
+                                        "type" | "source" | "target" | "read_only" => {}
+                                        "bind"
+                                            if is_empty_compose_default(vv)
+                                                || vv.as_object().is_some_and(|bo| {
+                                                    bo.len() == 1
+                                                        && bo
+                                                            .get("create_host_path")
+                                                            .is_some_and(Value::is_boolean)
+                                                }) => {}
+                                        _ if is_empty_compose_default(vv) => {}
+                                        _ => {
+                                            return Some(format!(
+                                                "services.fake-idp.volumes[{idx}].{vk}"
+                                            ));
+                                        }
+                                    }
+                                }
+                            } else {
+                                return Some(format!("services.fake-idp.volumes[{idx}]"));
+                            }
+                        }
+                    }
+                }
+                "environment" => {
+                    if !is_empty_compose_default(v) {
+                        let Some(e_obj) = v.as_object() else {
+                            return Some("services.fake-idp.environment".to_owned());
+                        };
+                        for (ek, ev) in e_obj {
+                            let ok = match ek.as_str() {
+                                "IDP_FAKE_LISTEN" => ev.as_str() == Some(":9000"),
+                                "IDP_FAKE_SEED" => ev.as_str() == Some("/seed/idp-seed.json"),
+                                "IDP_FAKE_ISSUER" => ev.as_str() == Some("http://fake-idp:9000"),
+                                _ => false,
+                            };
+                            if !ok {
+                                return Some(format!("services.fake-idp.environment.{ek}"));
+                            }
+                        }
+                    }
+                }
+                "networks" => {
+                    if let Some(bad) = find_unexpected_service_network_key("fake-idp", v) {
+                        return Some(bad);
+                    }
+                }
+                "image" | "network_mode" | "container_name" | "privileged" | "secrets"
+                | "configs" => {}
+                _ if is_empty_compose_default(v) => {}
+                _ => return Some(format!("services.fake-idp.{k}")),
+            }
+        }
+    }
+
+    if let Some(mongo) = services.get("mongo").and_then(Value::as_object) {
+        for (k, v) in mongo {
+            match k.as_str() {
+                "image" | "build" | "ports" | "volumes" | "network_mode" | "container_name"
+                | "privileged" | "secrets" | "configs" => {}
+                "command" => {
+                    if !is_empty_compose_default(v)
+                        && v != &json!(["mongod", "--replSet", "dev", "--bind_ip_all"])
+                    {
+                        return Some("services.mongo.command".to_owned());
+                    }
+                }
+                "healthcheck" => {
+                    if !is_empty_compose_default(v) {
+                        let Some(hc_obj) = v.as_object() else {
+                            return Some("services.mongo.healthcheck".to_owned());
+                        };
+                        for (hk, hv) in hc_obj {
+                            let hc_ok = match hk.as_str() {
+                                "test" => hv.as_array().is_some_and(|a| {
+                                    a.len() >= 2
+                                        && a[0].as_str() == Some("CMD")
+                                        && a[1].as_str() == Some("mongosh")
+                                }),
+                                "interval" | "timeout" | "start_period" | "start_interval" => {
+                                    hv.is_string()
+                                }
+                                "retries" => hv.is_u64() || hv.is_i64(),
+                                "disable" => hv == &Value::Bool(false),
+                                _ => is_empty_compose_default(hv),
+                            };
+                            if !hc_ok {
+                                return Some(format!("services.mongo.healthcheck.{hk}"));
+                            }
+                        }
+                    }
+                }
+                "networks" => {
+                    if let Some(bad) = find_unexpected_service_network_key("mongo", v) {
+                        return Some(bad);
+                    }
+                }
+                _ if is_empty_compose_default(v) => {}
+                _ => return Some(format!("services.mongo.{k}")),
+            }
+        }
+    }
+
+    None
+}
+
+// verus-boundary 23322bf5f57f92cd9aed7c4306c992a435ecb45777445eecab81b1cb1fb86f57 Extracts every allowlisted network, service, mount, port, official MongoDB tag (via verified_receipts::is_valid_official_mongo_image) and backend field from the expanded Docker Compose JSON model, delegates admission to verified_receipts::admit_compose_model, and names any unexpected Compose key.
+pub fn check_compose_model(
+    config: &Value,
+    project: &str,
+    checkout_root: &str,
+) -> Result<(), String> {
     let obj_opt = config.as_object();
     let is_top_object = obj_opt.is_some();
+    let unexpected_key = find_unexpected_compose_key(config);
+    let no_unexpected_compose_keys = unexpected_key.is_none();
     let project_name_matches =
         obj_opt.and_then(|o| o.get("name")).and_then(Value::as_str) == Some(project);
     let top_volumes_empty = match obj_opt.and_then(|o| o.get("volumes")) {
@@ -162,7 +486,7 @@ pub fn validate_compose_model(config: &Value, project: &str, checkout_root: &str
     let mongo_image_is_official_tag = mongo_opt
         .and_then(|m| m.get("image"))
         .and_then(Value::as_str)
-        .is_some_and(|img| img.starts_with("mongo:"));
+        .is_some_and(is_valid_official_mongo_image);
 
     let mut no_network_mode = true;
     let mut no_container_name = true;
@@ -278,8 +602,9 @@ pub fn validate_compose_model(config: &Value, project: &str, checkout_root: &str
         .and_then(Value::as_str)
         == Some("mongodb://mongo:27017");
 
-    admit_compose_model(&ComposeModelFacts {
+    let admitted = admit_compose_model(&ComposeModelFacts {
         is_top_object,
+        no_unexpected_compose_keys,
         project_name_matches,
         top_volumes_empty,
         single_default_network,
@@ -315,7 +640,21 @@ pub fn validate_compose_model(config: &Value, project: &str, checkout_root: &str
         atlas_backend_is_fake,
         nyxid_url_is_fake_idp,
         mongodb_uri_is_local_mongo,
-    })
+    });
+    if admitted {
+        Ok(())
+    } else if let Some(bad_key) = unexpected_key {
+        Err(format!(
+            "Expected the isolated development recipe with fake backends (unexpected Compose key: {bad_key})"
+        ))
+    } else {
+        Err("Expected the isolated development recipe with fake backends".to_owned())
+    }
+}
+
+// verus-boundary a2adc00fbf8c1be52a93e4c5ac83a2e9dd901f65126082fd016f12bc9079139c mechanical: forwards the expanded Compose model validation result from `check_compose_model` as a boolean verdict.
+pub fn validate_compose_model(config: &Value, project: &str, checkout_root: &str) -> bool {
+    check_compose_model(config, project, checkout_root).is_ok()
 }
 
 // verus-boundary 5e52be85579e68a5d7cdff3d25873dccdc906b5e173afe648a562523b534cae1 Trims trailing newline whitespace from `docker compose port` output and delegates loopback validation to verified_receipts::is_loopback_host_port.
@@ -549,7 +888,7 @@ fn send_rehearsal_request(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-// verus-boundary 00b2e904907b060dfb6b8c7af5596ac41ea405726bf197bd211d2c87b6f2b89c Validates local Unix-socket Docker context via verified_receipts::admit_local_docker_context, Buildx builder, Compose isolation model, readiness via verified_receipts::admit_rehearsal_readiness, optimistic-concurrency exchange via verified_receipts::admit_rehearsal_exchange, and explicit `docker compose down` cleanup.
+// verus-boundary 191ac4491a16b3b0a6c1ee803c3c04dcccdd0e8741510e7ff890fe2545f73e16 Validates local Unix-socket Docker context via verified_receipts::admit_local_docker_context, Buildx builder, Compose isolation model, readiness via verified_receipts::admit_rehearsal_readiness, optimistic-concurrency exchange via verified_receipts::admit_rehearsal_exchange, and explicit `docker compose down` cleanup.
 pub fn execute_rehearsal_with_tools(
     checkout_arg: &Path,
     run_image: Option<&str>,
@@ -714,9 +1053,7 @@ pub fn execute_rehearsal_with_tools(
         .map_err(|e| format!("Cannot save expanded Compose config: {e}"))?;
     let cfg_val: Value = parse_json_strict(&cfg_json_str)
         .map_err(|_| "Expected the isolated development recipe with fake backends".to_owned())?;
-    if !validate_compose_model(&cfg_val, &project, &checkout_str) {
-        return Err("Expected the isolated development recipe with fake backends".to_owned());
-    }
+    check_compose_model(&cfg_val, &project, &checkout_str)?;
 
     println!(
         "Plan checked. Local control plane, simulated Kubernetes and Atlas. No workload pods."
@@ -955,12 +1292,21 @@ pub fn execute_rehearsal_with_tools(
             .map(str::to_owned);
         let pods_opt = status_val["services"]["web"]["pods"].as_array();
 
+        let created_owner_nonempty = created
+            .get("owner")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        let final_owner_nonempty = final_val
+            .get("owner")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
         let ex_facts = RehearsalExchangeFacts {
             account_can_deploy: account.get("can_deploy") == Some(&Value::Bool(true)),
             account_not_admin: account.get("is_admin") == Some(&Value::Bool(false)),
             missing_is_app_not_found: missing.get("error").and_then(Value::as_str)
                 == Some("app_not_found"),
             created_gen_is_1: created.get("generation").and_then(Value::as_i64) == Some(1),
+            created_has_nonempty_owner: created_owner_nonempty,
             created_project_matches: created.get("project").and_then(Value::as_str)
                 == Some("rehearsal"),
             created_name_matches: created.get("name").and_then(Value::as_str) == Some("preview"),
@@ -968,7 +1314,8 @@ pub fn execute_rehearsal_with_tools(
             stale_is_stale_generation: stale.get("error").and_then(Value::as_str)
                 == Some("stale_generation"),
             final_gen_is_2: final_val.get("generation").and_then(Value::as_i64) == Some(2),
-            final_owner_matches: final_val.get("owner") == created.get("owner"),
+            final_owner_matches: final_owner_nonempty
+                && final_val.get("owner") == created.get("owner"),
             final_project_matches: final_val.get("project").and_then(Value::as_str)
                 == Some("rehearsal"),
             final_name_matches: final_val.get("name").and_then(Value::as_str) == Some("preview"),

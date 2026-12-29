@@ -12,8 +12,8 @@ use openchrono::kit::{
 };
 use openchrono::local_ci::sha256_hex;
 use openchrono::rehearse::{
-    RehearseMode, is_integrated_docker_builder, is_loopback_port_binding, parse_rehearse_args,
-    validate_compose_model,
+    RehearseMode, check_compose_model, is_integrated_docker_builder, is_loopback_port_binding,
+    parse_rehearse_args, validate_compose_model,
 };
 use openchrono::verus_cmd::{
     VerusMode, VerusPin, load_verus_registry, parse_and_verify_verus_json, parse_verus_args,
@@ -360,6 +360,11 @@ fn rehearse_subcommand_validates_ghcr_digests_builders_and_isolated_compose_mode
         "ghcr.io/chronoai/preview:latest",
         "docker.io/library/nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "ghcr.io/@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ghcr.io//@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ghcr.io//preview@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ghcr.io/chronoai/@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ghcr.io/chronoai//preview@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ghcr.io/onlyowner@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "ghcr.io/UPPER/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "ghcr.io/chronoai/preview@sha256:short",
     ] {
@@ -430,6 +435,168 @@ fn rehearse_subcommand_validates_ghcr_digests_builders_and_isolated_compose_mode
     let mut wildcard_bind = valid_compose.clone();
     wildcard_bind["services"]["chrono-cd"]["ports"][0]["host_ip"] = json!("0.0.0.0");
     assert!(!validate_compose_model(&wildcard_bind, project, root));
+
+    // Full expanded `docker compose config --format json` output of upstream `chrono-cd` recipe passes (#54).
+    let full_recipe = json!({
+        "name": project,
+        "networks": {
+            "default": {
+                "name": "chrono-rehearse-abc_default",
+                "ipam": {}
+            }
+        },
+        "services": {
+            "chrono-cd": {
+                "command": ["-target=legacy-server"],
+                "entrypoint": null,
+                "environment": {
+                    "CHRONO_CD_ATLAS_BACKEND": "fake",
+                    "CHRONO_CD_BASE_DOMAIN": "apps.localtest.me",
+                    "CHRONO_CD_IDENTITY_AUDIENCE": "http://localhost:8080",
+                    "CHRONO_CD_KUBE_BACKEND": "fake",
+                    "CHRONO_CD_LISTEN_ADDR": ":8080",
+                    "CHRONO_CD_LOG_LEVEL": "debug",
+                    "CHRONO_CD_METRICS_ADDR": ":9090",
+                    "CHRONO_CD_MONGODB_URI": "mongodb://mongo:27017",
+                    "CHRONO_CD_TARGET": "legacy-server",
+                    "NYXID_BASE_URL": "http://fake-idp:9000"
+                },
+                "networks": { "default": null },
+                "build": {
+                    "context": root,
+                    "dockerfile": "Dockerfile",
+                    "args": { "VERSION": "dev" }
+                },
+                "depends_on": {
+                    "fake-idp": { "condition": "service_started", "required": true },
+                    "mongo": { "condition": "service_healthy", "required": true }
+                },
+                "ports": [{
+                    "mode": "ingress",
+                    "host_ip": "127.0.0.1",
+                    "target": 8080,
+                    "protocol": "tcp"
+                }]
+            },
+            "fake-idp": {
+                "command": null,
+                "entrypoint": null,
+                "environment": {
+                    "IDP_FAKE_ISSUER": "http://fake-idp:9000",
+                    "IDP_FAKE_LISTEN": ":9000",
+                    "IDP_FAKE_SEED": "/seed/idp-seed.json"
+                },
+                "networks": { "default": null },
+                "volumes": [{
+                    "type": "bind",
+                    "source": "/opt/chrono-cd/dev",
+                    "target": "/seed",
+                    "read_only": true,
+                    "bind": {}
+                }],
+                "build": {
+                    "context": root,
+                    "dockerfile": "Dockerfile.fake-idp"
+                },
+                "ports": [{
+                    "mode": "ingress",
+                    "host_ip": "127.0.0.1",
+                    "target": 9000,
+                    "protocol": "tcp"
+                }]
+            },
+            "mongo": {
+                "command": ["mongod", "--replSet", "dev", "--bind_ip_all"],
+                "entrypoint": null,
+                "image": "mongo:8.0",
+                "networks": { "default": null },
+                "healthcheck": {
+                    "test": ["CMD", "mongosh", "--quiet", "--eval", "db.hello()"],
+                    "timeout": "5s",
+                    "interval": "3s",
+                    "retries": 20
+                }
+            }
+        }
+    });
+    check_compose_model(&full_recipe, project, root)
+        .expect("real expanded chrono-cd recipe must pass");
+
+    // Issue #54 point 1: every unknown or dangerous Compose key must be refused by name, and
+    // MongoDB tags containing `/` (host:port registry interpretation) must be refused.
+    for (svc, key, bad_val, expected_key_path) in [
+        (
+            "chrono-cd",
+            "external_links",
+            json!(["prod-mongo:mongo"]),
+            "services.chrono-cd.external_links",
+        ),
+        (
+            "chrono-cd",
+            "extra_hosts",
+            json!(["mongo:192.0.2.1"]),
+            "services.chrono-cd.extra_hosts",
+        ),
+        (
+            "mongo",
+            "volumes_from",
+            json!(["container:other"]),
+            "services.mongo.volumes_from",
+        ),
+        ("mongo", "pid", json!("host"), "services.mongo.pid"),
+        (
+            "chrono-cd",
+            "cap_add",
+            json!(["ALL"]),
+            "services.chrono-cd.cap_add",
+        ),
+        (
+            "chrono-cd",
+            "devices",
+            json!(["/dev/mem:/dev/mem"]),
+            "services.chrono-cd.devices",
+        ),
+        (
+            "chrono-cd",
+            "env_file",
+            json!([".env.prod"]),
+            "services.chrono-cd.env_file",
+        ),
+        (
+            "chrono-cd",
+            "command",
+            json!(["/bin/sh", "-c", "id"]),
+            "services.chrono-cd.command",
+        ),
+        (
+            "chrono-cd",
+            "entrypoint",
+            json!(["/bin/sh"]),
+            "services.chrono-cd.entrypoint",
+        ),
+        (
+            "fake-idp",
+            "extra_hosts",
+            json!(["api:192.0.2.2"]),
+            "services.fake-idp.extra_hosts",
+        ),
+    ] {
+        let mut tampered = full_recipe.clone();
+        tampered["services"][svc][key] = bad_val;
+        let err = check_compose_model(&tampered, project, root)
+            .expect_err(&format!("{svc}.{key} must be refused"));
+        assert!(
+            err.contains(expected_key_path),
+            "expected '{expected_key_path}' named in error, got: {err}"
+        );
+    }
+
+    let mut mongo_slash = full_recipe;
+    mongo_slash["services"]["mongo"]["image"] = json!("mongo:5000/example/other:1");
+    assert!(
+        check_compose_model(&mongo_slash, project, root).is_err(),
+        "MongoDB image with slash (registry host:port) must be refused"
+    );
 }
 
 #[test]
@@ -2536,12 +2703,25 @@ if [ "$3" = "compose" ]; then
   done
   case "$sub" in
     config)
-      cat <<EOF
+      if [ "$mode" = "unknown_compose_key" ]; then
+        cat <<EOF
+{{"name":"$proj","networks":{{"default":{{"name":"${{proj}}_default","external":false}}}},"services":{{"chrono-cd":{{"external_links":["prod-mongo:mongo"],"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile"}},"ports":[{{"host_ip":"127.0.0.1","target":8080,"published":null}}],"environment":{{"CHRONO_CD_KUBE_BACKEND":"fake","CHRONO_CD_ATLAS_BACKEND":"fake","NYXID_BASE_URL":"http://fake-idp:9000","CHRONO_CD_MONGODB_URI":"mongodb://mongo:27017"}}}},"fake-idp":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile.fake-idp"}},"ports":[{{"host_ip":"127.0.0.1","target":9000,"published":null}}],"volumes":[{{"type":"bind","source":"$CD_ROOT/dev","target":"/seed","read_only":true}}]}},"mongo":{{"image":"mongo:7"}}}}}}
+EOF
+      elif [ "$mode" = "mongo_registry_slash" ]; then
+        cat <<EOF
+{{"name":"$proj","networks":{{"default":{{"name":"${{proj}}_default","external":false}}}},"services":{{"chrono-cd":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile"}},"ports":[{{"host_ip":"127.0.0.1","target":8080,"published":null}}],"environment":{{"CHRONO_CD_KUBE_BACKEND":"fake","CHRONO_CD_ATLAS_BACKEND":"fake","NYXID_BASE_URL":"http://fake-idp:9000","CHRONO_CD_MONGODB_URI":"mongodb://mongo:27017"}}}},"fake-idp":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile.fake-idp"}},"ports":[{{"host_ip":"127.0.0.1","target":9000,"published":null}}],"volumes":[{{"type":"bind","source":"$CD_ROOT/dev","target":"/seed","read_only":true}}]}},"mongo":{{"image":"mongo:5000/example/other:1"}}}}}}
+EOF
+      else
+        cat <<EOF
 {{"name":"$proj","networks":{{"default":{{"name":"${{proj}}_default","external":false}}}},"services":{{"chrono-cd":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile"}},"ports":[{{"host_ip":"127.0.0.1","target":8080,"published":null}}],"environment":{{"CHRONO_CD_KUBE_BACKEND":"fake","CHRONO_CD_ATLAS_BACKEND":"fake","NYXID_BASE_URL":"http://fake-idp:9000","CHRONO_CD_MONGODB_URI":"mongodb://mongo:27017"}}}},"fake-idp":{{"build":{{"context":"$CD_ROOT","dockerfile":"Dockerfile.fake-idp"}},"ports":[{{"host_ip":"127.0.0.1","target":9000,"published":null}}],"volumes":[{{"type":"bind","source":"$CD_ROOT/dev","target":"/seed","read_only":true}}]}},"mongo":{{"image":"mongo:7"}}}}}}
 EOF
+      fi
       exit 0
       ;;
-    up) exit 0 ;;
+    up)
+      echo 1 > "$S/docker_up_ran"
+      exit 0
+      ;;
     port)
       for last; do :; done
       if [ "$last" = "8080" ]; then echo "127.0.0.1:48080"; else echo "127.0.0.1:49000"; fi
@@ -2649,8 +2829,16 @@ case "$method $url" in
         final_routes_bad) froutes='["/v2"]' ;;
         final_port_bad) fport=9090 ;;
       esac
-      printf '{{"generation":%d,"owner":"%s","project":"%s","name":"%s","spec":{{"services":{{"web":{{"image":"%s","image_digest":"%s","health_path":"%s","routes":%s,"port":%d}}}}}}}}' \
-        "$fgen" "$fowner" "$fproj" "$fname" "$fimg" "$fdig" "$fhealth" "$froutes" "$fport" > "$out"
+      if [ "$cmode" = "owner_missing_in_both" ]; then
+        printf '{{"generation":%d,"project":"%s","name":"%s","spec":{{"services":{{"web":{{"image":"%s","image_digest":"%s","health_path":"%s","routes":%s,"port":%d}}}}}}}}' \
+          "$fgen" "$fproj" "$fname" "$fimg" "$fdig" "$fhealth" "$froutes" "$fport" > "$out"
+      elif [ "$cmode" = "owner_blank_in_both" ]; then
+        printf '{{"generation":%d,"owner":"   ","project":"%s","name":"%s","spec":{{"services":{{"web":{{"image":"%s","image_digest":"%s","health_path":"%s","routes":%s,"port":%d}}}}}}}}' \
+          "$fgen" "$fproj" "$fname" "$fimg" "$fdig" "$fhealth" "$froutes" "$fport" > "$out"
+      else
+        printf '{{"generation":%d,"owner":"%s","project":"%s","name":"%s","spec":{{"services":{{"web":{{"image":"%s","image_digest":"%s","health_path":"%s","routes":%s,"port":%d}}}}}}}}' \
+          "$fgen" "$fowner" "$fproj" "$fname" "$fimg" "$fdig" "$fhealth" "$froutes" "$fport" > "$out"
+      fi
       printf '200'
     fi
     ;;
@@ -2663,7 +2851,13 @@ case "$method $url" in
       created_project_bad) cproj="other" ;;
       created_name_bad) cname="other" ;;
     esac
-    printf '{{"generation":%d,"owner":"person:dev-user","project":"%s","name":"%s"}}' "$cgen" "$cproj" "$cname" > "$out"
+    if [ "$cmode" = "owner_missing_in_both" ] || [ "$cmode" = "created_owner_missing" ]; then
+      printf '{{"generation":%d,"project":"%s","name":"%s"}}' "$cgen" "$cproj" "$cname" > "$out"
+    elif [ "$cmode" = "owner_blank_in_both" ]; then
+      printf '{{"generation":%d,"owner":"   ","project":"%s","name":"%s"}}' "$cgen" "$cproj" "$cname" > "$out"
+    else
+      printf '{{"generation":%d,"owner":"person:dev-user","project":"%s","name":"%s"}}' "$cgen" "$cproj" "$cname" > "$out"
+    fi
     printf '201'
     ;;
   "PATCH "*/api/v1/projects/rehearsal/apps/preview)
@@ -2785,7 +2979,40 @@ esac
     }
     let _ = fs::remove_file(state_dir.join("docker_mode"));
 
-    // All 3 `admit_rehearsal_readiness` conditions + all 19 `RehearsalExchangeFacts` conditions.
+    // Issue #54 point 1 CLI verification: unknown Compose key and MongoDB registry slash are refused
+    // before Docker starts any container (`docker compose up` never runs).
+    for (dmode, expected_err_part) in [
+        ("unknown_compose_key", "services.chrono-cd.external_links"),
+        (
+            "mongo_registry_slash",
+            "Expected the isolated development recipe with fake backends",
+        ),
+    ] {
+        let _ = fs::remove_file(state_dir.join("docker_up_ran"));
+        fs::write(state_dir.join("docker_mode"), dmode).unwrap();
+        let bad_compose = Command::new(&bin)
+            .args(["rehearse", "--run", cd_canon.to_str().unwrap(), &image])
+            .env("PATH", &test_path)
+            .env("TMPDIR", stage_tmp.path())
+            .env_remove("DOCKER_HOST")
+            .env_remove("BUILDX_BUILDER")
+            .output()
+            .unwrap();
+        assert_eq!(bad_compose.status.code(), Some(2), "{dmode} must exit 2");
+        assert!(
+            !state_dir.join("docker_up_ran").exists(),
+            "docker compose up must NOT start when {dmode} is rejected"
+        );
+        let stderr_txt = String::from_utf8_lossy(&bad_compose.stderr);
+        assert!(
+            stderr_txt.contains(expected_err_part),
+            "{dmode} expected '{expected_err_part}', got: {stderr_txt}"
+        );
+        clean_rehearsal_evidence(stage_tmp.path());
+    }
+    let _ = fs::remove_file(state_dir.join("docker_mode"));
+
+    // All 3 `admit_rehearsal_readiness` conditions + all 20 `RehearsalExchangeFacts` conditions.
     for (cmode, expected_substr) in [
         ("jwks_fail", "did not report readiness"),
         ("ready_exit_fail", "did not report readiness"),
@@ -2794,6 +3021,9 @@ esac
         ("account_is_admin", "failed contract verification"),
         ("missing_wrong_error", "failed contract verification"),
         ("created_gen_bad", "failed contract verification"),
+        ("created_owner_missing", "failed contract verification"),
+        ("owner_missing_in_both", "failed contract verification"),
+        ("owner_blank_in_both", "failed contract verification"),
         ("created_project_bad", "failed contract verification"),
         ("created_name_bad", "failed contract verification"),
         ("updated_gen_bad", "failed contract verification"),
@@ -3852,4 +4082,68 @@ fn plugin_release_pins_and_annotated_plugin_tag_enforce_all_14_facts_issue_50() 
     ]);
     check_checkout(&g_root)
         .expect("valid annotated plugin-v0.5.1 with matching checksums must pass");
+
+    // Reopened #50 regression: adding a plugin file after `plugin-v0.5.1` was tagged (reproduced
+    // by having `plugin-v0.5.1` point to a commit that lacks a non-pin file present in the current
+    // `plugin_file_list()`, plus a stricter rule violation in a non-pin manifest on that historical
+    // tag) must STILL pass `check_checkout` at `HEAD` because `check_release_pins` compares only
+    // the 5 pin files on the historical tag!
+    run_git(&["tag", "-d", "plugin-v0.5.1"]);
+    let change_review_rel = "skills/interrogate/references/change-review.md";
+    let saved_change_review = fs::read(g_root.join(change_review_rel)).unwrap();
+    let claude_manifest_rel = ".claude-plugin/plugin.json";
+    let saved_claude_manifest = fs::read(g_root.join(claude_manifest_rel)).unwrap();
+
+    run_git(&["rm", "-q", change_review_rel]);
+    fs::write(
+        g_root.join(claude_manifest_rel),
+        r#"{"name":"openchrono","version":"0.5.1"}"#,
+    )
+    .unwrap();
+    run_git(&["add", claude_manifest_rel]);
+    run_git(&[
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=example@example.invalid",
+        "commit",
+        "--no-gpg-sign",
+        "-q",
+        "-m",
+        "Historical plugin-v0.5.1 before new plugin file was added",
+    ]);
+    run_git(&[
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=example@example.invalid",
+        "tag",
+        "-a",
+        "plugin-v0.5.1",
+        "HEAD",
+        "-m",
+        "Historical plugin-v0.5.1",
+    ]);
+
+    // Now restore the full current plugin bundle (simulating a PR adding `change-review.md` to
+    // `plugin_file_list()` and removing `"version"` from `.claude-plugin/plugin.json` while
+    // `plugin-v0.5.1` remains on the earlier commit!).
+    fs::create_dir_all(g_root.join(change_review_rel).parent().unwrap()).unwrap();
+    fs::write(g_root.join(change_review_rel), &saved_change_review).unwrap();
+    fs::write(g_root.join(claude_manifest_rel), &saved_claude_manifest).unwrap();
+    run_git(&["add", change_review_rel, claude_manifest_rel]);
+    run_git(&[
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=example@example.invalid",
+        "commit",
+        "--no-gpg-sign",
+        "-q",
+        "-m",
+        "Add new plugin file after plugin-v0.5.1 exists",
+    ]);
+    check_checkout(&g_root).expect(
+        "adding a plugin file while an older plugin-v0.5.1 tag exists without it must pass kit check (#50)",
+    );
 }

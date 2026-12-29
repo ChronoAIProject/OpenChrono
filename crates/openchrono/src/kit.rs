@@ -558,6 +558,53 @@ const SAMPLE_OPENCHRONO_MISE_FILE: &str =
     "skills/verify/examples/chrono-harness-backend/.config/mise/conf.d/openchrono.toml";
 const SAMPLE_BACKEND_README_FILE: &str = "skills/verify/examples/chrono-harness-backend/README.md";
 const HOST_OPENCHRONO_MISE_FILE: &str = ".config/mise/conf.d/openchrono.toml";
+const RELEASE_PIN_FILES: [&str; 5] = [
+    SAMPLE_OPENCHRONO_MISE_FILE,
+    "README.md",
+    "README.zh.md",
+    "guidelines/chrono-harness-ci.md",
+    SAMPLE_BACKEND_README_FILE,
+];
+
+// verus-boundary 3d636bbcd6d6dc7d6fc312dd30cb3974763283a582ee9048fd73065110799092 mechanical: reads only the five release-pin files from a committed Git revision or tag without requiring historical revisions to match the current `plugin_file_list()`.
+fn load_release_pin_files(
+    root: &Path,
+    revision: &str,
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let root_canon = root
+        .canonicalize()
+        .map_err(|e| format!("Cannot resolve plugin root {}: {e}", root.display()))?;
+    let mut ls_files = vec!["ls-tree", "-rz", revision, "--"];
+    ls_files.extend_from_slice(&RELEASE_PIN_FILES);
+    let tree_out = run_git_bytes(&root_canon, &ls_files)?;
+    let mut blobs = BTreeMap::new();
+    for row in tree_out.split(|&b| b == 0) {
+        if row.is_empty() {
+            continue;
+        }
+        let row_str =
+            std::str::from_utf8(row).map_err(|_| "Non-UTF-8 path in Git tree".to_owned())?;
+        let Some((meta, path)) = row_str.split_once('\t') else {
+            return Err(format!("Unexpected ls-tree row: {row_str}"));
+        };
+        let mut parts = meta.split_whitespace();
+        let mode = parts.next().unwrap_or("");
+        let kind = parts.next().unwrap_or("");
+        let oid = parts.next().unwrap_or("");
+        if !RELEASE_PIN_FILES.contains(&path)
+            || kind != "blob"
+            || (mode != "100644" && mode != "100755")
+        {
+            return Err(format!("Unexpected entry: {path}"));
+        }
+        let content = run_git_bytes(&root_canon, &["cat-file", "blob", oid])?;
+        blobs.insert(path.to_owned(), content);
+    }
+    if blobs.len() != RELEASE_PIN_FILES.len() {
+        return Err(format!("Missing release pin files in {revision}"));
+    }
+    Ok(blobs)
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ParsedOpenchronoPin {
@@ -704,7 +751,7 @@ fn bundle_matches_expected_pins(
     en_ok && zh_ok && ci_md.contains(&http_pin) && sample_md.contains(&http_pin)
 }
 
-// verus-boundary 9ebcee5b2eb4431f7bfabecb0ed264a0d4f9300ffc93f44b0265771d0855666a Extracts plugin tag references, `http:openchrono` URLs and SHA-256 checksums from the bundle and optional Git checkout (checking SemVer via verified_receipts::parse_release_tag and digest hex via verified_receipts::is_git_commit_oid) and delegates admission to verified_receipts::admit_plugin_release_pins.
+// verus-boundary 4c0ed577e7eb39f4a59694211b64326f75385c1a5020befcb3a3f227781bc941 Extracts plugin tag references, `http:openchrono` URLs and SHA-256 checksums from the bundle and optional Git checkout (checking SemVer via verified_receipts::parse_release_tag and digest hex via verified_receipts::is_git_commit_oid) and delegates admission to verified_receipts::admit_plugin_release_pins.
 fn check_release_pins(
     files: &BTreeMap<String, Vec<u8>>,
     checkout_root: Option<&Path>,
@@ -805,7 +852,7 @@ fn check_release_pins(
                 (Some(h), Some(om)) if h != om => "refs/remotes/origin/main",
                 _ => "HEAD^1",
             };
-            let baseline_already_pinned = load_plugin_sources(root, Some(baseline_ref))
+            let baseline_already_pinned = load_release_pin_files(root, baseline_ref)
                 .ok()
                 .is_some_and(|base_files| bundle_matches_expected_pins(&base_files, &pin));
             plugin_tag_required = binary_tag_exists && baseline_already_pinned;
@@ -816,7 +863,7 @@ fn check_release_pins(
                 plugin_tag_is_annotated = run_git_bytes(root, &["cat-file", "-t", &plugin_tag_ref])
                     .ok()
                     .is_some_and(|b| std::str::from_utf8(&b).ok().map(str::trim) == Some("tag"));
-                plugin_tag_pins_match_sample = validate_plugin(root, Some(&plugin_tag_ref))
+                plugin_tag_pins_match_sample = load_release_pin_files(root, &plugin_tag_ref)
                     .ok()
                     .is_some_and(|tag_files| bundle_matches_expected_pins(&tag_files, &pin));
             }

@@ -20,6 +20,31 @@ pub fn decide_gate_coverage(
     items_checked > 0 && unlisted_files_found == 0 && violations_found == 0
 }
 
+/// `boundary-flow` passes iff it scanned at least one workspace Rust file,
+/// checked at least one `// verus-boundary` function, found zero unlisted
+/// files containing `// verus-boundary`, and recorded zero violations.
+pub fn decide_boundary_flow_coverage(
+    workspace_files_scanned: usize,
+    items_checked: usize,
+    unlisted_files_found: usize,
+    violations_found: usize,
+) -> (passed: bool)
+    ensures
+        passed
+            == (workspace_files_scanned > 0
+                && items_checked > 0
+                && unlisted_files_found == 0
+                && violations_found == 0),
+        workspace_files_scanned == 0 ==> !passed,
+        items_checked == 0 ==> !passed,
+        unlisted_files_found > 0 ==> !passed,
+{
+    workspace_files_scanned > 0
+        && items_checked > 0
+        && unlisted_files_found == 0
+        && violations_found == 0
+}
+
 /// A `// verus-boundary <sha256> <reason>` function is accepted iff:
 /// 1. `<reason>` never names a known Verus-proved function that its body does not call
 ///    (`!names_uncalled_proven_fn`), and

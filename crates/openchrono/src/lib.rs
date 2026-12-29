@@ -17,7 +17,8 @@
     reason = "Verus does not provide a vstd `RangeInclusive::contains` specification for byte range predicates"
 )]
 
-pub const VERSION: &str = "0.5.1";
+#[cfg(not(verus_keep_ghost))]
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod verified_dag;
 pub mod verified_logs;

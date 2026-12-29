@@ -28,7 +28,9 @@ use openchrono::verified_receipts::{
     is_operation_result_path, is_process_receipt_passing, is_untracked_artifact_allowed,
     is_valid_ghcr_digest_image, is_verus_run_verified, parse_release_tag,
 };
-use openchrono::verified_selection::{decide_boundary_function, decide_gate_coverage};
+use openchrono::verified_selection::{
+    decide_boundary_flow_coverage, decide_boundary_function, decide_gate_coverage,
+};
 use std::process::Command;
 
 #[test]
@@ -61,6 +63,25 @@ fn top_level_command_routing_covers_all_planned_subcommands() {
     assert_eq!(classify_top_command(Some("kit")), CommandRoute::Kit);
     assert_eq!(classify_top_command(Some("ci")), CommandRoute::Ci);
     assert_eq!(classify_top_command(Some("bogus")), CommandRoute::Unknown);
+
+    // Issue #58 point 8: `openchrono::VERSION` must derive directly from `env!("CARGO_PKG_VERSION")`
+    // in `crates/openchrono/Cargo.toml` rather than a second hardcoded literal in `lib.rs`.
+    let ws = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let lib_rs = std::fs::read_to_string(ws.join("crates/openchrono/src/lib.rs")).unwrap();
+    assert!(
+        lib_rs.contains("pub const VERSION: &str = env!(\"CARGO_PKG_VERSION\");"),
+        "VERSION must come from env!(\"CARGO_PKG_VERSION\")"
+    );
+    let cargo_toml = std::fs::read_to_string(ws.join("crates/openchrono/Cargo.toml")).unwrap();
+    assert!(
+        cargo_toml.contains(&format!("version = \"{VERSION}\"")),
+        "openchrono::VERSION ({VERSION}) must match crates/openchrono/Cargo.toml"
+    );
 }
 
 #[test]
@@ -155,6 +176,12 @@ fn selection_and_boundary_decisions_reject_empty_checks_unlisted_files_and_unexp
     assert!(!decide_gate_coverage(0, 0, 0));
     assert!(!decide_gate_coverage(3, 1, 0));
     assert!(!decide_gate_coverage(3, 0, 1));
+
+    assert!(decide_boundary_flow_coverage(4, 3, 0, 0));
+    assert!(!decide_boundary_flow_coverage(0, 3, 0, 0));
+    assert!(!decide_boundary_flow_coverage(4, 0, 0, 0));
+    assert!(!decide_boundary_flow_coverage(4, 3, 1, 0));
+    assert!(!decide_boundary_flow_coverage(4, 3, 0, 1));
 
     assert!(decide_boundary_function(
         0, false, false, false, false, false

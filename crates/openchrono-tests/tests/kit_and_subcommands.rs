@@ -1342,6 +1342,84 @@ fn third_party_licenses_match_lockfiles_for_both_platforms_and_refuse_drift_issu
     );
 }
 
+fn verify_workflow_yaml_no_shell_branches_or_loops(label: &str, text: &str) -> Result<(), String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let line = lines[idx];
+        let trimmed = line.trim_start();
+        let leading_indent = line.len() - trimmed.len();
+        let after_run_opt = if let Some(rest) = trimmed.strip_prefix("run:") {
+            Some((leading_indent, rest))
+        } else if let Some(after_dash) = trimmed.strip_prefix('-') {
+            let after_dash_trim = after_dash.trim_start();
+            if after_dash.len() > after_dash_trim.len() {
+                after_dash_trim
+                    .strip_prefix("run:")
+                    .map(|rest| (leading_indent, rest))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some((parent_indent, after_run)) = after_run_opt {
+            let inline = after_run.trim();
+            let is_block_scalar = matches!(inline, "|" | "|-" | "|+" | ">" | ">-" | ">+");
+            let mut block_lines = Vec::new();
+            if !is_block_scalar && !inline.is_empty() {
+                block_lines.push(inline);
+                idx += 1;
+            } else {
+                idx += 1;
+                let mut content_indent: Option<usize> = None;
+                while idx < lines.len() {
+                    let bl = lines[idx];
+                    let btrim = bl.trim();
+                    let bindent = bl.len() - bl.trim_start().len();
+                    if !btrim.is_empty() {
+                        if bindent <= parent_indent {
+                            break;
+                        }
+                        if let Some(ci) = content_indent {
+                            if bindent < ci {
+                                break;
+                            }
+                        } else {
+                            content_indent = Some(bindent);
+                        }
+                        if !btrim.starts_with('#') {
+                            block_lines.push(btrim);
+                        }
+                    }
+                    idx += 1;
+                }
+            }
+            for stmt in block_lines {
+                for forbidden in [
+                    "if ", "if\t", "elif ", "else", "fi", "case ", "case\t", "esac", "for ",
+                    "for\t", "while ", "while\t", "until ", "until\t",
+                ] {
+                    if stmt.starts_with(forbidden)
+                        || stmt.contains(&format!("; {forbidden}"))
+                        || stmt.contains(&format!("&& {forbidden}"))
+                        || stmt.contains(&format!("|| {forbidden}"))
+                        || stmt.contains(&format!("| {forbidden}"))
+                    {
+                        return Err(format!(
+                            "workflow {label} contains shell branch/loop `{stmt}` in run step"
+                        ));
+                    }
+                }
+            }
+            continue;
+        }
+        idx += 1;
+    }
+    Ok(())
+}
+
 #[test]
 fn workflows_have_no_shell_branches_or_loops_and_ci_subcommands_enforce_all_facts_issue_35() {
     use std::os::unix::fs::PermissionsExt;
@@ -1349,7 +1427,7 @@ fn workflows_have_no_shell_branches_or_loops_and_ci_subcommands_enforce_all_fact
 
     let ws = workspace_root();
 
-    // 1. Every `.github/workflows/*.yml` `run:` block must only call programs sequentially
+    // 1. Every `.github/workflows/*.yml` `run:` or `- run:` block must only call programs sequentially
     //    (zero shell `if`, `case`, `for`, `while` or `until` branches/loops).
     let wf_dir = ws.join(".github/workflows");
     let mut checked_workflows = 0usize;
@@ -1361,53 +1439,29 @@ fn workflows_have_no_shell_branches_or_loops_and_ci_subcommands_enforce_all_fact
         }
         checked_workflows += 1;
         let text = fs::read_to_string(&path).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        let mut idx = 0usize;
-        while idx < lines.len() {
-            let line = lines[idx];
-            let trimmed = line.trim_start();
-            if let Some(after_run) = trimmed.strip_prefix("run:") {
-                let indent = line.len() - trimmed.len();
-                let inline = after_run.trim();
-                let mut block_lines = Vec::new();
-                if inline != "|" && inline != ">-" && inline != ">" && !inline.is_empty() {
-                    block_lines.push(inline);
-                    idx += 1;
-                } else {
-                    idx += 1;
-                    while idx < lines.len() {
-                        let bl = lines[idx];
-                        let btrim = bl.trim();
-                        let bindent = bl.len() - bl.trim_start().len();
-                        if !btrim.is_empty() && bindent <= indent {
-                            break;
-                        }
-                        if !btrim.is_empty() && !btrim.starts_with('#') {
-                            block_lines.push(btrim);
-                        }
-                        idx += 1;
-                    }
-                }
-                for stmt in block_lines {
-                    for forbidden in [
-                        "if ", "if\t", "elif ", "else", "fi", "case ", "esac", "for ", "while ",
-                        "until ",
-                    ] {
-                        assert!(
-                            !stmt.starts_with(forbidden)
-                                && !stmt.contains(&format!("; {forbidden}"))
-                                && !stmt.contains(&format!("&& {forbidden}")),
-                            "workflow {} contains shell branch/loop `{stmt}` in run step",
-                            path.display()
-                        );
-                    }
-                }
-                continue;
-            }
-            idx += 1;
-        }
+        verify_workflow_yaml_no_shell_branches_or_loops(&path.display().to_string(), &text)
+            .unwrap();
     }
     assert!(checked_workflows >= 3);
+
+    // Issue #58 point 7 regression: a `- run: |` step containing a shell `for` loop must be rejected.
+    let check_yml = fs::read_to_string(wf_dir.join("check.yml")).unwrap();
+    let mutated_check_yml = format!(
+        "{check_yml}\n      - run: |\n          for file in *.md; do echo \"$file\"; done\n"
+    );
+    let err_dash_run =
+        verify_workflow_yaml_no_shell_branches_or_loops("check.yml", &mutated_check_yml)
+            .expect_err("`- run: |` with shell `for` loop must be rejected (#58)");
+    assert!(
+        err_dash_run.contains("for file in *.md"),
+        "got: {err_dash_run}"
+    );
+    let mutated_inline_dash_run =
+        format!("{check_yml}\n      - run: if [ -f README.md ]; then echo hi; fi\n");
+    assert!(
+        verify_workflow_yaml_no_shell_branches_or_loops("check.yml", &mutated_inline_dash_run)
+            .is_err()
+    );
 
     // 2. ` guidelines/engineering-guidelines.md` and `guidelines/delivery-and-ops.md` document the rules
     let eng_md = fs::read_to_string(ws.join("guidelines/engineering-guidelines.md")).unwrap();

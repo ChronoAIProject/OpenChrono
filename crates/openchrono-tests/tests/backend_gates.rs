@@ -963,46 +963,121 @@ fn boundary_flow_rejects_uncalled_proven_fn_scans_non_cargo_target_and_catches_h
     )
     .expect("Cargo target/ with CACHEDIR.TAG must be skipped");
 
-    // 3. Every one of the 7 AST forms from Issue #3 must fail without an honest explanation
+    // 3. Every AST form, binary/compound operator, macro and combinator from Issue #3 and #58 point 9
+    //    must fail in isolation (without a confounding `-> bool` return type) and report its own label.
     let cases = [
         (
             "path_call_bool_then",
-            "pub fn f(b: u64, a: u64) -> Option<u64> { bool::then(b >= a, || b - a) }",
+            "pub fn f(flag: bool, b: u64) -> Option<u64> { bool::then(flag, || b) }",
+            "contains 'then()'",
         ),
         (
             "generic_call_then_turbofish",
-            "pub fn f(b: u64, a: u64) -> Option<u64> { (b >= a).then::<u64, _>(|| b - a) }",
+            "pub fn f(flag: bool, b: u64) -> Option<u64> { flag.then::<u64, _>(|| b) }",
+            "contains '.then()'",
         ),
         (
-            "bitwise_bool_and_or",
-            "pub fn f(v: bool, f_flag: bool) -> bool { (v | f_flag) & !f_flag }",
+            "logical_and",
+            "pub fn f(a: bool, b: bool) -> u8 { (a && b) as u8 }",
+            "contains '&&'",
+        ),
+        (
+            "logical_or",
+            "pub fn f(a: bool, b: bool) -> u8 { (a || b) as u8 }",
+            "contains '||'",
+        ),
+        (
+            "bitwise_and",
+            "pub fn f(a: u8, b: u8) -> u8 { a & b }",
+            "contains '&'",
+        ),
+        (
+            "bitwise_or",
+            "pub fn f(a: u8, b: u8) -> u8 { a | b }",
+            "contains '|'",
+        ),
+        (
+            "bitwise_xor",
+            "pub fn f(a: u8, b: u8) -> u8 { a ^ b }",
+            "contains '^'",
+        ),
+        (
+            "assign_bitand",
+            "pub fn f(mut a: u8, b: u8) -> u8 { a &= b; a }",
+            "contains '&='",
+        ),
+        (
+            "assign_bitor",
+            "pub fn f(mut a: u8, b: u8) -> u8 { a |= b; a }",
+            "contains '|='",
+        ),
+        (
+            "assign_bitxor",
+            "pub fn f(mut a: u8, b: u8) -> u8 { a ^= b; a }",
+            "contains '^='",
         ),
         (
             "comparison_eq",
-            "pub fn f(role: &str) -> bool { role == \"admin\" }",
+            "pub fn f(role: &str) -> u8 { (role == \"admin\") as u8 }",
+            "contains '=='",
+        ),
+        (
+            "comparison_ne",
+            "pub fn f(role: &str) -> u8 { (role != \"admin\") as u8 }",
+            "contains '!='",
+        ),
+        (
+            "comparison_lt",
+            "pub fn f(a: u64, b: u64) -> u8 { (a < b) as u8 }",
+            "contains '<'",
+        ),
+        (
+            "comparison_le",
+            "pub fn f(a: u64, b: u64) -> u8 { (a <= b) as u8 }",
+            "contains '<='",
+        ),
+        (
+            "comparison_gt",
+            "pub fn f(a: u64, b: u64) -> u8 { (a > b) as u8 }",
+            "contains '>'",
+        ),
+        (
+            "comparison_ge",
+            "pub fn f(a: u64, b: u64) -> u8 { (a >= b) as u8 }",
+            "contains '>='",
         ),
         (
             "let_else_branch",
-            "pub fn f(b: u64, a: u64) -> u64 { let Some(r) = b.checked_sub(a) else { return 0; }; r }",
+            "pub fn f(opt: Option<u64>) -> u64 { let Some(r) = opt else { return 0; }; r }",
+            "contains 'let-else'",
         ),
         (
             "if_inside_vec_macro",
-            "pub fn f(b: u64, a: u64) -> u64 { vec![if b > a { b - a } else { 0 }][0] }",
+            "pub fn f(flag: bool, b: u64) -> u64 { vec![if flag { b } else { 0 }][0] }",
+            "contains 'macro token 'if''",
+        ),
+        (
+            "matches_macro_decision",
+            "pub fn f(opt: Option<u64>) -> u8 { matches!(opt, Some(1)) as u8 }",
+            "contains 'matches!'",
         ),
         (
             "is_some_and_combinator",
-            "pub fn f(b: Option<u64>) -> bool { b.is_some_and(|_| true) }",
+            "pub fn f(b: Option<u64>) -> u8 { b.is_some_and(|_| true) as u8 }",
+            "contains '.is_some_and()'",
         ),
         (
             "select_macro_decision",
             "pub async fn f() -> u32 { tokio::select! { a = one() => a, b = two() => b } }",
+            "contains 'select!'",
         ),
         (
             "bool_return_from_library_method",
             "pub fn f(role: &str) -> bool { [\"admin\", \"owner\"].contains(&role) }",
+            "returns 'bool'",
         ),
     ];
-    for (case_name, fn_code) in cases {
+    for (case_name, fn_code, expected_fragment) in cases {
         fs::write(
             &adapter_path,
             format!(
@@ -1018,8 +1093,8 @@ fn boundary_flow_rejects_uncalled_proven_fn_scans_non_cargo_target_and_catches_h
         )
         .expect_err(&format!("AST case {case_name} must be rejected"));
         assert!(
-            err_case.contains("control-flow violations"),
-            "case {case_name} got unexpected error: {err_case}"
+            err_case.contains("control-flow violations") && err_case.contains(expected_fragment),
+            "case {case_name} expected `{expected_fragment}`, got: {err_case}"
         );
     }
 
@@ -1476,4 +1551,416 @@ fn boundary_flow_reason_facts_enforce_flow_explanation_named_proven_and_uncalled
             && err_mech_uncalled.contains("does not call 'reserve_units'"),
         "got: {err_mech_uncalled}"
     );
+}
+
+#[test]
+fn gates_enforce_without_branching_call_checks_scan_roots_nested_markers_error_spans_mutant_lines_and_package_paths_issue_58()
+ {
+    // 1. Shipped sample with `"without branching"` in its reason MUST still fail when the call
+    //    to `reserve_units` is removed (`let remaining = reserve_units(current, amount)?;` -> `let remaining = current;`).
+    let sample1 = setup_sample();
+    let adapter_path = sample1.path().join("crates/adapter/src/lib.rs");
+    let shipped_adapter = fs::read_to_string(&adapter_path).expect("read shipped sample adapter");
+    assert!(
+        shipped_adapter.contains("without branching"),
+        "shipped sample adapter must exercise 'without branching' in its reason"
+    );
+    fs::write(
+        &adapter_path,
+        shipped_adapter.replace(
+            "let remaining = reserve_units(current, amount)?;",
+            "let remaining = current;",
+        ),
+    )
+    .unwrap();
+    let err_p1 = run_gates(
+        sample1.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect_err("shipped sample without reserve_units call must be rejected (#58 point 1)");
+    assert!(
+        err_p1.contains("names Verus-proved function 'reserve_units'")
+            && err_p1.contains("does not call 'reserve_units'"),
+        "got: {err_p1}"
+    );
+
+    // 2. `boundary-flow` refuses `"scan_roots": []` and a scan directory containing zero `.rs` files.
+    let sample2 = setup_sample();
+    write_file(
+        sample2.path(),
+        "crates/adapter/src/unlisted_extra.rs",
+        &format!(
+            "// verus-boundary {} Simple wrapper.\npub fn unlisted(x: u32) -> bool {{ if x > 0 {{ true }} else {{ false }} }}\n",
+            "a".repeat(64)
+        ),
+    );
+    let cfg2_path = sample2.path().join(".chrono-harness/backend-gates.json");
+    let orig_cfg2: Value =
+        serde_json::from_str(&fs::read_to_string(&cfg2_path).unwrap()).expect("parse sample cfg");
+    let mut empty_roots_cfg = orig_cfg2.clone();
+    empty_roots_cfg["boundary_flow"]["scan_roots"] = json!([]);
+    fs::write(&cfg2_path, empty_roots_cfg.to_string()).unwrap();
+    let err_empty_roots = run_gates(
+        sample2.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect_err("empty scan_roots must be rejected (#58 point 2)");
+    assert!(
+        err_empty_roots.contains("'boundary_flow.scan_roots' must be a non-empty list"),
+        "got: {err_empty_roots}"
+    );
+
+    fs::create_dir_all(sample2.path().join("empty_scan_dir")).unwrap();
+    let mut zero_rs_cfg = orig_cfg2;
+    zero_rs_cfg["boundary_flow"]["scan_roots"] = json!(["empty_scan_dir"]);
+    fs::write(&cfg2_path, zero_rs_cfg.to_string()).unwrap();
+    let err_zero_rs = run_gates(
+        sample2.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect_err("scan_roots with 0 Rust files must be rejected (#58 point 2)");
+    assert!(
+        err_zero_rs.contains("scanned 0 workspace Rust files"),
+        "got: {err_zero_rs}"
+    );
+
+    // 3. A `// verus-boundary` marker on a nested function inside another function is inspected and refused.
+    let sample3 = setup_sample();
+    let adapter3_path = sample3.path().join("crates/adapter/src/lib.rs");
+    let orig_adapter3 = fs::read_to_string(&adapter3_path).unwrap();
+    fs::write(
+        &adapter3_path,
+        format!(
+            "{orig_adapter3}\npub fn outer_unmarked(v: u32) -> bool {{\n    // verus-boundary {} Simple wrapper.\n    fn nested_decider(x: u32) -> bool {{\n        if x > 0 {{ true }} else {{ false }}\n    }}\n    nested_decider(v)\n}}\n",
+            "b".repeat(64)
+        ),
+    )
+    .unwrap();
+    let err_nested = run_gates(
+        sample3.path(),
+        ".chrono-harness/backend-gates.json",
+        "boundary-flow",
+    )
+    .expect_err("nested function with branching and false reason must be rejected (#58 point 3)");
+    assert!(
+        err_nested.contains("nested_decider") && err_nested.contains("control-flow violations"),
+        "got: {err_nested}"
+    );
+
+    // 4. `proof-controls` refuses a warning inside `target` when the actual verification error is in `other`,
+    //    and refuses when `target`'s error message does not match `expect_output` even if `other`'s error does.
+    let sample4 = setup_sample();
+    let current_exe = std::env::current_exe().expect("test binary path");
+    // Build a tiny Rust helper binary (no shell script!) to act as Verus diagnostic emitter.
+    let fake_verus_rs = sample4.path().join("fake_verus_diag.rs");
+    let fake_verus_bin = sample4.path().join("fake_verus_diag");
+    let _ = current_exe;
+    fs::write(
+        &fake_verus_rs,
+        r#"fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut src = String::new();
+    let mut prev = "";
+    for a in &args[1..] {
+        if prev != "-o" && a.ends_with(".rs") {
+            src = a.clone();
+        }
+        prev = a.as_str();
+    }
+    let text = std::fs::read_to_string(&src).unwrap_or_default();
+    if text.contains("WARN_IN_TARGET_ERR_IN_OTHER") {
+        eprintln!("warning: unnecessary parentheses around assigned value");
+        eprintln!("  --> {src}:11:9");
+        eprintln!("   |");
+        eprintln!("11 |         let z = (x);");
+        eprintln!("error: postcondition not satisfied");
+        eprintln!("  --> {src}:1:1");
+        eprintln!("   |");
+        println!("{{\"verification-results\":{{\"verified\":1,\"errors\":1}}}}");
+        std::process::exit(1);
+    }
+    if text.contains("SPLIT_MSG_ACROSS_ERRORS") {
+        eprintln!("error: precondition not satisfied");
+        eprintln!("  --> {src}:11:9");
+        eprintln!("error: postcondition not satisfied");
+        eprintln!("  --> {src}:1:1");
+        println!("{{\"verification-results\":{{\"verified\":0,\"errors\":2}}}}");
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    let rustc_st = Command::new("rustc")
+        .args([
+            fake_verus_rs.to_str().unwrap(),
+            "-o",
+            fake_verus_bin.to_str().unwrap(),
+        ])
+        .status()
+        .expect("compile fake_verus_diag");
+    assert!(rustc_st.success());
+
+    let cfg4_path = sample4.path().join(".chrono-harness/backend-gates.json");
+    fs::write(
+        &cfg4_path,
+        json!({
+            "schema": "openchrono-backend-gates/v1",
+            "proof_controls": [{
+                "id": "warn-in-target-err-in-other",
+                "source": "crates/policy/src/lib.rs",
+                "root": "crates/policy/src/lib.rs",
+                "function": "reserve_units",
+                "find": "Ok(balance - amount)",
+                "replace": "Ok(0) /* WARN_IN_TARGET_ERR_IN_OTHER */",
+                "expect_output": "postcondition not satisfied",
+                "verus": fake_verus_bin.to_str().unwrap()
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err_warn_target = run_gates(
+        sample4.path(),
+        ".chrono-harness/backend-gates.json",
+        "proof-controls",
+    )
+    .expect_err("warning in target + error in other must be rejected (#58 point 4)");
+    assert!(
+        err_warn_target.contains("outside target function"),
+        "got: {err_warn_target}"
+    );
+
+    fs::write(
+        &cfg4_path,
+        json!({
+            "schema": "openchrono-backend-gates/v1",
+            "proof_controls": [{
+                "id": "split-msg-across-errors",
+                "source": "crates/policy/src/lib.rs",
+                "root": "crates/policy/src/lib.rs",
+                "function": "reserve_units",
+                "find": "Ok(balance - amount)",
+                "replace": "Ok(0) /* SPLIT_MSG_ACROSS_ERRORS */",
+                "expect_output": "postcondition not satisfied",
+                "verus": fake_verus_bin.to_str().unwrap()
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err_split_msg = run_gates(
+        sample4.path(),
+        ".chrono-harness/backend-gates.json",
+        "proof-controls",
+    )
+    .expect_err("expected message in other function's error must be rejected (#58 point 4)");
+    assert!(
+        err_split_msg.contains("did not produce expected diagnostic"),
+        "got: {err_split_msg}"
+    );
+
+    // 5a. `unit-mutants` custom runner (`expect_failure_output`): named test `independent` passes
+    //     on one line while another test prints the failure marker on a different line -> refused!
+    let sample5 = setup_sample();
+    let custom_runner_rs = sample5.path().join("custom_runner.rs");
+    let custom_runner_bin = sample5.path().join("custom_runner");
+    fs::write(
+        &custom_runner_rs,
+        r#"fn main() {
+    let text = std::fs::read_to_string("crates/adapter/src/lib.rs").unwrap_or_default();
+    if text.contains("store.write_balance(account, remaining)?;") {
+        println!("test independent ... ok");
+        println!("test other_case ... ok");
+        std::process::exit(0);
+    }
+    println!("test independent ... ok");
+    println!("test other_case ... CUSTOM_FAIL_MARKER");
+    std::process::exit(1);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .args([
+                custom_runner_rs.to_str().unwrap(),
+                "-o",
+                custom_runner_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let cfg5_path = sample5.path().join(".chrono-harness/backend-gates.json");
+    fs::write(
+        &cfg5_path,
+        json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "custom-runner-other-test-failed",
+                "source": "crates/adapter/src/lib.rs",
+                "find": "store.write_balance(account, remaining)?;",
+                "replace": "store.write_balance(account, current)?;",
+                "test_argv": [custom_runner_bin.to_str().unwrap()],
+                "expect_test": "independent",
+                "expect_failure_output": "CUSTOM_FAIL_MARKER"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err_custom_other = run_gates(
+        sample5.path(),
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    )
+    .expect_err(
+        "custom runner where independent passed and other failed must be rejected (#58 point 5a)",
+    );
+    assert!(
+        err_custom_other.contains("expected test \"independent\" did not fail"),
+        "got: {err_custom_other}"
+    );
+
+    // 5b. `unit-mutants` Cargo branch: a compile error whose text contains `FAIL [` and `expect_test`
+    //     must be rejected as a compilation failure, never counted as a killed mutant!
+    fs::write(
+        &cfg5_path,
+        json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "cargo-compile-err-with-fail-bracket",
+                "source": "crates/adapter/src/lib.rs",
+                "find": "store.write_balance(account, remaining)?;",
+                "replace": "compile_error!(\"\\nFAIL [ 0.01s] sample-adapter persists_verified_remainder_and_preserves_balance_on_refusal\\n\");",
+                "test_argv": ["cargo", "test", "--offline", "--locked", "--manifest-path", "Cargo.toml", "-p", "sample-adapter"],
+                "expect_test": "persists_verified_remainder_and_preserves_balance_on_refusal"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err_cargo_fail_text = run_gates(
+        sample5.path(),
+        ".chrono-harness/backend-gates.json",
+        "unit-mutants",
+    )
+    .expect_err(
+        "Cargo compile error mentioning `FAIL [` and test name must be rejected (#58 point 5b)",
+    );
+    assert!(
+        err_cargo_fail_text.contains("broke compilation"),
+        "got: {err_cargo_fail_text}"
+    );
+
+    // 6a. `boundaries`: an external package with the same name as a workspace package (`sample-policy`)
+    //     must be treated as external so `forbidden_external_dependencies` applies to it.
+    let outer6 = tempfile::Builder::new()
+        .prefix("openchrono-boundaries-58-")
+        .tempdir()
+        .unwrap();
+    let ws6 = outer6.path().join("workspace");
+    copy_workspace(&sample_root(), &ws6).unwrap();
+    let ext_same_name = outer6.path().join("external-sample-policy");
+    write_file(
+        &ext_same_name,
+        "Cargo.toml",
+        "[package]\nname = \"sample-policy\"\nversion = \"9.9.9\"\nedition = \"2021\"\n",
+    );
+    write_file(&ext_same_name, "src/lib.rs", "pub fn ext() {}\n");
+
+    let adapter_toml6 = ws6.join("crates/adapter/Cargo.toml");
+    let orig_adapter_toml6 = fs::read_to_string(&adapter_toml6).unwrap();
+    fs::write(
+        &adapter_toml6,
+        format!(
+            "{orig_adapter_toml6}\n[dev-dependencies]\next_shadow = {{ package = \"sample-policy\", path = {:?} }}\n",
+            ext_same_name.display().to_string()
+        ),
+    )
+    .unwrap();
+    let cfg6_path = ws6.join(".chrono-harness/backend-gates.json");
+    let mut cfg6: Value = serde_json::from_str(&fs::read_to_string(&cfg6_path).unwrap()).unwrap();
+    cfg6["boundaries"]["packages"]["sample-adapter"]["forbidden_external_dependencies"] =
+        json!(["sample-policy"]);
+    fs::write(&cfg6_path, cfg6.to_string()).unwrap();
+    let err_ext_shadow = run_gates(&ws6, ".chrono-harness/backend-gates.json", "boundaries")
+        .expect_err("external crate sharing workspace package name must trigger forbidden_external_dependencies (#58 point 6a)");
+    assert!(
+        err_ext_shadow.contains("sample-adapter -> sample-policy")
+            && err_ext_shadow.contains("forbidden_external_dependencies"),
+        "got: {err_ext_shadow}"
+    );
+    fs::write(&adapter_toml6, &orig_adapter_toml6).unwrap();
+
+    // 6b. `boundaries`: two manifests in `manifest_paths` declaring the same package name must be
+    //     refused in BOTH manifest orders!
+    write_file(
+        &ws6,
+        "dup-a/Cargo.toml",
+        "[package]\nname = \"dup-crate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    );
+    write_file(&ws6, "dup-a/src/lib.rs", "");
+    assert!(
+        Command::new("cargo")
+            .args([
+                "generate-lockfile",
+                "--offline",
+                "--manifest-path",
+                ws6.join("dup-a/Cargo.toml").to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    write_file(
+        &ws6,
+        "dup-b/Cargo.toml",
+        "[package]\nname = \"dup-crate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    );
+    write_file(&ws6, "dup-b/src/lib.rs", "");
+    assert!(
+        Command::new("cargo")
+            .args([
+                "generate-lockfile",
+                "--offline",
+                "--manifest-path",
+                ws6.join("dup-b/Cargo.toml").to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    for pair in [
+        json!(["dup-a/Cargo.toml", "dup-b/Cargo.toml"]),
+        json!(["dup-b/Cargo.toml", "dup-a/Cargo.toml"]),
+    ] {
+        fs::write(
+            &cfg6_path,
+            json!({
+                "schema": "openchrono-backend-gates/v1",
+                "boundaries": {
+                    "manifest_paths": pair,
+                    "packages": {
+                        "dup-crate": {
+                            "allowed_dependencies": []
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let err_dup_pkg = run_gates(&ws6, ".chrono-harness/backend-gates.json", "boundaries")
+            .expect_err("duplicate package name across manifest_paths must be rejected in every order (#58 point 6b)");
+        assert!(
+            err_dup_pkg.contains("Duplicate workspace package name \"dup-crate\""),
+            "got: {err_dup_pkg}"
+        );
+    }
 }

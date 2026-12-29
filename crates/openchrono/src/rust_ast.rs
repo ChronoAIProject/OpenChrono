@@ -371,7 +371,7 @@ struct ReasonAnalysis {
     is_declared_mechanical: bool,
 }
 
-// verus-boundary 6744c24fe9fa4a40093b6b0b355be26795c88a911b211d66fe217bc8b8124b98 mechanical: tokenizes `<reason>` prose to check mechanical flow explanation, `mechanical:` declaration, and whether every named Verus-proved function is actually called in the body.
+// verus-boundary ac4831226969961c66e0208c64a45d120f334dfac45291758e04c1116eda02fb mechanical: tokenizes `<reason>` prose to check mechanical flow explanation, `mechanical:` declaration, and whether every named Verus-proved function is actually called in the body.
 fn evaluate_boundary_reason(
     reason: &str,
     known_proven_fns: &BTreeSet<String>,
@@ -380,21 +380,6 @@ fn evaluate_boundary_reason(
     let trimmed = reason.trim();
     let lower = trimmed.to_ascii_lowercase();
     let is_declared_mechanical = lower.starts_with("mechanical:");
-    if lower.contains("without branching") || lower.contains("branch-free") {
-        return ReasonAnalysis {
-            explains_flow: false,
-            names_called_proven: false,
-            uncalled_proven: Vec::new(),
-            is_declared_mechanical,
-        };
-    }
-
-    let prose_after_prefix = if is_declared_mechanical {
-        trimmed["mechanical:".len()..].trim()
-    } else {
-        trimmed
-    };
-    let words: Vec<&str> = prose_after_prefix.split_whitespace().collect();
     let mut names_called_proven = false;
     let mut uncalled_set = BTreeSet::new();
     for raw_token in trimmed.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
@@ -406,6 +391,21 @@ fn evaluate_boundary_reason(
             }
         }
     }
+    if lower.contains("without branching") || lower.contains("branch-free") {
+        return ReasonAnalysis {
+            explains_flow: false,
+            names_called_proven,
+            uncalled_proven: uncalled_set.into_iter().collect(),
+            is_declared_mechanical,
+        };
+    }
+
+    let prose_after_prefix = if is_declared_mechanical {
+        trimmed["mechanical:".len()..].trim()
+    } else {
+        trimmed
+    };
+    let words: Vec<&str> = prose_after_prefix.split_whitespace().collect();
     let flow_clues = [
         "walk", "iterat", "loop", "scan", "pars", "dispatch", "rout", "check", "collect", "read",
         "stream", "cursor", "map", "propagat", "poll", "wait", "token", "classif", "delegat",
@@ -420,7 +420,7 @@ fn evaluate_boundary_reason(
     }
 }
 
-// verus-boundary f8ad29611f2a2935bd3d07af5b3a019fff419baaed9ecb7f4ac082f0907d08a6 Scans syntax-tree sibling lists for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies and call sets, and adjudicates each function via verified_selection::decide_boundary_function.
+// verus-boundary 2cd5490fc2c8ef960556993d7017bb33e7c9c11547432e24b3fd405fcca9533a Scans syntax-tree sibling lists (including nested function bodies) for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies and call sets, and adjudicates each function via verified_selection::decide_boundary_function.
 pub fn inspect_boundary_functions_in_file(
     rel_path: &str,
     source: &str,
@@ -461,6 +461,14 @@ pub fn inspect_boundary_functions_in_file(
                     }
 
                     let fn_node = if container.kind() == "function_item" {
+                        let Some(name_node) = container.child_by_field_name("name") else {
+                            return Err(format!("{rel_path}:{line}: missing function identifier."));
+                        };
+                        if child.end_byte() > name_node.start_byte() {
+                            return Err(format!(
+                                "{rel_path}:{line}: // verus-boundary must immediately precede a production fn declaration."
+                            ));
+                        }
                         container
                     } else {
                         let mut look = idx + 1;
@@ -527,6 +535,7 @@ pub fn inspect_boundary_functions_in_file(
                         mechanical_only: ra.is_declared_mechanical && !ra.names_called_proven,
                         accepted,
                     });
+                    containers.push(body_node);
                     if container.kind() == "function_item" {
                         break;
                     }
@@ -534,7 +543,7 @@ pub fn inspect_boundary_functions_in_file(
                     continue;
                 }
             }
-            if child.kind() != "function_item" && child.kind() != "macro_definition" {
+            if child.kind() != "macro_definition" {
                 containers.push(child);
             }
             idx += 1;

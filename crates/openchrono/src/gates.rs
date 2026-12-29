@@ -12,7 +12,7 @@ use crate::verified_mutants::{
     is_mutant_killed, is_mutant_runner_admitted, is_proof_control_verified, line_in_span,
 };
 use crate::verified_paths::{is_valid_relative_path, is_valid_safe_id, should_skip_workspace_dir};
-use crate::verified_selection::decide_gate_coverage;
+use crate::verified_selection::{decide_boundary_flow_coverage, decide_gate_coverage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -231,7 +231,7 @@ fn apply_single_edit(
         .map_err(|e| format!("{label}: cannot write {}: {e}", file_path.display()))
 }
 
-// verus-boundary 3fdfe0d2c52b08b4461e56ec1bc2e97d261adbac21da606371727a92f1d11491 Reads `cargo metadata --locked`, builds internal and external dependency check vectors, proves acyclicity and edge admission via verified_dag::compute_topological_rank and verified_dag::evaluate_dependency_graph, and runs configured external checks.
+// verus-boundary 53d712fbe91a828fac501f61fe061842e5d48a22e7f60587a6f0a573326465ab Reads `cargo metadata --locked`, builds internal and external dependency check vectors, proves acyclicity and edge admission via verified_dag::compute_topological_rank and verified_dag::evaluate_dependency_graph, and runs configured external checks.
 pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value, String> {
     if section.packages.is_empty() {
         return Err("'boundaries.packages' must declare workspace crates.".to_owned());
@@ -304,6 +304,7 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
     };
 
     let mut workspace_pkgs: BTreeMap<String, Value> = BTreeMap::new();
+    let mut manifest_canon_to_name: BTreeMap<PathBuf, String> = BTreeMap::new();
     for manifest_rel in &manifests {
         let proc_res = run_bounded_command(
             &[
@@ -351,6 +352,19 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("Package missing name in {manifest_rel}"))?
                 .to_owned();
+            let pkg_manifest_str = pkg
+                .get("manifest_path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("Package {name} missing manifest_path in {manifest_rel}"))?;
+            let pkg_manifest_canon = Path::new(pkg_manifest_str)
+                .canonicalize()
+                .map_err(|e| format!("Cannot resolve package manifest {pkg_manifest_str}: {e}"))?;
+            if workspace_pkgs.contains_key(&name) {
+                return Err(format!(
+                    "Duplicate workspace package name {name:?} across boundaries manifests."
+                ));
+            }
+            manifest_canon_to_name.insert(pkg_manifest_canon, name.clone());
             workspace_pkgs.insert(name, pkg.clone());
         }
     }
@@ -416,7 +430,14 @@ pub fn check_boundaries(root: &Path, section: &BoundariesConfig) -> Result<Value
                 continue;
             };
             let is_dev = dep.get("kind").and_then(Value::as_str) == Some("dev");
-            if workspace_pkgs.contains_key(target) {
+            let is_internal_dep = dep.get("source").is_none_or(Value::is_null)
+                && dep
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .and_then(|p| Path::new(p).join("Cargo.toml").canonicalize().ok())
+                    .and_then(|canon| manifest_canon_to_name.get(&canon))
+                    .is_some_and(|member_name| member_name == target);
+            if is_internal_dep {
                 let permitted = if is_dev {
                     allow_dev_map[name].contains(target)
                 } else {
@@ -552,7 +573,7 @@ fn collect_rust_files_under(
     Ok(files)
 }
 
-// verus-boundary a682895bcf961023262dd9741eb9d525fe0ad6caf0d8ab70ff2f1d654afed1ae Scans all workspace `.rs` syntax trees for proven functions and unlisted `// verus-boundary` markers, inspects configured boundary sources, records `mechanical_only_functions`, and adjudicates non-empty coverage via verified_selection::decide_gate_coverage.
+// verus-boundary 8f43a2dc99f5faedd78a0cefde92fff8e8b0cc7436a5f8917f6828c908f774a6 Scans all workspace `.rs` syntax trees for proven functions and unlisted `// verus-boundary` markers, inspects configured boundary sources, records `mechanical_only_functions`, and adjudicates non-empty scan and function coverage via verified_selection::decide_boundary_flow_coverage.
 pub fn check_boundary_flow(root: &Path, section: &BoundaryFlowConfig) -> Result<Value, String> {
     if section.sources.is_empty() {
         return Err("'boundary_flow.sources' must list Rust production files.".to_owned());
@@ -568,10 +589,13 @@ pub fn check_boundary_flow(root: &Path, section: &BoundaryFlowConfig) -> Result<
         listed_set.insert(rel.clone());
     }
 
-    let scan_roots = section
-        .scan_roots
-        .clone()
-        .unwrap_or_else(|| vec![".".to_owned()]);
+    let scan_roots = match &section.scan_roots {
+        Some(list) if list.is_empty() => {
+            return Err("'boundary_flow.scan_roots' must be a non-empty list.".to_owned());
+        }
+        Some(list) => list.clone(),
+        None => vec![".".to_owned()],
+    };
     let all_rs_files = collect_rust_files_under(root, &scan_roots)?;
 
     let mut known_proven_fns: BTreeSet<String> = section.proven_functions.iter().cloned().collect();
@@ -638,11 +662,18 @@ pub fn check_boundary_flow(root: &Path, section: &BoundaryFlowConfig) -> Result<
         }
     }
 
-    if !decide_gate_coverage(
+    if !decide_boundary_flow_coverage(
+        all_rs_files.len(),
         inspected_functions,
         unlisted_with_boundary.len(),
         violations.len(),
     ) {
+        if all_rs_files.is_empty() {
+            return Err(
+                "boundary-flow scanned 0 workspace Rust files under boundary_flow.scan_roots."
+                    .to_owned(),
+            );
+        }
         if !unlisted_with_boundary.is_empty() {
             return Err(format!(
                 "Unlisted Rust files contain // verus-boundary functions (add to boundary_flow.sources): {unlisted_with_boundary:?}"
@@ -690,43 +721,95 @@ fn parse_verus_verification_failed(stdout: &str, stderr: &str) -> bool {
         && combined.contains("error")
 }
 
-// verus-boundary 7ac600515932be2ea17a13f6bde8b8d3ca948ac91edadeb0532a8a8dfa1abac0 Checks whether Verus diagnostic spans hit the target function's `(start_line, end_line)` range via verified_mutants::line_in_span (falling back to explicit function-name attribution only when no `--> file:line:col` span is emitted).
-fn verus_error_hits_target_function(
+// verus-boundary 74f663c2a35ab58a3e77796ad120869910886e48105fef5e09e4b18ea7e63bd7 Splits Verus diagnostic output into individual error blocks and checks via verified_mutants::line_in_span whether a single error block both hits the target function's `(start_line, end_line)` span and contains `expect_output` (falling back to function-name attribution only when no `--> file:line:col` span is emitted).
+fn inspect_verus_target_errors(
     source_rel: &str,
     fn_name: &str,
     span: Option<(usize, usize)>,
+    expect_output: &str,
     stdout: &str,
     stderr: &str,
-) -> bool {
+) -> (bool, bool) {
+    let mut error_blocks: Vec<Vec<&str>> = Vec::new();
+    let mut current_error: Option<Vec<&str>> = None;
     let mut saw_any_arrow_span = false;
+
     for raw_line in stderr.lines().chain(stdout.lines()) {
-        let trimmed = raw_line.trim_start();
-        if let Some(loc) = trimmed.strip_prefix("-->") {
-            let loc = loc.trim();
-            let parts: Vec<&str> = loc.rsplitn(3, ':').collect();
-            if parts.len() == 3 {
-                if let Ok(line_no) = parts[1].parse::<usize>() {
-                    saw_any_arrow_span = true;
-                    let file_part = parts[2].replace('\\', "/");
-                    if file_part == source_rel || file_part.ends_with(&format!("/{source_rel}")) {
-                        if let Some((start_line, end_line)) = span {
-                            if line_in_span(line_no, start_line, end_line) {
-                                return true;
-                            }
-                        }
-                    }
+        let trimmed_start = raw_line.trim_start();
+        if let Some(loc) = trimmed_start.strip_prefix("-->") {
+            let parts: Vec<&str> = loc.trim().rsplitn(3, ':').collect();
+            if parts.len() == 3 && parts[1].parse::<usize>().is_ok() {
+                saw_any_arrow_span = true;
+            }
+        }
+        let is_unindented = raw_line.len() == trimmed_start.len();
+        if is_unindented {
+            if (raw_line.starts_with("error:") || raw_line.starts_with("error["))
+                && !raw_line.starts_with("error: aborting due to")
+                && !raw_line.starts_with("error: could not compile")
+            {
+                if let Some(prev) = current_error.take() {
+                    error_blocks.push(prev);
                 }
+                current_error = Some(vec![raw_line]);
+                continue;
+            } else if raw_line.starts_with("warning:")
+                || raw_line.starts_with("warning[")
+                || raw_line.starts_with("error: aborting due to")
+                || raw_line.starts_with("error: could not compile")
+                || raw_line.starts_with("verification results::")
+                || raw_line.starts_with('{')
+            {
+                if let Some(prev) = current_error.take() {
+                    error_blocks.push(prev);
+                }
+                continue;
+            }
+        }
+        if let Some(block) = current_error.as_mut() {
+            block.push(raw_line);
+        }
+    }
+    if let Some(prev) = current_error.take() {
+        error_blocks.push(prev);
+    }
+
+    let mut hit_target = false;
+    let mut matched_expect = false;
+    for block in &error_blocks {
+        let block_text = block.join("\n");
+        let block_hits = if saw_any_arrow_span {
+            block.iter().any(|raw_line| {
+                let Some(loc) = raw_line.trim_start().strip_prefix("-->") else {
+                    return false;
+                };
+                let parts: Vec<&str> = loc.trim().rsplitn(3, ':').collect();
+                if parts.len() != 3 {
+                    return false;
+                }
+                let Ok(line_no) = parts[1].parse::<usize>() else {
+                    return false;
+                };
+                let file_part = parts[2].replace('\\', "/");
+                if file_part != source_rel && !file_part.ends_with(&format!("/{source_rel}")) {
+                    return false;
+                }
+                span.is_some_and(|(s, e)| line_in_span(line_no, s, e))
+            })
+        } else {
+            block_text.contains(fn_name)
+        };
+        if block_hits {
+            hit_target = true;
+            if block_text.contains(expect_output) {
+                matched_expect = true;
             }
         }
     }
-    if saw_any_arrow_span {
-        return false;
-    }
-    let combined = format!("{stdout}\n{stderr}");
-    combined.contains(fn_name)
+    (hit_target, matched_expect)
 }
 
-// verus-boundary 01ae3f0fdca96d07a50fdf6e34ee78e9b8ea5740dba3849d2286c4b6144c0c0d Validates control IDs via verified_paths::is_valid_safe_id, mutates disposable workspace copies, attributes Verus failures to the target function span via verified_mutants::classify_proof_control_process, and verifies non-vacuous postconditions via verified_mutants::is_proof_control_verified.
+// verus-boundary 72d53b690492e2b2bd55df83997c94866a866350b90b16ccc5e7c21dc0f1acbd Validates control IDs via verified_paths::is_valid_safe_id, mutates disposable workspace copies, attributes Verus failures to the target function span via verified_mutants::classify_proof_control_process, and verifies non-vacuous postconditions via verified_mutants::is_proof_control_verified.
 pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Result<Value, String> {
     if controls.is_empty() {
         return Err("'proof_controls' must be a non-empty list.".to_owned());
@@ -817,10 +900,11 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
         let timeout_secs = item.timeout_seconds.unwrap_or(600);
         let res = run_bounded_command(&argv, &work, &[], timeout_secs)?;
         let verus_failed = parse_verus_verification_failed(&res.stdout, &res.stderr);
-        let hit_target = verus_error_hits_target_function(
+        let (hit_target, matched_expect) = inspect_verus_target_errors(
             &item.source,
             &item.function,
             mutated_span,
+            &item.expect_output,
             &res.stdout,
             &res.stderr,
         );
@@ -830,8 +914,6 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
             verus_failed,
             hit_target,
         );
-        let combined = format!("{}\n{}", res.stdout, res.stderr);
-        let matched_expect = combined.contains(&item.expect_output);
 
         if !is_proof_control_verified(has_expected, has_target_fn, outcome, matched_expect) {
             return Err(match outcome {
@@ -865,7 +947,7 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
     Ok(json!({ "controls_verified": controls.len() }))
 }
 
-// verus-boundary 7eb2cbe57b7c56a78a99c72948e58fd34d91ed2a7600372027e4a266a29e88c2 mechanical: scans Cargo or custom test-runner output lines to check whether execution failed on the named target test.
+// verus-boundary ef5587225b818583388d476d7c543499e58aeac133e021a0df32286cd673638d mechanical: scans Cargo or custom test-runner output lines to reject compiler errors and check whether a single failure line names the target test.
 fn inspect_mutant_test_output(
     is_cargo_runner: bool,
     custom_failure_pattern: Option<&str>,
@@ -873,24 +955,52 @@ fn inspect_mutant_test_output(
     stdout: &str,
     stderr: &str,
 ) -> (bool, bool) {
+    let line_mentions_test_name = |line: &str| -> bool {
+        let is_ident_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let hay = line.as_bytes();
+        let needle = expect_test.as_bytes();
+        if needle.is_empty() || needle.len() > hay.len() {
+            return false;
+        }
+        let mut pos = 0usize;
+        while let Some(rel) = line[pos..].find(expect_test) {
+            let idx = pos + rel;
+            let before_ok = idx == 0 || !is_ident_byte(hay[idx - 1]);
+            let after_idx = idx + needle.len();
+            let after_ok = after_idx == hay.len() || !is_ident_byte(hay[after_idx]);
+            if before_ok && after_ok {
+                return true;
+            }
+            pos = idx + 1;
+        }
+        false
+    };
+
     let combined = format!("{stdout}\n{stderr}");
+    let compile_err =
+        combined.contains("could not compile") || combined.contains("error: aborting due to");
+    if compile_err {
+        return (false, false);
+    }
     if is_cargo_runner {
-        let runner_confirmed =
-            combined.contains("test result: FAILED.") || combined.contains("FAIL [");
-        let named_failed = combined.lines().any(|line| {
+        let runner_confirmed = combined.lines().any(|line| {
             let trimmed = line.trim();
-            ((trimmed.starts_with("test ") && trimmed.ends_with("... FAILED"))
-                || trimmed.contains("FAIL ["))
-                && (trimmed.contains(&format!(" {expect_test} "))
-                    || trimmed.contains(&format!("::{expect_test} "))
-                    || trimmed.ends_with(&format!(" {expect_test}")))
+            trimmed.starts_with("test result: FAILED.") || trimmed.starts_with("FAIL [")
         });
+        let named_failed = runner_confirmed
+            && combined.lines().any(|line| {
+                let trimmed = line.trim();
+                ((trimmed.starts_with("test ") && trimmed.ends_with("... FAILED"))
+                    || trimmed.starts_with("FAIL ["))
+                    && line_mentions_test_name(trimmed)
+            });
         (runner_confirmed, named_failed)
     } else if let Some(pattern) = custom_failure_pattern {
-        let compile_err =
-            combined.contains("could not compile") || combined.contains("error: aborting due to");
-        let runner_confirmed = !compile_err && combined.contains(pattern);
-        let named_failed = runner_confirmed && combined.contains(expect_test);
+        let runner_confirmed = combined.lines().any(|line| line.contains(pattern));
+        let named_failed = runner_confirmed
+            && combined
+                .lines()
+                .any(|line| line.contains(pattern) && line_mentions_test_name(line));
         (runner_confirmed, named_failed)
     } else {
         (false, false)

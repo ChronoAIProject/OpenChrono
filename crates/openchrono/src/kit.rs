@@ -529,8 +529,10 @@ pub fn extract_documented_proven_functions(stripped_markdown: &str) -> Vec<(Stri
     extracted
 }
 
-// verus-boundary 8b4fa57be1f17bbaaa53a9d0fad425e0dc9085e8896eda473788c817b295e60d mechanical: parses every Rust source file in `src_dir` and collects executable functions carrying Verus `ensures` postconditions.
-fn collect_crate_proven_functions(src_dir: &Path) -> Result<BTreeSet<String>, String> {
+// verus-boundary e396f5ec54a6a4b9114295d87d725118172abd3e01ba48e9c6a763bdaad2008c mechanical: parses every Rust source file in `src_dir` and collects executable functions carrying Verus `ensures` postconditions grouped by module stem.
+fn collect_crate_proven_functions(
+    src_dir: &Path,
+) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let mut rs_paths = Vec::new();
     let entries = fs::read_dir(src_dir)
         .map_err(|e| format!("Cannot read source directory {}: {e}", src_dir.display()))?;
@@ -542,17 +544,51 @@ fn collect_crate_proven_functions(src_dir: &Path) -> Result<BTreeSet<String>, St
         }
     }
     rs_paths.sort();
-    let mut proven = BTreeSet::new();
+    let mut proven_by_mod: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for p in rs_paths {
         let label = p.display().to_string();
+        let mod_stem = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_owned();
         let src = fs::read_to_string(&p).map_err(|e| format!("Cannot read {label}: {e}"))?;
         let tree = parse_verus_source(&src, &label)?;
-        collect_proven_functions_and_boundary_presence(&src, tree.root_node(), &mut proven);
+        let mut mod_set = BTreeSet::new();
+        collect_proven_functions_and_boundary_presence(&src, tree.root_node(), &mut mod_set);
+        if !mod_set.is_empty() {
+            proven_by_mod.insert(mod_stem, mod_set);
+        }
     }
-    Ok(proven)
+    Ok(proven_by_mod)
 }
 
-// verus-boundary 79ab48ba9e98180ef3cec5b555007b52d32b5ab4c1a5e51b2e8ca8263fb5c0c7 Checks that every backticked function name after "Verus-proved" in plugin Markdown exists among `crates/openchrono/src` proved functions and delegates admission to verified_receipts::admit_documented_proven_functions.
+// verus-boundary f9de207b56611e94f55aade9e2ab62efcc60bb0949ea64a78839c01609a695d5 mechanical: verifies that a documented Verus-proved function reference (`fn_name` or `[crate::|openchrono::]module::fn_name`) resolves to an actual Verus-proved function in that owning module.
+fn documented_proven_ref_exists(
+    raw_tok: &str,
+    short_fn: &str,
+    proven_by_mod: &BTreeMap<String, BTreeSet<String>>,
+) -> bool {
+    let clean = raw_tok.strip_suffix("()").unwrap_or(raw_tok);
+    let segs: Vec<&str> = clean.split("::").collect();
+    if segs.len() <= 1 {
+        return proven_by_mod.values().any(|fns| fns.contains(short_fn));
+    }
+    let prefix = &segs[..segs.len() - 1];
+    let mod_segs = if matches!(prefix.first().copied(), Some("crate" | "openchrono")) {
+        &prefix[1..]
+    } else {
+        prefix
+    };
+    if mod_segs.len() != 1 {
+        return false;
+    }
+    proven_by_mod
+        .get(mod_segs[0])
+        .is_some_and(|fns| fns.contains(short_fn))
+}
+
+// verus-boundary b15bcf37c60a246dec155c57d524a342f209704de29c773c650a0c648aecc9c1 Checks that every backticked function name (including any `module::` prefix) after "Verus-proved" in plugin Markdown exists among `crates/openchrono/src` proved functions and delegates admission to verified_receipts::admit_documented_proven_functions.
 fn check_documented_proven_functions(
     files: &BTreeMap<String, Vec<u8>>,
     checkout_root: &Path,
@@ -561,7 +597,8 @@ fn check_documented_proven_functions(
     if !src_dir.is_dir() {
         return Ok(());
     }
-    let proven = collect_crate_proven_functions(&src_dir)?;
+    let proven_by_mod = collect_crate_proven_functions(&src_dir)?;
+    let has_any_proven = proven_by_mod.values().any(|fns| !fns.is_empty());
     let mut missing_count = 0usize;
     let mut first_err: Option<String> = None;
 
@@ -573,7 +610,7 @@ fn check_documented_proven_functions(
             std::str::from_utf8(content).map_err(|_| format!("{path}: invalid UTF-8 Markdown"))?;
         let stripped = strip_fenced_code_blocks(text);
         for (raw_tok, short_fn) in extract_documented_proven_functions(&stripped) {
-            if !proven.contains(&short_fn) {
+            if !documented_proven_ref_exists(&raw_tok, &short_fn, &proven_by_mod) {
                 missing_count += 1;
                 if first_err.is_none() {
                     first_err = Some(format!(
@@ -584,8 +621,8 @@ fn check_documented_proven_functions(
         }
     }
 
-    if !admit_documented_proven_functions(!proven.is_empty(), missing_count) {
-        if proven.is_empty() {
+    if !admit_documented_proven_functions(has_any_proven, missing_count) {
+        if !has_any_proven {
             return Err("No Verus-proved functions found in crates/openchrono/src".to_owned());
         }
         return Err(first_err.unwrap_or_else(|| {
@@ -860,12 +897,33 @@ struct ParsedOpenchronoPin {
     macos_sha256: String,
 }
 
-// verus-boundary db37488f41a6b514cfcd8a9a33418fd8a8affe5fe40097020a388404914012f0 mechanical: scans a TOML line for `key = "value"` and extracts the quoted string slice.
+// verus-boundary 5b551e0795c67b068aa13490b538bc30c5e7a0dbf90276fc58702004283a1b04 mechanical: strips any trailing `#` TOML comment outside double-quoted string literals so commented-out fields are never parsed as active configuration.
+fn strip_toml_unquoted_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == '#' {
+            return line[..idx].trim_end();
+        }
+    }
+    line
+}
+
+// verus-boundary 913348a4d8ddf145fbd92cb56e4530ed8c15a4535bc62e6202cf1324020d7ee4 mechanical: scans a comment-stripped TOML line for `key = "value"` and extracts the quoted string slice.
 fn extract_toml_quoted_field(line: &str, key: &str) -> Option<String> {
     let mut rest = line;
     while let Some(pos) = rest.find(key) {
-        let before_ok =
-            pos == 0 || matches!(rest.as_bytes()[pos - 1], b' ' | b'\t' | b'{' | b',' | b'#');
+        let before_ok = pos == 0 || matches!(rest.as_bytes()[pos - 1], b' ' | b'\t' | b'{' | b',');
         let after = &rest[pos + key.len()..];
         let trimmed = after.trim_start();
         if before_ok {
@@ -883,7 +941,7 @@ fn extract_toml_quoted_field(line: &str, key: &str) -> Option<String> {
     None
 }
 
-// verus-boundary 80f8b688b3f9a363d915c6b15521b571c4e0458cc18dd487ef6ed21f08e05c1b mechanical: parses `[tools."http:openchrono"]` and `[tools."http:openchrono".platforms]` lines (raw or `#`-commented) into `ParsedOpenchronoPin`.
+// verus-boundary 7383b1b17bbd20442dd51309f0762d09709181daebc87b031da2e8d10567c8d2 mechanical: parses `[tools."http:openchrono"]` and `[tools."http:openchrono".platforms]` lines (raw or `#`-commented) into `ParsedOpenchronoPin`, stripping trailing `#` comments so commented-out checksums cannot pass.
 fn parse_openchrono_mise_pin(toml_text: &str, commented: bool) -> Option<ParsedOpenchronoPin> {
     let mut section = "";
     let mut pin = ParsedOpenchronoPin::default();
@@ -893,13 +951,17 @@ fn parse_openchrono_mise_pin(toml_text: &str, commented: bool) -> Option<ParsedO
             let Some(uncommented) = trimmed.strip_prefix('#') else {
                 continue;
             };
-            uncommented.trim()
+            strip_toml_unquoted_comment(uncommented.trim()).trim()
         } else {
-            if trimmed.is_empty() || trimmed.starts_with('#') {
+            let uncommented = strip_toml_unquoted_comment(trimmed).trim();
+            if uncommented.is_empty() {
                 continue;
             }
-            trimmed
+            uncommented
         };
+        if line.is_empty() {
+            continue;
+        }
         if line.starts_with('[') && line.ends_with(']') {
             section = line;
             continue;
@@ -938,7 +1000,28 @@ fn parse_openchrono_mise_pin(toml_text: &str, commented: bool) -> Option<ParsedO
     }
 }
 
-// verus-boundary 8b4ff571f5c94b4796bcf3dddd0c3537a2b3f55f477d2fb2a7294cf0e5361d13 mechanical: checks whether a loaded plugin bundle matches an expected `ParsedOpenchronoPin` and `--branch plugin-v{version}` reference across sample TOML, both READMEs, `chrono-harness-ci.md` and sample README.
+// verus-boundary 74b4856a2e730a6817701708fbd23a0aca3fa68cf2a89459dded49c46c28e89e mechanical: extracts and parses the fenced ```toml `[tools."http:openchrono"]` pin block from `README.md` or `README.zh.md` so each platform URL is paired with the checksum on the same entry.
+fn extract_readme_openchrono_pin(markdown: &str) -> Option<ParsedOpenchronoPin> {
+    let mut rest = markdown;
+    while let Some(open_idx) = rest.find("```toml") {
+        let after_tag = &rest[open_idx + "```toml".len()..];
+        let Some(nl_idx) = after_tag.find('\n') else {
+            break;
+        };
+        let block_body = &after_tag[nl_idx + 1..];
+        let Some(close_idx) = block_body.find("```") else {
+            break;
+        };
+        let snippet = &block_body[..close_idx];
+        if snippet.contains("[tools.\"http:openchrono\"]") {
+            return parse_openchrono_mise_pin(snippet, false);
+        }
+        rest = &block_body[close_idx + 3..];
+    }
+    None
+}
+
+// verus-boundary de9dc7b184279b107ba0f2357e6bb777844fcc73b04a115bcdebb28dd4bc8234 mechanical: checks whether a loaded plugin bundle matches an expected `ParsedOpenchronoPin` and `--branch plugin-v{version}` reference across sample TOML, both READMEs, `chrono-harness-ci.md` and sample README.
 fn bundle_matches_expected_pins(
     files: &BTreeMap<String, Vec<u8>>,
     expected: &ParsedOpenchronoPin,
@@ -976,27 +1059,18 @@ fn bundle_matches_expected_pins(
     else {
         return false;
     };
-    let ver_line = format!("version = \"{}\"", expected.version);
     let branch_flag = format!("--branch plugin-v{} ", expected.version);
     let http_pin = format!("`http:openchrono` `v{}`", expected.version);
     let en_ok = en.contains(&branch_flag)
         && !en.contains("--branch v")
-        && en.contains(&ver_line)
-        && en.contains(&expected.linux_url)
-        && en.contains(&expected.linux_sha256)
-        && en.contains(&expected.macos_url)
-        && en.contains(&expected.macos_sha256);
+        && extract_readme_openchrono_pin(en).as_ref() == Some(expected);
     let zh_ok = zh.contains(&branch_flag)
         && !zh.contains("--branch v")
-        && zh.contains(&ver_line)
-        && zh.contains(&expected.linux_url)
-        && zh.contains(&expected.linux_sha256)
-        && zh.contains(&expected.macos_url)
-        && zh.contains(&expected.macos_sha256);
+        && extract_readme_openchrono_pin(zh).as_ref() == Some(expected);
     en_ok && zh_ok && ci_md.contains(&http_pin) && sample_md.contains(&http_pin)
 }
 
-// verus-boundary 4c0ed577e7eb39f4a59694211b64326f75385c1a5020befcb3a3f227781bc941 Extracts plugin tag references, `http:openchrono` URLs and SHA-256 checksums from the bundle and optional Git checkout (checking SemVer via verified_receipts::parse_release_tag and digest hex via verified_receipts::is_git_commit_oid) and delegates admission to verified_receipts::admit_plugin_release_pins.
+// verus-boundary 07d0cd132aefdceb0fb96e33922ac823e6ebc7ca2e6877fedeb1720970d04508 Extracts plugin tag references, `http:openchrono` URLs and SHA-256 checksums from the bundle and optional Git checkout (checking SemVer via verified_receipts::parse_release_tag and digest hex via verified_receipts::is_git_commit_oid) and delegates admission to verified_receipts::admit_plugin_release_pins.
 fn check_release_pins(
     files: &BTreeMap<String, Vec<u8>>,
     checkout_root: Option<&Path>,
@@ -1042,19 +1116,10 @@ fn check_release_pins(
     let readme_en_avoids_binary_branch_clone = !readme_en.contains("--branch v");
     let readme_zh_avoids_binary_branch_clone = !readme_zh.contains("--branch v");
 
-    let ver_line = format!("version = \"{ver}\"");
-    let readme_en_pins_match_sample = !ver.is_empty()
-        && readme_en.contains(&ver_line)
-        && readme_en.contains(&pin.linux_url)
-        && readme_en.contains(&pin.linux_sha256)
-        && readme_en.contains(&pin.macos_url)
-        && readme_en.contains(&pin.macos_sha256);
-    let readme_zh_pins_match_sample = !ver.is_empty()
-        && readme_zh.contains(&ver_line)
-        && readme_zh.contains(&pin.linux_url)
-        && readme_zh.contains(&pin.linux_sha256)
-        && readme_zh.contains(&pin.macos_url)
-        && readme_zh.contains(&pin.macos_sha256);
+    let readme_en_pins_match_sample =
+        !ver.is_empty() && extract_readme_openchrono_pin(readme_en).as_ref() == Some(&pin);
+    let readme_zh_pins_match_sample =
+        !ver.is_empty() && extract_readme_openchrono_pin(readme_zh).as_ref() == Some(&pin);
 
     let http_pin = format!("`http:openchrono` `v{ver}`");
     let guideline_names_pinned_version = !ver.is_empty() && chrono_ci_md.contains(&http_pin);

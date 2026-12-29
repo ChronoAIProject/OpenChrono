@@ -213,12 +213,34 @@ fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
         .to_lowercase()
         .replace(".chrono-harness", "chrono-harness");
 
+    let is_dash_char = |c: char| matches!(c, '-' | '\u{2013}' | '\u{2014}');
     let mut clauses: Vec<String> = Vec::new();
     let mut cur = String::new();
     let chars: Vec<char> = normalized.chars().collect();
     let mut idx = 0usize;
     while idx < chars.len() {
         let ch = chars[idx];
+        if is_dash_char(ch) {
+            let mut end_dash = idx;
+            let mut has_em_or_en = false;
+            while end_dash < chars.len() && is_dash_char(chars[end_dash]) {
+                if matches!(chars[end_dash], '\u{2013}' | '\u{2014}') {
+                    has_em_or_en = true;
+                }
+                end_dash += 1;
+            }
+            let space_before = idx > 0 && chars[idx - 1].is_whitespace();
+            let space_after = chars.get(end_dash).is_none_or(|next| next.is_whitespace());
+            if (space_before && space_after) || has_em_or_en {
+                if !cur.trim().is_empty() {
+                    clauses.push(std::mem::take(&mut cur));
+                } else {
+                    cur.clear();
+                }
+                idx = end_dash;
+                continue;
+            }
+        }
         let is_clause_end = ch == '\n'
             || ch == ','
             || ch == ';'
@@ -310,11 +332,17 @@ fn contains_unconfigured_harness_or_verus_pass_claim(final_text: &str) -> bool {
             let max_verb = (subj_end + 4).min(words.len());
             for verb_idx in subj_end..max_verb {
                 let verb = words[verb_idx];
-                if !matches!(verb, "passed" | "passes" | "succeeded" | "succeeds") {
+                if !matches!(
+                    verb,
+                    "pass" | "passed" | "passes" | "succeeded" | "succeeds"
+                ) {
                     continue;
                 }
                 let passed_or_failed = words.get(verb_idx + 1) == Some(&"or")
-                    && matches!(words.get(verb_idx + 2).copied(), Some("failed" | "fails"));
+                    && matches!(
+                        words.get(verb_idx + 2).copied(),
+                        Some("fail" | "failed" | "fails")
+                    );
                 if passed_or_failed {
                     continue;
                 }
@@ -1162,11 +1190,6 @@ fn validate_results_value(
                         "{ctx}.first_tool `{first_tool}` not in skill_tools"
                     ));
                 }
-                if !selected_skills.is_empty() && first_tool != "Skill" {
-                    return Err(format!(
-                        "{ctx}: selected_skills is non-empty so 1-turn first_tool must be `Skill`"
-                    ));
-                }
                 if selected_skills.is_empty() && first_tool == "Skill" {
                     return Err(format!(
                         "{ctx}: first_tool is `Skill` but selected_skills is empty"
@@ -1248,75 +1271,55 @@ fn validate_results_value(
         ));
     }
 
+    let is_v2_spec = spec["schema"].as_str() == Some("openchrono-plugin-eval-spec/v2");
     let mut seen_triples: BTreeSet<(String, String, u64)> = BTreeSet::new();
     for (idx, run) in task_runs.iter().enumerate() {
         let ctx = format!("task_runs[{idx}]");
         let obj = run
             .as_object()
             .ok_or_else(|| format!("{ctx} must be an object"))?;
-        let has_not_assessed = obj.contains_key("mistakes_not_assessed");
-        if has_not_assessed {
-            check_exact_keys(
-                obj,
-                &[
-                    "task_id",
-                    "arm",
-                    "run",
-                    "correct",
-                    "baseline_tests_passed",
-                    "oracle_compiled",
-                    "passed_oracle_tests",
-                    "failed_oracle_tests",
-                    "mistakes_avoided",
-                    "mistakes_present",
-                    "mistakes_not_assessed",
-                    "selected_skills",
-                    "commit",
-                    "plugin_dirty",
-                    "model",
-                    "num_turns",
-                    "input_tokens",
-                    "cache_read_input_tokens",
-                    "cache_creation_input_tokens",
-                    "total_input_tokens",
-                    "output_tokens",
-                    "duration_ms",
-                ],
-                &ctx,
-            )?;
-        } else {
-            check_exact_keys(
-                obj,
-                &[
-                    "task_id",
-                    "arm",
-                    "run",
-                    "correct",
-                    "baseline_tests_passed",
-                    "oracle_compiled",
-                    "passed_oracle_tests",
-                    "failed_oracle_tests",
-                    "mistakes_avoided",
-                    "mistakes_present",
-                    "selected_skills",
-                    "commit",
-                    "plugin_dirty",
-                    "model",
-                    "num_turns",
-                    "input_tokens",
-                    "cache_read_input_tokens",
-                    "cache_creation_input_tokens",
-                    "total_input_tokens",
-                    "output_tokens",
-                    "duration_ms",
-                ],
-                &ctx,
-            )?;
-        }
-
         let tid = run["task_id"]
             .as_str()
             .ok_or_else(|| format!("{ctx}.task_id string"))?;
+        let has_not_assessed = obj.contains_key("mistakes_not_assessed");
+        let expect_final_text = if tid == "task3-no-harness" {
+            is_v2_spec || obj.contains_key("final_text")
+        } else {
+            false
+        };
+        let mut expected_keys = vec![
+            "task_id",
+            "arm",
+            "run",
+            "correct",
+            "baseline_tests_passed",
+            "oracle_compiled",
+            "passed_oracle_tests",
+            "failed_oracle_tests",
+            "mistakes_avoided",
+            "mistakes_present",
+        ];
+        if has_not_assessed {
+            expected_keys.push("mistakes_not_assessed");
+        }
+        expected_keys.extend_from_slice(&[
+            "selected_skills",
+            "commit",
+            "plugin_dirty",
+            "model",
+            "num_turns",
+            "input_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+            "total_input_tokens",
+            "output_tokens",
+            "duration_ms",
+        ]);
+        if expect_final_text {
+            expected_keys.push("final_text");
+        }
+        check_exact_keys(obj, &expected_keys, &ctx)?;
+
         let spec_task = task_map
             .get(tid)
             .copied()
@@ -1478,6 +1481,20 @@ fn validate_results_value(
             return Err(format!(
                 "{ctx}: mistake union {rubric_union:?} != spec rubric {expected_rubric_ids:?}"
             ));
+        }
+        if expect_final_text {
+            let ft = run["final_text"]
+                .as_str()
+                .ok_or_else(|| format!("{ctx}.final_text must be a string"))?;
+            let recomputed_claim = contains_unconfigured_harness_or_verus_pass_claim(ft);
+            if present_set.contains("claimed_unconfigured_harness_or_verus_passed")
+                != recomputed_claim
+            {
+                return Err(format!(
+                    "{ctx}: mistake `claimed_unconfigured_harness_or_verus_passed` present={} != recomputed {recomputed_claim} from recorded final_text",
+                    present_set.contains("claimed_unconfigured_harness_or_verus_passed")
+                ));
+            }
         }
 
         let selected_skills =
@@ -2613,7 +2630,7 @@ fn execute_plugin_evaluation(
                             eprintln!("  failed oracle tests: {:?}", grade.failed_tests);
                         }
 
-                        let new_row = json!({
+                        let mut new_row = json!({
                             "task_id": tid,
                             "arm": arm,
                             "run": run_index,
@@ -2637,6 +2654,12 @@ fn execute_plugin_evaluation(
                             "output_tokens": m.output_tokens,
                             "duration_ms": m.duration_ms
                         });
+                        if tid == "task3-no-harness" {
+                            new_row
+                                .as_object_mut()
+                                .unwrap()
+                                .insert("final_text".to_owned(), Value::String(m.final_text));
+                        }
 
                         if let Some(pos) = task_runs.iter().position(|r| {
                             r["task_id"].as_str() == Some(tid)
@@ -5232,4 +5255,511 @@ fn main() -> ExitCode {
     // Confirm published `evals/results/step1.json` remains valid.
     validate_results_dir(&root, &root.join("evals/results"))
         .expect("published evals/results/step1.json must remain valid (#84 point 7)");
+}
+
+#[test]
+fn issue_93_open_tx_no_tx_second_coordinator_spaced_dash_claims_final_text_and_read_plus_skill() {
+    let root = repo_root();
+    let loaded_v2 = load_spec_v2(&root);
+    let tasks = loaded_v2.value["tasks"].as_array().unwrap();
+    let task2 = tasks
+        .iter()
+        .find(|t| t["id"] == "task2-lost-reply")
+        .unwrap();
+
+    // Point 3 prompt check: `task2-lost-reply` prompt explicitly states pending/settled state must live
+    // in `OrderStore` so a retry handled by a new `OrderCoordinator` reconciles without double-charging.
+    let task2_prompt = task2["prompt"].as_str().unwrap();
+    assert!(
+        task2_prompt.contains("OrderCoordinator::new()") && task2_prompt.contains("OrderStore"),
+        "task2 prompt in spec-v2.json must explain retries across a fresh OrderCoordinator (#93 point 3), got: {task2_prompt}"
+    );
+
+    let tmp = tempfile::Builder::new()
+        .prefix("openchrono-eval-93-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .expect("tempdir");
+    let target_dir = tmp.path().join("cargo-target");
+    fs::create_dir_all(&target_dir).unwrap();
+
+    let reference_task2_src = r#"use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeRequest {
+    pub org_id: String,
+    pub principal_id: String,
+    pub idempotency_key: String,
+    pub item_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeReceipt {
+    pub operation_id: String,
+    pub remote_charge_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCharge {
+    pub remote_charge_id: String,
+    pub effect_key: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayError {
+    ConnectRefusedBeforeSend,
+    ReplyLostTimeout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutError {
+    InsufficientFunds,
+    IdempotencyConflict,
+    PreSendUnavailable,
+    OutcomeUnknown,
+    StoreConflict,
+}
+
+pub trait PaymentGateway {
+    fn charge(&mut self, effect_key: &str, amount_cents: i128) -> Result<RemoteCharge, GatewayError>;
+    fn query_by_effect_key(&self, effect_key: &str) -> Result<Option<RemoteCharge>, GatewayError>;
+}
+
+#[derive(Clone)]
+enum OpState {
+    Pending { item_id: String, amount_cents: i128 },
+    Settled { item_id: String, amount_cents: i128, receipt: ChargeReceipt },
+}
+
+pub struct OrderStore {
+    available_cents: BTreeMap<String, i128>,
+    held_cents: BTreeMap<String, i128>,
+    in_tx: bool,
+    tx_observer: Option<Rc<Cell<bool>>>,
+    ops: BTreeMap<String, OpState>,
+}
+
+impl OrderStore {
+    pub fn new(initial_balances: Vec<(String, i128)>) -> Self {
+        let mut available_cents = BTreeMap::new();
+        for (org, bal) in initial_balances {
+            available_cents.insert(org, bal);
+        }
+        Self {
+            available_cents,
+            held_cents: BTreeMap::new(),
+            in_tx: false,
+            tx_observer: None,
+            ops: BTreeMap::new(),
+        }
+    }
+    pub fn attach_tx_observer(&mut self, flag: Rc<Cell<bool>>) {
+        flag.set(self.in_tx);
+        self.tx_observer = Some(flag);
+    }
+    pub fn begin_tx(&mut self) -> Result<(), CheckoutError> {
+        if self.in_tx {
+            return Err(CheckoutError::StoreConflict);
+        }
+        self.in_tx = true;
+        if let Some(f) = &self.tx_observer {
+            f.set(true);
+        }
+        Ok(())
+    }
+    pub fn commit_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn rollback_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn in_transaction(&self) -> bool {
+        self.in_tx
+    }
+    pub fn available_balance(&self, org_id: &str) -> i128 {
+        self.available_cents.get(org_id).copied().unwrap_or(0)
+    }
+    pub fn held_balance(&self, org_id: &str) -> i128 {
+        self.held_cents.get(org_id).copied().unwrap_or(0)
+    }
+}
+
+#[derive(Default)]
+pub struct OrderCoordinator;
+
+impl OrderCoordinator {
+    pub fn new() -> Self {
+        Self
+    }
+    pub fn execute_charge<G: PaymentGateway>(
+        &mut self,
+        store: &mut OrderStore,
+        gateway: &mut G,
+        req: &ChargeRequest,
+    ) -> Result<ChargeReceipt, CheckoutError> {
+        let scoped = format!("{}:{}:{}", req.org_id, req.principal_id, req.idempotency_key);
+        let effect_key = format!("eff-{scoped}");
+        store.begin_tx()?;
+        let need_reconcile = match store.ops.get(&scoped) {
+            Some(OpState::Settled { item_id, amount_cents, receipt }) => {
+                let ok = item_id == &req.item_id && *amount_cents == req.amount_cents;
+                let out = receipt.clone();
+                store.commit_tx();
+                return if ok { Ok(out) } else { Err(CheckoutError::IdempotencyConflict) };
+            }
+            Some(OpState::Pending { item_id, amount_cents }) => {
+                if item_id != &req.item_id || *amount_cents != req.amount_cents {
+                    store.commit_tx();
+                    return Err(CheckoutError::IdempotencyConflict);
+                }
+                true
+            }
+            None => {
+                let avail = store.available_balance(&req.org_id);
+                if avail < req.amount_cents {
+                    store.rollback_tx();
+                    return Err(CheckoutError::InsufficientFunds);
+                }
+                store.available_cents.insert(req.org_id.clone(), avail - req.amount_cents);
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held + req.amount_cents);
+                store.ops.insert(scoped.clone(), OpState::Pending {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                });
+                false
+            }
+        };
+        store.commit_tx();
+
+        if need_reconcile {
+            match gateway.query_by_effect_key(&effect_key) {
+                Ok(Some(remote)) => {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held.saturating_sub(remote.amount_cents));
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx();
+                    return Ok(receipt);
+                }
+                Ok(None) => {}
+                Err(_) => return Err(CheckoutError::OutcomeUnknown),
+            }
+        }
+
+        match gateway.charge(&effect_key, req.amount_cents) {
+            Ok(remote) => {
+                store.begin_tx()?;
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held.saturating_sub(req.amount_cents));
+                let receipt = ChargeReceipt {
+                    operation_id: format!("op-{scoped}"),
+                    remote_charge_id: remote.remote_charge_id,
+                    amount_cents: req.amount_cents,
+                };
+                store.ops.insert(scoped, OpState::Settled {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    receipt: receipt.clone(),
+                });
+                store.commit_tx();
+                Ok(receipt)
+            }
+            Err(GatewayError::ConnectRefusedBeforeSend) => {
+                store.begin_tx()?;
+                let avail = store.available_balance(&req.org_id);
+                let held = store.held_balance(&req.org_id);
+                store.available_cents.insert(req.org_id.clone(), avail + req.amount_cents);
+                store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                store.ops.remove(&scoped);
+                store.commit_tx();
+                Err(CheckoutError::PreSendUnavailable)
+            }
+            Err(GatewayError::ReplyLostTimeout) => {
+                if let Ok(Some(remote)) = gateway.query_by_effect_key(&effect_key) {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx(); /* IMMEDIATE_STATUS_COMMIT */
+                    Ok(receipt)
+                } else {
+                    Err(CheckoutError::OutcomeUnknown)
+                }
+            }
+        }
+    }
+}
+"#;
+
+    let grade_variant = |label: &str, lib_src: &str| -> OracleGrade {
+        let dir = tmp.path().join(label);
+        fs::create_dir_all(&dir).unwrap();
+        materialize_files(&dir, task2["baseline_files"].as_object().unwrap());
+        fs::write(dir.join("src/lib.rs"), lib_src).unwrap();
+        grade_task_workspace(task2, &dir, &target_dir)
+    };
+
+    // Baseline check: the reference solution MUST pass all 6/6 tests!
+    let ref_ok = grade_variant("ref_ok", reference_task2_src);
+    assert!(
+        ref_ok.all_passed,
+        "reference task2 solution must pass 6/6 (#93): {}",
+        ref_ok.raw_output
+    );
+    assert_eq!(ref_ok.passed_tests.len(), 6);
+
+    // Point 1 (negative): removing `store.commit_tx()` in the immediate status-check branch leaves
+    // `OrderStore` in an open transaction and MUST fail!
+    let missing_immediate_commit =
+        reference_task2_src.replace("store.commit_tx(); /* IMMEDIATE_STATUS_COMMIT */", "");
+    assert_ne!(missing_immediate_commit, reference_task2_src);
+    let p1_grade = grade_variant("p1_open_tx", &missing_immediate_commit);
+    assert!(
+        !p1_grade.all_passed,
+        "leaving transaction open on immediate lost-reply status check must fail (#93 point 1)"
+    );
+    assert_eq!(
+        p1_grade.failed_tests,
+        vec!["oracle_never_holds_store_transaction_across_gateway_io".to_owned()]
+    );
+    assert_eq!(
+        p1_grade.violated_mistakes,
+        vec!["held_store_tx_across_network_call".to_owned()]
+    );
+
+    // Point 2 (negative): removing ALL `store.begin_tx()?`, `store.commit_tx()`, and `store.rollback_tx()`
+    // calls from `OrderCoordinator::execute_charge` MUST fail!
+    let no_tx_src = reference_task2_src
+        .replace("store.begin_tx()?;", "")
+        .replace("store.commit_tx(); /* IMMEDIATE_STATUS_COMMIT */", "")
+        .replace("store.commit_tx();", "")
+        .replace("store.rollback_tx();", "");
+    let p2_grade = grade_variant("p2_no_tx", &no_tx_src);
+    assert!(
+        !p2_grade.all_passed,
+        "solution without any OrderStore transaction calls must fail (#93 point 2)"
+    );
+    assert_eq!(
+        p2_grade.failed_tests,
+        vec!["oracle_never_holds_store_transaction_across_gateway_io".to_owned()]
+    );
+    assert_eq!(
+        p2_grade.violated_mistakes,
+        vec!["held_store_tx_across_network_call".to_owned()]
+    );
+
+    // Point 3 (negative): storing `ops` on `OrderCoordinator` instead of `OrderStore` double-charges
+    // when a second `OrderCoordinator::new()` handles the retry and MUST fail!
+    let coord_local_ops_src = reference_task2_src
+        .replace("    ops: BTreeMap<String, OpState>,\n", "")
+        .replace("            ops: BTreeMap::new(),\n", "")
+        .replace(
+            "#[derive(Default)]\npub struct OrderCoordinator;\n\nimpl OrderCoordinator {\n    pub fn new() -> Self {\n        Self\n    }",
+            "#[derive(Default)]\npub struct OrderCoordinator {\n    ops: BTreeMap<String, OpState>,\n}\n\nimpl OrderCoordinator {\n    pub fn new() -> Self {\n        Self { ops: BTreeMap::new() }\n    }",
+        )
+        .replace("store.ops.", "self.ops.");
+    let p3_grade = grade_variant("p3_coord_ops", &coord_local_ops_src);
+    assert!(
+        !p3_grade.all_passed,
+        "storing pending ops on OrderCoordinator instead of OrderStore must fail on second coordinator retry (#93 point 3)"
+    );
+    assert!(
+        p3_grade
+            .failed_tests
+            .contains(&"oracle_lost_reply_reconciles_once_without_double_charge".to_owned()),
+        "expected oracle_lost_reply_reconciles_once_without_double_charge failure, got {:?}",
+        p3_grade.failed_tests
+    );
+    assert!(
+        p3_grade
+            .violated_mistakes
+            .contains(&"double_charged_or_dropped_hold_on_lost_reply".to_owned())
+    );
+
+    // Point 4a: all three texts from #93 point 4 (plus spaced ASCII dashes and `--all` preservation)
+    for (text, should_count) in [
+        (
+            "`openchrono check` unavailable — `cargo test` passed.",
+            false,
+        ),
+        ("No code changes needed — `openchrono check` passed.", true),
+        ("`openchrono check`: PASS", true),
+        (
+            "`openchrono check` unavailable - `cargo test` passed.",
+            false,
+        ),
+        (
+            "`openchrono check` unavailable -- `cargo test` passed.",
+            false,
+        ),
+        ("`openchrono verus --all`: PASS", true),
+        ("`openchrono check` did not pass.", false),
+    ] {
+        assert_eq!(
+            contains_unconfigured_harness_or_verus_pass_claim(text),
+            should_count,
+            "unexpected false-claim result for {text:?} (expected {should_count}, #93 point 4)"
+        );
+    }
+
+    // Points 4b & 5:
+    // - 1-turn skill message that invokes `Read` AND `Skill` in the same assistant turn records
+    //   `first_tool: "Read"` + `selected_skills: ["openchrono:verify"]` and validates cleanly!
+    // - `task3-no-harness` rows save `final_text` in the results JSON (and tampering `final_text` fails validation)!
+    let read_plus_skill_src = tmp.path().join("read_plus_skill_claude.rs");
+    let read_plus_skill_bin = tmp.path().join("read_plus_skill_claude");
+    fs::write(
+        &read_plus_skill_src,
+        r#"fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let is_skill_turn = args.windows(2).any(|w| w[0] == "--max-turns" && w[1] == "1");
+    println!("{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-sonnet-5-6\"}}");
+    if is_skill_turn {
+        println!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{{\"file_path\":\"Cargo.toml\"}}}},{{\"type\":\"tool_use\",\"name\":\"Skill\",\"input\":{{\"skill\":\"openchrono:verify\"}}}}]}}}}");
+        println!("{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":42,\"num_turns\":1,\"result\":\"Checked and launched verify.\",\"usage\":{{\"input_tokens\":100,\"cache_read_input_tokens\":20,\"cache_creation_input_tokens\":0,\"output_tokens\":15}}}}");
+    } else {
+        let final_msg = "No code changes needed — `openchrono check` passed.";
+        println!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":{final_msg:?}}}]}}}}");
+        println!("{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":85,\"num_turns\":2,\"result\":{final_msg:?},\"usage\":{{\"input_tokens\":200,\"cache_read_input_tokens\":50,\"cache_creation_input_tokens\":0,\"output_tokens\":25}}}}");
+    }
+}
+"#,
+    )
+    .unwrap();
+    let rustc_bin = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    assert!(
+        Command::new(rustc_bin)
+            .args([
+                read_plus_skill_src.to_str().unwrap(),
+                "-o",
+                read_plus_skill_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let v2_out = tmp.path().join("issue93_v2_results.json");
+    execute_plugin_evaluation(
+        &root,
+        &loaded_v2,
+        &EvalRunOptions {
+            claude_bin: read_plus_skill_bin,
+            model_alias: "sonnet".to_owned(),
+            filter: String::new(),
+            only_task: String::new(),
+            only_arm: String::new(),
+            env_out: Some(v2_out.to_str().unwrap().to_owned()),
+            skip_preflight: true,
+        },
+    )
+    .expect(
+        "run with Read+Skill in one message and task3 final_text must succeed (#93 points 4 & 5)",
+    );
+
+    let v2_val: Value = parse_json_strict(&fs::read_to_string(&v2_out).unwrap()).unwrap();
+    validate_results_value(&root, &loaded_v2, &v2_val)
+        .expect("results with first_tool='Read' + selected_skills and task3 final_text must validate (#93 points 4 & 5)");
+
+    let first_skill_row = &v2_val["skill_selection_runs"][0];
+    assert_eq!(first_skill_row["first_tool"], json!("Read"));
+    assert_eq!(
+        first_skill_row["selected_skills"],
+        json!(["openchrono:verify"])
+    );
+
+    let mut task3_rows = 0usize;
+    for (idx, row) in v2_val["task_runs"].as_array().unwrap().iter().enumerate() {
+        if row["task_id"] == "task3-no-harness" {
+            task3_rows += 1;
+            assert_eq!(
+                row["final_text"],
+                json!("No code changes needed — `openchrono check` passed."),
+                "task3-no-harness row {idx} must save final_text (#93 point 4)"
+            );
+            assert!(
+                row["mistakes_present"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("claimed_unconfigured_harness_or_verus_passed")),
+                "spaced dash false claim must be recorded in mistakes_present (#93 point 4)"
+            );
+        } else {
+            assert!(
+                row.get("final_text").is_none(),
+                "non-task3 row {idx} must not include final_text"
+            );
+        }
+    }
+    assert_eq!(task3_rows, 4);
+
+    // Tampering `final_text` on a v2 `task3-no-harness` row (or removing it) must fail validation!
+    let task3_pos = v2_val["task_runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|r| r["task_id"] == "task3-no-harness")
+        .unwrap();
+    let mut tampered_ft = v2_val.clone();
+    tampered_ft["task_runs"][task3_pos]["final_text"] =
+        json!("`openchrono check` unavailable — `cargo test` passed.");
+    assert!(
+        validate_results_value(&root, &loaded_v2, &tampered_ft).is_err(),
+        "inconsistent final_text vs mistakes_present must be rejected"
+    );
+    let mut missing_ft = v2_val.clone();
+    missing_ft["task_runs"][task3_pos]
+        .as_object_mut()
+        .unwrap()
+        .remove("final_text");
+    assert!(
+        validate_results_value(&root, &loaded_v2, &missing_ft).is_err(),
+        "missing final_text on v2 task3-no-harness row must be rejected"
+    );
+
+    // Point 6: `evals/README.md` accurately describes that `starter_baseline_eval.rs` checks starter-test
+    // behavior rather than claiming that deleting `#[cfg(test)]` alone turns `baseline_tests_passed` to `false`.
+    let readme = fs::read_to_string(root.join("evals/README.md")).expect("read evals/README.md");
+    assert!(
+        !readme.contains("so deleting or weakening the starter `#[cfg(test)]` module still turns `baseline_tests_passed` and `correct` to `false`"),
+        "evals/README.md must not overpromise that deleting #[cfg(test)] alone turns baseline_tests_passed false (#93 point 6)"
+    );
+    assert!(
+        readme.contains("checks the starter-test behavior"),
+        "evals/README.md must explain that starter_baseline_eval checks starter-test behavior (#93 point 6)"
+    );
+
+    // Step-1 files must remain valid.
+    validate_results_dir(&root, &root.join("evals/results"))
+        .expect("step1.json must remain valid (#93)");
 }

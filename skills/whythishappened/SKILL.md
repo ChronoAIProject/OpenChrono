@@ -5,7 +5,9 @@ description: Diagnose unexpected behavior, slow requests, crashes, Chrono Harnes
 
 # Find why this happened
 
-Read [Engineering guidelines](../../guidelines/engineering-guidelines.md) first, then load **only** the owning topic section(s) from its [routing table](../../guidelines/engineering-guidelines.md#match-evidence-to-the-change) relevant to the symptom. Investigate in the user's language. State the impact, expected behavior, actual behavior and first check; ask only for missing facts that change the next step (such as the failing action, `staging` vs `production`, or incident time zone), and report what each check rules out without raw logs or private data.
+Read [Engineering guidelines](../../guidelines/engineering-guidelines.md) first, then load **only** the owning topic section(s) from its [routing table](../../guidelines/engineering-guidelines.md#match-evidence-to-the-change) relevant to the symptom. Investigate in the user's language. State the impact, expected behavior, actual behavior and the first check you will make. Ask only for missing facts that change the next step, such as the failing action, target environment (`staging` vs `production`) or incident time zone.
+
+**Keep the user informed throughout.** Before a reproduction or remote read, say what you are checking and why; after a meaningful observation, say what it rules out and what comes next; during long work send short updates roughly once a minute without raw logs or private data.
 
 ## Choose the evidence
 

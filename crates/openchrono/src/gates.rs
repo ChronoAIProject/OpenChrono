@@ -176,7 +176,7 @@ pub fn copy_workspace(root: &Path, dst: &Path) -> Result<(), String> {
     copy_workspace_excluding(root, dst, None)
 }
 
-// verus-boundary f6d94ffe382f0133a1f3b17bd150e751a2f790f9a7c1554025ca18fb3a477e55 Walks workspace directories to copy regular files into `dst` while aborting immediately on `SIGINT`/`SIGTERM`, excluding `dst` and `extra_exclude` (such as a `TMPDIR` container inside the workspace), and skipping directories flagged by verified_paths::should_skip_workspace_dir.
+// verus-boundary c07cb3636c84a47dfcb138532cb96117408ea1a7eefd4a9accdc620757151708 Walks workspace directories to copy regular files and workspace-internal relative symlinks into `dst` while aborting immediately on `SIGINT`/`SIGTERM`, excluding `dst` and `extra_exclude` (such as a `TMPDIR` container inside the workspace), and skipping directories flagged by verified_paths::should_skip_workspace_dir.
 fn copy_workspace_excluding(
     root: &Path,
     dst: &Path,
@@ -207,11 +207,23 @@ fn copy_workspace_excluding(
             let ft = entry
                 .file_type()
                 .map_err(|e| format!("File type error: {e}"))?;
-            if ft.is_symlink() {
-                continue;
-            }
             let entry_path = entry.path();
             let name = entry.file_name();
+            if ft.is_symlink() {
+                // A relative link that stays inside the workspace also works in the copy.
+                let inside = matches!(
+                    (entry_path.canonicalize(), root.canonicalize()),
+                    (Ok(target), Ok(canon_root)) if target.starts_with(&canon_root)
+                );
+                if let Ok(link) = fs::read_link(&entry_path)
+                    && inside
+                    && link.is_relative()
+                {
+                    std::os::unix::fs::symlink(&link, target_dir.join(&name))
+                        .map_err(|e| format!("Failed linking {}: {e}", entry_path.display()))?;
+                }
+                continue;
+            }
             let name_str = name.to_string_lossy();
             if ft.is_dir() {
                 if entry_path == dst || extra_exclude == Some(entry_path.as_path()) {
@@ -1332,13 +1344,15 @@ fn part_has_ident_word_and_matches(part: &str, expect_test: &str) -> (bool, bool
     (has_ident_word, matched)
 }
 
-// verus-boundary 2a2a2b70e54f5cbe95923964272e69a90d9b4abd345caaa176047140fabd687f mechanical: scans a custom test-runner failure line for `pattern`, returns the TAP `not ok` title comparison directly when the line is TAP, or computes the left and right single-`:` colon bounds around `pattern` and checks for a Rust path token matching `expect_test`.
+// verus-boundary 1047691333d7c50c31a316060378cf1cea2a1a92a955673fe7874ea07802fae0 mechanical: scans a custom test-runner failure line for `pattern`, returns the full TAP `not ok` title comparison (matching raw or TAP-unescaped `#`/`\`) when the line is TAP, or computes the left and right single-`:` colon bounds around `pattern` and checks for a Rust path token matching `expect_test`.
 fn custom_line_mentions_test_name(line: &str, pattern: &str, expect_test: &str) -> bool {
     let Some(pat_idx) = line.find(pattern) else {
         return false;
     };
     if let Some(title) = tap_failure_title(line) {
-        return title == expect_test.trim() || test_name_matches_expected(title, expect_test);
+        // TAP writes `#` as `\#` and `\` as `\\`. The configuration may name either form.
+        let plain = title.replace("\\#", "#").replace("\\\\", "\\");
+        return [title, &plain].contains(&expect_test.trim());
     }
     let pat_end = pat_idx + pattern.len();
     let before_trimmed = line[..pat_idx].trim_end();
@@ -1963,7 +1977,28 @@ fn inspect_mutant_test_output(
     }
 }
 
-// verus-boundary be06c5a1c33504646ac12dc7c431f79dd19b6846620f5fc155c5d196976cd32d Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary 9b440624858a43bf951e383b95b25165c7dbe429b9f2abdad05d100cc85c1f90 mechanical: reads whether the Cargo command is `test` or `nextest`. The word behind another command, as in `cargo llvm-cov nextest`, counts only without `expect_failure_output`; with it, as in `cargo xtask test`, the runner is a custom one.
+fn runs_cargo_tests(item: &UnitMutantConfig) -> bool {
+    let is_test = |a: &String| a == "test" || a == "nextest";
+    let mut words = item.test_argv.iter().skip(1).take_while(|a| *a != "--");
+    let mut command = None;
+    while let Some(word) = words.next() {
+        if matches!(word.as_str(), "--config" | "--color" | "-C" | "-Z") {
+            words.next();
+        } else if !word.starts_with(['-', '+']) {
+            command = Some(word);
+            break;
+        }
+    }
+    command.is_some_and(is_test)
+        || (item
+            .expect_failure_output
+            .as_deref()
+            .is_none_or(|p| p.trim().is_empty())
+            && words.any(is_test))
+}
+
+// verus-boundary 3566f4a27291820364e86e51e5b9ac1f3141d36db28dada62b87daf3e13b37c4 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -1988,12 +2023,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
         let prog_base = Path::new(&item.test_argv[0])
             .file_name()
             .map_or("", |n| n.to_str().unwrap_or(""));
-        let has_cargo_test = item
-            .test_argv
-            .iter()
-            .skip(1)
-            .take_while(|a| *a != "--")
-            .any(|a| a == "test" || a == "nextest");
+        let has_cargo_test = runs_cargo_tests(item);
         let custom_pat = item
             .expect_failure_output
             .as_deref()
@@ -2048,13 +2078,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
         let prog_base = Path::new(&item.test_argv[0])
             .file_name()
             .map_or("", |n| n.to_str().unwrap_or(""));
-        let has_cargo_test = item
-            .test_argv
-            .iter()
-            .skip(1)
-            .take_while(|a| *a != "--")
-            .any(|a| a == "test" || a == "nextest");
-        let is_cargo = prog_base == "cargo" && has_cargo_test;
+        let is_cargo = prog_base == "cargo" && runs_cargo_tests(item);
         let baseline_argv = if is_cargo {
             normalize_cargo_mutant_argv(&item.test_argv, true)
         } else {
@@ -2073,13 +2097,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
         let prog_base = Path::new(&item.test_argv[0])
             .file_name()
             .map_or("", |n| n.to_str().unwrap_or(""));
-        let has_cargo_test = item
-            .test_argv
-            .iter()
-            .skip(1)
-            .take_while(|a| *a != "--")
-            .any(|a| a == "test" || a == "nextest");
-        let is_cargo = prog_base == "cargo" && has_cargo_test;
+        let is_cargo = prog_base == "cargo" && runs_cargo_tests(item);
         let baseline_key = if is_cargo {
             normalize_cargo_mutant_argv(&item.test_argv, true)
         } else {
@@ -2148,8 +2166,7 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
                 .expect_failure_output
                 .as_deref()
                 .filter(|s| !s.trim().is_empty());
-            let admitted =
-                is_mutant_runner_admitted(prog_base, has_cargo_test, custom_pat.is_some());
+            let admitted = is_mutant_runner_admitted(prog_base, is_cargo, custom_pat.is_some());
 
             let timeout_secs = item.timeout_seconds.unwrap_or(600);
             let mutant_argv = if is_cargo {

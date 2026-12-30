@@ -35,20 +35,9 @@ pub struct BoundaryFunctionReport {
     pub accepted: bool,
 }
 
-// verus-boundary 67764748dc8225d5f545c0dcfa0fa1218e0926bae64f2c05d3c24bf99067e398 mechanical: parses Rust/Verus source text with tree-sitter-verus (or tree-sitter-rust 0.24.2 fallback) and scans for the first syntax-error line.
+// verus-boundary 618c1c8c8f97f57f2ea6c2ddf37ab956dd4aabcf2d8d2c7d559bad6c026391d0 mechanical: parses Rust/Verus source text with tree-sitter-verus (after blanking attribute and path prefixes before `verus!`, or tree-sitter-rust 0.24.2 fallback) and scans for the first syntax-error line.
 pub fn parse_verus_source(source: &str, label: &str) -> Result<Tree, String> {
     let mut parser = Parser::new();
-    let verus_lang = tree_sitter_verus::LANGUAGE;
-    parser
-        .set_language(&verus_lang.into())
-        .map_err(|e| format!("Failed to load tree-sitter-verus grammar: {e}"))?;
-    let verus_tree = parser
-        .parse(source, None)
-        .ok_or_else(|| format!("Failed to parse Rust source: {label}"))?;
-    if !verus_tree.root_node().has_error() {
-        return Ok(verus_tree);
-    }
-
     let rust_lang = tree_sitter_rust::LANGUAGE;
     parser
         .set_language(&rust_lang.into())
@@ -56,6 +45,20 @@ pub fn parse_verus_source(source: &str, label: &str) -> Result<Tree, String> {
     let rust_tree = parser
         .parse(source, None)
         .ok_or_else(|| format!("Failed to parse Rust source: {label}"))?;
+
+    let verus_lang = tree_sitter_verus::LANGUAGE;
+    parser
+        .set_language(&verus_lang.into())
+        .map_err(|e| format!("Failed to load tree-sitter-verus grammar: {e}"))?;
+    let verus_tree = parser
+        .parse(
+            blank_verus_macro_prefixes(source, rust_tree.root_node()),
+            None,
+        )
+        .ok_or_else(|| format!("Failed to parse Rust source: {label}"))?;
+    if !verus_tree.root_node().has_error() {
+        return Ok(verus_tree);
+    }
     if !rust_tree.root_node().has_error() {
         return Ok(rust_tree);
     }
@@ -94,32 +97,39 @@ fn unwrap_function_item(node: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-// verus-boundary 187f0c2cb7dee6b5eabe86f63434c645ce90787190c08f6bce6207d49ef919b0 mechanical: rewrites a path-qualified `...::verus!` or attributed `verus!` macro invocation so `tree-sitter-verus` parses `verus_macro_use` without recursion while preserving line and column positions.
-fn rewrite_qualified_verus_macro(source: &str, node: Node<'_>) -> Option<String> {
-    let mac_node = node.child_by_field_name("macro")?;
-    let mac_txt = mac_node.utf8_text(source.as_bytes()).ok()?;
-    let short = mac_txt.rsplit("::").next().unwrap_or(mac_txt).trim();
-    // A bare `verus!` is a `macro_invocation` only behind an attribute such as `#[rustfmt::skip]`;
-    // parsed on its own (at byte 0) it becomes a `verus_macro_use`.
-    if short != "verus" || (mac_txt.trim() == "verus" && node.start_byte() == 0) {
-        return None;
-    }
-    let snippet = node.utf8_text(source.as_bytes()).ok()?;
-    let rel_end = mac_node.end_byte().checked_sub(node.start_byte())?;
-    let verus_pos = snippet[..rel_end].rfind("verus")?;
-    let mut rewritten = String::with_capacity(snippet.len());
-    for &b in &snippet.as_bytes()[..verus_pos] {
-        if b == b'\n' || b == b'\r' {
-            rewritten.push(b as char);
-        } else {
-            rewritten.push(' ');
+// verus-boundary 5f5b5d249f94e4de76c6dc3b2c2b6e36adac71b876a90527bfe1ff390b0aa9b9 mechanical: replaces the attributes and the path in front of every `verus!` by spaces of the same width, so that the grammar reads each one as a `verus!` block at its original position.
+fn blank_verus_macro_prefixes(source: &str, root: Node<'_>) -> Vec<u8> {
+    let mut bytes = source.as_bytes().to_vec();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let macro_name = node.child_by_field_name("macro").filter(|m| {
+            m.utf8_text(source.as_bytes())
+                .is_ok_and(|t| t.rsplit("::").next() == Some("verus"))
+        });
+        let Some(name) = macro_name.filter(|_| node.kind() == "macro_invocation") else {
+            let mut cursor = node.walk();
+            stack.extend(node.children(&mut cursor));
+            continue;
+        };
+        bytes[name.start_byte()..name.end_byte() - "verus".len()].fill(b' ');
+        let mut previous = node.prev_sibling();
+        while let Some(p) = previous {
+            if p.kind() == "attribute_item" {
+                for b in &mut bytes[p.byte_range()] {
+                    if *b != b'\n' {
+                        *b = b' ';
+                    }
+                }
+            } else if !p.kind().ends_with("comment") {
+                break;
+            }
+            previous = p.prev_sibling();
         }
     }
-    rewritten.push_str(&snippet[verus_pos..]);
-    Some(rewritten)
+    bytes
 }
 
-// verus-boundary 2b1c641adb8e86e2ea5e94eb8e6c97602f1f4bd1e0fba09d0372540dc96324de mechanical: walks syntax-tree nodes and `verus!` blocks to collect executable functions carrying Verus `ensures` clauses and detect `verus-boundary` comments.
+// verus-boundary 0259f158333ac354e8fd3ada1efb494f3e9d57309a36ce60ef468be2643d4d3f mechanical: walks syntax-tree nodes and `verus!` blocks to collect executable functions carrying Verus `ensures` clauses and detect `verus-boundary` comments.
 pub fn collect_proven_functions_and_boundary_presence(
     source: &str,
     root: Node<'_>,
@@ -136,23 +146,6 @@ pub fn collect_proven_functions_and_boundary_presence(
                     .starts_with("verus-boundary")
                 {
                     has_boundary = true;
-                }
-            }
-        }
-        if node.kind() == "macro_invocation" {
-            if let Some(rewritten) = rewrite_qualified_verus_macro(source, node) {
-                let mut sub_parser = Parser::new();
-                let vlang = tree_sitter_verus::LANGUAGE;
-                if sub_parser.set_language(&vlang.into()).is_ok() {
-                    if let Some(sub_tree) = sub_parser.parse(&rewritten, None) {
-                        if collect_proven_functions_and_boundary_presence(
-                            &rewritten,
-                            sub_tree.root_node(),
-                            proven_out,
-                        ) {
-                            has_boundary = true;
-                        }
-                    }
                 }
             }
         }
@@ -1048,7 +1041,7 @@ fn strip_rust_comments(raw: &str) -> String {
     out
 }
 
-// verus-boundary 26ea3ab15d1b41bf3ab1b9d55166c5a975dd521953306af2af312d71a4e48c06 mechanical: collects `use` declarations, direct `mod` names, and direct `fn` items belonging strictly to one lexical module scope without leaking imports across nested `mod` items or function bodies.
+// verus-boundary 52580b2548bcf0c66e40480d01d2468fc9e5304830644c38dad0582bb2f65bc9 mechanical: collects `use` declarations, direct `mod` names, and direct `fn` items belonging strictly to one lexical module scope without leaking imports across nested `mod` items or function bodies.
 fn collect_module_import_context(
     module_stem: Option<String>,
     container: Node<'_>,
@@ -1100,22 +1093,6 @@ fn collect_module_import_context(
             continue;
         }
         if kind == "macro_invocation" {
-            if let Some(rewritten) = rewrite_qualified_verus_macro(source, node) {
-                let mut sub_parser = Parser::new();
-                let vlang = tree_sitter_verus::LANGUAGE;
-                if sub_parser.set_language(&vlang.into()).is_ok() {
-                    if let Some(sub_tree) = sub_parser.parse(&rewritten, None) {
-                        let sub_ctx =
-                            collect_module_import_context(None, sub_tree.root_node(), &rewritten);
-                        for (k, v) in sub_ctx.short_to_paths {
-                            ctx.short_to_paths.entry(k).or_default().extend(v);
-                        }
-                        ctx.glob_modules.extend(sub_ctx.glob_modules);
-                        ctx.top_level_fns.extend(sub_ctx.top_level_fns);
-                        ctx.child_modules.extend(sub_ctx.child_modules);
-                    }
-                }
-            }
             continue;
         }
         if kind != "macro_definition" {
@@ -1490,7 +1467,7 @@ fn evaluate_boundary_reason(
     }
 }
 
-// verus-boundary 66b991f8530c8855516e929fa2dd12d5d229bb8574abc78cebfcba18d0f786b0 Scans syntax-tree sibling lists (including nested module and function bodies with lexical module-scoped `use` bindings) for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies (including Verus named `bool` return types) and module-qualified call sets, and adjudicates each function via verified_selection::decide_boundary_function.
+// verus-boundary a3888493cdc3d3cdda9473153133351a8320124b868dd4ce580b470182378884 Scans syntax-tree sibling lists (including nested module and function bodies with lexical module-scoped `use` bindings) for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies (including Verus named `bool` return types) and module-qualified call sets, and adjudicates each function via verified_selection::decide_boundary_function.
 pub fn inspect_boundary_functions_in_file(
     rel_path: &str,
     source: &str,
@@ -1646,19 +1623,6 @@ pub fn inspect_boundary_functions_in_file(
             } else if child.kind() == "impl_item" {
                 let next_self = extract_impl_self_type(source, child).or_else(|| self_type.clone());
                 containers.push((child, import_ctx.clone(), next_self));
-            } else if child.kind() == "macro_invocation" {
-                if let Some(rewritten) = rewrite_qualified_verus_macro(source, child) {
-                    let sub_tree = parse_verus_source(&rewritten, rel_path)?;
-                    let mut sub_reports = inspect_boundary_functions_in_file(
-                        rel_path,
-                        &rewritten,
-                        sub_tree.root_node(),
-                        known_proven_fns,
-                    )?;
-                    reports.append(&mut sub_reports);
-                } else {
-                    containers.push((child, import_ctx.clone(), self_type.clone()));
-                }
             } else if child.kind() != "macro_definition" {
                 containers.push((child, import_ctx.clone(), self_type.clone()));
             }
@@ -1685,7 +1649,7 @@ fn byte_point_to_char_pos(lines: &[&str], row: usize, byte_col: usize) -> (usize
     (row + 1, char_col)
 }
 
-// verus-boundary 0206318a9b1cb0c3d3ef552acaaf10950e93b642275e2ef50816bb824d275d0c mechanical: walks syntax-tree nodes and `verus!` blocks in source order to collect `(start_byte, end_byte, FunctionSpan)` for every function or method matching `fn_name`.
+// verus-boundary b8d6dfa0d57b9efd41f30a6093277c1c2b4a78dd92d470c15699b52c87e07b91 mechanical: walks syntax-tree nodes and `verus!` blocks in source order to collect `(start_byte, end_byte, FunctionSpan)` for every function or method matching `fn_name`.
 fn collect_all_function_spans_with_bytes(
     source: &str,
     fn_name: &str,
@@ -1722,37 +1686,6 @@ fn collect_all_function_spans_with_bytes(
                             byte_point_to_char_pos(&lines, sp.row, sp.column),
                         )
                     });
-                if ck == "macro_invocation" {
-                    if let Some(rewritten) = rewrite_qualified_verus_macro(source, child) {
-                        for (sub_sb, sub_eb, sub_span) in
-                            collect_all_function_spans_with_bytes(&rewritten, fn_name)
-                        {
-                            let start_col_adj = if sub_span.start_line == 1 {
-                                let base_col = byte_point_to_char_pos(&lines, sp.row, sp.column).1;
-                                base_col + sub_span.start_col - 1
-                            } else {
-                                sub_span.start_col
-                            };
-                            let end_col_adj = if sub_span.end_line == 1 {
-                                let base_col = byte_point_to_char_pos(&lines, sp.row, sp.column).1;
-                                base_col + sub_span.end_col - 1
-                            } else {
-                                sub_span.end_col
-                            };
-                            out.push((
-                                child.start_byte() + sub_sb,
-                                child.start_byte() + sub_eb,
-                                FunctionSpan {
-                                    start_line: sp.row + sub_span.start_line,
-                                    start_col: start_col_adj,
-                                    end_line: sp.row + sub_span.end_line,
-                                    end_col: end_col_adj,
-                                },
-                            ));
-                        }
-                        continue;
-                    }
-                }
                 let unwrapped_fn = unwrap_function_item(child);
                 if let Some(fn_node) = unwrapped_fn {
                     if let Some(name_node) = fn_node.child_by_field_name("name") {

@@ -544,18 +544,72 @@ const TSCONFIG: &str = r#"{
 
 const MAIN: &str = "import { App } from './app/App';\n\nexport const root = App;\n";
 
-const APP: &str = "import { Cart } from '@/features/cart/Cart';\nimport { Profile } from '@/features/user/Profile';\nimport '../styles/app.css';\n\nexport const App = [Cart, Profile];\n";
+const APP: &str = r#"import { Cart } from '@/features/cart/Cart';
+import { Profile } from '@/features/user/Profile';
+import '../styles/app.css';
 
-const CART: &str = "import { session } from '../user/session';\nimport { api } from '@/shared/api';\nimport type { User } from '../user/types';\nimport { total } from './total';\n\nexport const Cart = (user: User) => [session, api, total, user];\n";
+export const App = [Cart, Profile];
+export const view = () => (
+  <main className="cart" style={{ color: '#ff0000' }}>
+    <button onClick={() => queryClient.clear()}>Try again</button>
+    <ConfirmDialog onClose={() => signOut()} />
+    {toast.error('failed')}
+  </main>
+);
+"#;
+
+const CART: &str = r#"import { session } from '../user/session';
+import { api } from '@/shared/api';
+import type { User } from '../user/types';
+import { total } from './total';
+
+const formatPrice = (price: number) => price;
+
+export const Cart = (user: User) => {
+  const [open, setOpen] = useState(false);
+  const [count, setCount] = useState(0);
+  const [note, setNote] = useState('');
+  const box = useRef(null);
+  const cart = useContext(CartContext);
+  const query = useCartQuery();
+  useEffect(() => setCount(1), []);
+  useEffect(() => setOpen(true), []);
+  return [session, api, total, user, open, count, note, setNote, box, cart, query, formatPrice];
+};
+"#;
 
 const TOTAL_FIRST: &str = "export const total = (prices: number[]) => prices.length;\n";
 
 const TOTAL_SECOND: &str =
     "export const total = (prices: number[]) => prices.reduce((sum, price) => sum + price, 0);\n";
 
-const TOTAL_THIRD: &str = "// Recomputed on every change.\nexport const total = (prices: number[]) => prices.reduce((sum, price) => sum + price, 0);\n";
+const TOTAL_THIRD: &str = r#"// Recomputed on every change.
+export const total = (prices: number[]) => prices.reduce((sum, price) => sum + price, 0);
+export const CartContext = createContext(null);
+export const saved = () => localStorage.getItem('cart');
+"#;
 
-const PROFILE: &str = "import { total } from '../cart/total';\nimport { api } from '@/shared/api';\nimport { session } from './session';\nimport { missing } from '@/shared/missing';\n\nconst Cart = () => import('../cart/Cart');\n\nexport const Profile = [total, api, session, missing, Cart];\n";
+const PROFILE: &str = r#"import { total } from '../cart/total';
+import { api } from '@/shared/api';
+import { session } from './session';
+import { missing } from '@/shared/missing';
+
+const Cart = () => import('../cart/Cart');
+
+const formatPrice = (price: number) => price;
+
+export const Profile = (userId: string) => {
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const field = useRef(null);
+  const cart = use(CartContext);
+  const query = useCartQuery();
+  const profile = useQuery({ queryKey: ['profile', userId], queryFn: api.profile });
+  useEffect(() => setName('x'), []);
+  useLayoutEffect(() => setBusy(false), []);
+  return [total, api, session, missing, Cart, name, busy, field, cart, query, profile, formatPrice];
+};
+"#;
 
 const SESSION_FIRST: &str = "import { Profile } from './Profile';\nimport { type User } from './types';\n\nexport const session = (user: User) => [Profile, user];\n";
 
@@ -563,9 +617,17 @@ const SESSION_SECOND: &str = "import { Profile } from './Profile';\nimport { typ
 
 const TYPES: &str = "export type User = { name: string };\n";
 
-const API_FIRST: &str = "export const api = { base: '/api' };\n";
+const API_FIRST: &str = r#"export const api = { base: '/api' };
+export const load = () => fetch('/api/cart');
+export const save = (body: string) => fetch('/api/cart', { method: 'POST', body });
+export const useCartQuery = () => useQuery({ queryKey: ['cart'], queryFn: load });
+"#;
 
-const API_SECOND: &str = "export const api = { base: '/api/v2' };\n";
+const API_SECOND: &str = r#"export const api = { base: '/api/v2' };
+export const load = () => fetch('/api/cart');
+export const save = (body: string) => fetch('/api/cart', { method: 'POST', body });
+export const useCartQuery = () => useQuery({ queryKey: ['cart'], queryFn: load });
+"#;
 
 const UNUSED: &str = "// eslint-disable-next-line no-console\nexport const unused: any = 1;\n// @ts-ignore\nexport const other = unused as any;\nexport const list: Array<any> = [];\nexport const company = 1;\n";
 
@@ -582,7 +644,8 @@ const WEB_WORKFLOW: &str = "name: web\non: [push]\njobs:\n  check:\n    runs-on:
 
 const API_WORKFLOW: &str = "name: api\non: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run lint --prefix api\n";
 
-const STYLE: &str = ".cart { color: #ff0000; }\n";
+const STYLE: &str = r#".cart { color: #ff0000 !important; }
+"#;
 
 /// A repository with a front end in `web/` and a sibling `api/`, built by six commits.
 struct Fixture {
@@ -635,6 +698,11 @@ fn build_fixture() -> Fixture {
     write(&web, "src/shared/api.ts", API_FIRST);
     write(&web, "src/shared/unused.ts", UNUSED);
     write(&web, "src/styles/app.css", STYLE);
+    write(
+        &web,
+        "src/features/cart/Cart.module.css",
+        ".row { color: rgb(0, 0, 0); }\n",
+    );
     write(
         &web,
         "src/data/big.ts",
@@ -775,7 +843,7 @@ fn the_overview_counts_source_tests_styles_and_names_the_stack() {
     assert!(report.starts_with("# Scan of web (src)\n\n"), "{report}");
     has_line(
         report,
-        &format!("- Source: 9 files, {lines} lines. Tests: 3 files. Style sheets: 1 files."),
+        &format!("- Source: 9 files, {lines} lines. Tests: 3 files. Style sheets: 2 files."),
     );
     has_line(report, "- Left out as embedded data: `src/data/big.ts`");
     has_line(
@@ -904,6 +972,74 @@ fn the_rules_section_names_documents_lint_rules_ci_steps_and_unnamed_test_config
     has_line(rules, "| beside the source | 1 |");
     has_line(rules, "| e2e | 1 |");
     has_line(rules, "| src/features/user/__tests__ | 1 |");
+}
+
+#[test]
+fn the_variants_section_counts_the_ways_data_state_and_feedback_are_handled() {
+    let variants = section(&fixture().report, "## 3. How many ways");
+    has_line(variants, "| useQuery | 2 | 2 |");
+    has_line(variants, "| fetch() | 2 | 1 |");
+    has_line(
+        variants,
+        "- Query keys written in place: 2 different first parts, 1 of them never together with a user or account: `cart`. Harmless only if a change of account clears the whole cache.",
+    );
+    has_line(
+        variants,
+        "- Files that send POST: 1; 1 of them name no request id or idempotency key, for example `src/shared/api.ts`. Look first at those that send, create or pay, and check whether a shared function adds the id for them.",
+    );
+    has_line(variants, "| useCartQuery | 2 | src/shared/api.ts |");
+    has_line(variants, "| useState | 5 | 2 |");
+    has_line(variants, "| useRef | 2 | 2 |");
+    has_line(variants, "| useEffect / useLayoutEffect | 4 | 2 |");
+    has_line(variants, "| createContext | 1 | 1 |");
+    has_line(variants, "| localStorage | 1 | 1 |");
+    let cart_lines = CART.matches('\n').count() + 1;
+    has_line(
+        variants,
+        &format!("| src/features/cart/Cart.tsx | 3 | 2 | 1 | {cart_lines} |"),
+    );
+    assert!(
+        !variants.contains("| src/features/user/Profile.tsx | 2 | 2 | 1 |"),
+        "five hooks of state are not above five:\n{variants}"
+    );
+    has_line(variants, "| CartContext | 2 | src/features/cart/total.ts |");
+    has_line(variants, "| <button> written directly | 1 | 1 |");
+    has_line(variants, "| Modal / Dialog / Sheet components | 1 | 1 |");
+    has_line(variants, "| toast calls | 1 | 1 |");
+    has_line(variants, "| retry wording | 1 | 1 |");
+    has_line(
+        variants,
+        "The same name defined at the top level of several files, exported or not (1 names; `Props` and the like mean nothing):",
+    );
+    has_line(
+        variants,
+        "| formatPrice | 2 | src/features/cart/Cart.tsx, src/features/user/Profile.tsx |",
+    );
+    has_line(variants, "| class strings | 1 | 1 |");
+    has_line(variants, "| inline style | 1 | 1 |");
+    has_line(variants, "| colour literals | 1 | 1 |");
+    has_line(variants, "| clear() of a cache, store or map | 1 | 1 |");
+    has_line(variants, "| sign-out calls | 1 | 1 |");
+    has_line(
+        variants,
+        "- 1 global sheets (1 lines), 1 CSS Modules, 2 colour literals, 1 `!important`.",
+    );
+    assert!(
+        !variants.contains("| useMutation |") && !variants.contains("| sessionStorage |"),
+        "a pattern without a use has no row:\n{variants}"
+    );
+}
+
+#[test]
+fn the_tests_section_counts_how_tests_find_and_fake_things() {
+    let tests = section(&fixture().report, "## 5. What the tests hold on to");
+    has_line(tests, "### Patterns in test files");
+    has_line(tests, "| by role, label or text | 3 | 3 |");
+    has_line(tests, "| by test id | 1 | 1 |");
+    has_line(tests, "| module mocks | 1 | 1 |");
+    has_line(tests, "| skipped | 1 | 1 |");
+    has_line(tests, "| fixed waits | 1 | 1 |");
+    assert!(!tests.contains("| snapshots |"), "{tests}");
 }
 
 #[test]

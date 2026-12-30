@@ -1970,3 +1970,97 @@ fn single_sigint_or_sigterm_immediately_ends_logs_waiting_for_stdin_issue_69() {
         );
     }
 }
+
+#[test]
+fn issue_140_duration_ms_with_more_than_nine_decimal_places_is_kept_with_and_without_flattened_copy()
+ {
+    let slow_ms: f64 = 81.32000000000001;
+    let slow_str = "81.32000000000001";
+
+    // 1. Without flattened copy (`"duration_ms"` JSON numbers only):
+    let mut h_plain = LogsHarness::new();
+    h_plain.result = history_rows(&[
+        json!({
+            "_time": "2026-01-10T09:03:00Z",
+            "_msg": json!({
+                "level": "INFO",
+                "method": "GET",
+                "status": 200,
+                "duration_ms": 10
+            }).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:02:00Z",
+            "_msg": json!({
+                "level": "INFO",
+                "method": "GET",
+                "status": 200,
+                "duration_ms": slow_ms
+            }).to_string()
+        }),
+    ]);
+    let out_plain = h_plain.invoke_ok(&["history", "--start", START, "--end", END]);
+    assert_eq!(out_plain["metrics"]["duration_ms"]["count"], 2);
+    assert_eq!(out_plain["metrics"]["duration_ms"]["min"], 10);
+    assert_eq!(
+        out_plain["metrics"]["duration_ms"]["max"]
+            .as_f64()
+            .expect("f64 max"),
+        slow_ms
+    );
+
+    // 2. With flattened VictoriaLogs copy (`"app.duration_ms": "81.32000000000001"` alongside JSON number):
+    let mut h_flat = LogsHarness::new();
+    h_flat.result = history_rows(&[
+        json!({
+            "_time": "2026-01-10T09:03:00Z",
+            "app.duration_ms": "10",
+            "_msg": json!({
+                "level": "INFO",
+                "method": "GET",
+                "status": 200,
+                "duration_ms": 10
+            }).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:02:00Z",
+            "app.duration_ms": slow_str,
+            "_msg": json!({
+                "level": "INFO",
+                "method": "GET",
+                "status": 200,
+                "duration_ms": slow_ms
+            }).to_string()
+        }),
+    ]);
+    let out_flat = h_flat.invoke_ok(&["history", "--start", START, "--end", END]);
+    assert_eq!(
+        out_flat["metrics"]["duration_ms"]["count"], 2,
+        "flattened 14-decimal duration string must not drop the slowest sample (#140 point 4): {out_flat}"
+    );
+    assert_eq!(out_flat["metrics"]["duration_ms"]["min"], 10);
+    assert_eq!(
+        out_flat["metrics"]["duration_ms"]["max"]
+            .as_f64()
+            .expect("f64 max"),
+        slow_ms
+    );
+    assert_eq!(out_flat["gaps"], out_plain["gaps"]);
+
+    // 3. Strings with > 24 fractional digits (e.g. 25 digits) are still rejected:
+    let mut h_over = LogsHarness::new();
+    h_over.result = history_rows(&[json!({
+        "_time": "2026-01-10T09:02:00Z",
+        "app.duration_ms": "81.1234567890123456789012345",
+        "_msg": json!({
+            "level": "INFO",
+            "method": "GET",
+            "status": 200
+        }).to_string()
+    })]);
+    let out_over = h_over.invoke_ok(&["history", "--start", START, "--end", END]);
+    assert!(
+        out_over["metrics"].get("duration_ms").is_none(),
+        "metric string with 25 fractional digits must remain rejected: {out_over}"
+    );
+}

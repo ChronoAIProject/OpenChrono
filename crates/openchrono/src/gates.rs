@@ -1059,7 +1059,7 @@ fn inspect_verus_target_errors(
     (hit_target, matched_expect)
 }
 
-// verus-boundary 7bd95c82d25335984dc1c96ff6dcd7fc0ed15c83b64b82d3faa25611b00389c8 Validates control IDs via verified_paths::is_valid_safe_id, mutates disposable workspace copies, attributes Verus failures to the target function span via verified_mutants::classify_proof_control_process, and verifies non-vacuous postconditions via verified_mutants::is_proof_control_verified.
+// verus-boundary 8fa8152abeddd6fab3353d7b663adc2f01bde90f5104d19714d7bb9e856292de Validates control IDs via verified_paths::is_valid_safe_id, mutates disposable workspace copies, attributes Verus failures to the target function span via verified_mutants::classify_proof_control_process, and verifies non-vacuous postconditions via verified_mutants::is_proof_control_verified.
 pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Result<Value, String> {
     if controls.is_empty() {
         return Err("'proof_controls' must be a non-empty list.".to_owned());
@@ -1110,6 +1110,7 @@ pub fn check_proof_controls(root: &Path, controls: &[ProofControlConfig]) -> Res
         }
         let orig_text = fs::read_to_string(&orig_source_path)
             .map_err(|e| format!("Cannot read {}: {e}", item.source))?;
+        parse_verus_source(&orig_text, &item.source)?;
         let orig_edit_range = orig_text
             .find(&item.find)
             .map(|pos| (pos, pos + item.find.len()));
@@ -1461,7 +1462,7 @@ fn parse_nextest_start_line(raw_line: &str) -> Option<String> {
     None
 }
 
-// verus-boundary 8d7dfd15f0e42d36b8c15f74b114bea27ccf724cf1464b959bbda44ce2e267de mechanical: parses `cargo nextest` `PASS`, `LEAK`, `FAIL`, `FAIL + LEAK`, `LEAK-FAIL`, `TIMEOUT`, `TMT`, `ABORT`, `XFAIL`, `SIG*` (ignoring external `SIGTERM`/`SIGKILL` stops), `TRY <n> ...`, and `FLAKY <k>/<n>` status lines at valid indentation columns into `(NextestAttemptOutcome, is_try_or_flaky, instance_key, test_name)`.
+// verus-boundary 81eca84cc8b6c75d45218dfbe4e09d079bbb0049968d92ae5efacc93bfcf9ac8 mechanical: parses `cargo nextest` `PASS`, `LEAK`, `FAIL`, `FAIL + LEAK`, `LEAK-FAIL`, `TIMEOUT`, `TMT`, `ABORT`, `XFAIL`, `SIG*` (ignoring external `SIGTERM`/`SIGKILL`/`TERM`/`KILL` stops), `TRY <n> ...`, and `FLAKY <k>/<n>` status lines at valid indentation columns into `(NextestAttemptOutcome, is_try_or_flaky, instance_key, test_name)`.
 fn parse_nextest_status_line(
     raw_line: &str,
 ) -> Option<(NextestAttemptOutcome, bool, String, String)> {
@@ -1543,7 +1544,7 @@ fn parse_nextest_status_line(
                                     || b == b' '
                             })
                         {
-                            if matches!(label, "SIGTERM" | "SIGKILL") {
+                            if matches!(label, "SIGTERM" | "SIGKILL" | "TERM" | "KILL") {
                                 return None;
                             }
                             let (inst, name) = parse_nextest_instance_and_test(after)?;
@@ -1988,7 +1989,7 @@ fn runs_cargo_tests(item: &UnitMutantConfig) -> bool {
             && words.any(is_test))
 }
 
-// verus-boundary 3566f4a27291820364e86e51e5b9ac1f3141d36db28dada62b87daf3e13b37c4 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
+// verus-boundary b0815dbfdf0493f490f93b778695d67f3c4e4a6ed765f147d040abf8508bfa32 Validates mutant IDs via verified_paths::is_valid_safe_id, checks runner admission via verified_mutants::is_mutant_runner_admitted, verifies on the clean baseline that `expect_test` passed via verified_mutants::admit_baseline_mutant_run, and verifies each mutant is killed by its named `expect_test` via verified_mutants::classify_mutant_process and verified_mutants::is_mutant_killed.
 pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<Value, String> {
     if mutants.is_empty() {
         return Err("'unit_mutants' must be a non-empty list.".to_owned());
@@ -2115,7 +2116,12 @@ pub fn check_unit_mutants(root: &Path, mutants: &[UnitMutantConfig]) -> Result<V
                             named_ok,
                         ),
                         has_exact,
-                        res.stderr.as_str(),
+                        // `node --test` reports everything on stdout.
+                        if res.stderr.trim().is_empty() {
+                            res.stdout.as_str()
+                        } else {
+                            res.stderr.as_str()
+                        },
                     )
                 }
                 None => (false, false, false, ""),

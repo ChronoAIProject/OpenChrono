@@ -1780,7 +1780,7 @@ fn collect_field_values<'a>(
     items
 }
 
-// verus-boundary b09d3611040f86050e1e913cf082b60ede4872ace842c0680cf35f1fe9f219f2 mechanical: parses a bounded metric string `^[0-9]{1,13}(?:\.[0-9]{1,9})?$` or finite JSON number in `0..=1e12`.
+// verus-boundary da179ab17112ac2af53b0847e83f524c908593c665b852c913e999bd819f3805 mechanical: parses a bounded metric string `^[0-9]{1,13}(?:\.[0-9]{1,24})?$` or finite JSON number in `0..=1e12`.
 fn parse_metric_number(val: &Value) -> Option<f64> {
     let num = match val {
         Value::Number(n) => n.as_f64()?,
@@ -1796,7 +1796,7 @@ fn parse_metric_number(val: &Value) -> Option<f64> {
                 return None;
             }
             if let Some(f) = frac_opt {
-                if f.is_empty() || f.len() > 9 || !f.bytes().all(|b| b.is_ascii_digit()) {
+                if f.is_empty() || f.len() > 24 || !f.bytes().all(|b| b.is_ascii_digit()) {
                     return None;
                 }
             }

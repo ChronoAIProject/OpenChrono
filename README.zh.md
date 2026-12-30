@@ -4,7 +4,7 @@
 
 **OpenChrono** 是面向 **Codex**、**Claude Code**、**Antigravity (`agy`)** 等主流插件客户端的 ChronoAI 跨平台工程插件与形式化验证配套 CLI（`openchrono`），围绕 **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)**、ChronoAI 共享基础设施（`NyxID`、`chrono-cd`）与标准 Rust/Verus/Web 技术栈构建。
 
-- **仓库职责边界**：跨语言通用的变更图选测、工作树生命周期、PR 策略与进程回执执行由上游 **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)** 负责；`OpenChrono` 承载 ChronoAI 专属基础设施规范（`NyxID`、`chrono-cd`、Rust + 严格 Verus + Web 架构约束）、8 个生命周期技能插件，以及 `openchrono` 二进制工具（`gates`、`logs`、`plan`、`check`、`verus`、`rehearse`、`kit`、`ci`）。
+- **仓库职责边界**：跨语言通用的变更图选测、工作树生命周期、PR 策略与进程回执执行由上游 **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)** 负责；`OpenChrono` 承载 ChronoAI 专属基础设施规范（`NyxID`、`chrono-cd`、Rust + 严格 Verus + Web 架构约束）、8 个生命周期技能插件，以及 `openchrono` 二进制工具（`gates`、`logs`、`plan`、`check`、`verus`、`rehearse`、`kit`、`ci`、`frontend-scan`）。
 - **支持平台与语言约束**：`openchrono` 全部使用 Rust 编写并用严格 Verus 证明核心决策（`sh` 仅用于 `.chrono-harness/ci/bootstrap.sh`、`.chrono-harness/install-tools.sh` 与 `.chrono-harness/installer/fetch.sh` 这三个工具安装引导脚本，零 Python 与 Node.js 代码）。预编译二进制仅支持 **`linux-x86_64`** 与 **`macos-aarch64`**；若未安装 `openchrono` 或当前平台不受支持，技能会明确报告并停止，绝不将未执行的门禁视为通过。
 
 ## “安装插件”与“仓库接入”分别带来什么
@@ -64,7 +64,7 @@
 | --- | --- | --- |
 | **1. 仓库接入** | [project-setup](skills/project-setup/SKILL.md) | 仅在用户显式要求新建或接入仓库时执行 Chrono Harness、官方包、Dependabot 与 `chrono-cd` 配置 |
 | **2. 架构设计** | [architect](skills/architect/SKILL.md) | 编码前设计模块边界、鉴权、状态与运行库选型、多副本协调与零停机迁移方案 |
-| **3. 挑刺评审** | [interrogate](skills/interrogate/SKILL.md) | 基于最小反例对设计方案、PR Diff、依赖升级与权限/密钥/隐私边界做只读红队审查 |
+| **3. 挑刺评审** | [interrogate](skills/interrogate/SKILL.md) | 基于最小反例对设计方案、PR Diff、依赖升级与权限/密钥/隐私边界做只读红队审查；以及基于提交历史与代码计数的[前端架构评审](skills/interrogate/references/frontend-architecture.md)（`openchrono frontend-scan`） |
 | **4. 编码实现** | [implement](skills/implement/SKILL.md) | 在 ChronoAI 仓库中完成功能开发、重构或经用户确认的缺陷修复，完成后自动触发 `verify` |
 | **5. 验证门禁** | [verify](skills/verify/SKILL.md) | 执行 Chrono Harness 本地 CI（`openchrono check`）、严格 Verus 验证（`openchrono verus`）与真实调用方验收 |
 | **6. 故障排查** | [whythishappened](skills/whythishappened/SKILL.md) | 本地复现排障、Harness 回执诊断或显式授权的 `chrono-cd` 线上日志只读排查（`openchrono logs`）；先讲清根因并请示确认后再进 `implement` |

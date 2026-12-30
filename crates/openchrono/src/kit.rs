@@ -76,7 +76,7 @@ pub const SAMPLE_BACKEND: [&str; 25] = [
     "skills/verify/examples/chrono-harness-backend/crates/adapter/tests/adapter_test.rs",
 ];
 
-// verus-boundary 0b559b3ffb771fee7cdfab8e5c11767cf61cc9743962da52ff89da8a32b3e900 mechanical: iterates the registered manifests, guidelines and skill directories to build the ordered list of files shipped in the standalone OpenChrono plugin bundle.
+// verus-boundary ea637764f507b1fbd2c0f3f5eb93982d4b74b10e04cc030a1cd812a5e9ceeed8 mechanical: iterates the registered manifests, guidelines and skill directories to build the ordered list of files shipped in the standalone OpenChrono plugin bundle.
 pub fn plugin_file_list() -> Vec<String> {
     let mut list = vec![
         "LICENSE".to_owned(),
@@ -93,6 +93,7 @@ pub fn plugin_file_list() -> Vec<String> {
         list.push(format!("skills/{s}/SKILL.md"));
     }
     list.push("skills/interrogate/references/change-review.md".to_owned());
+    list.push("skills/interrogate/references/frontend-architecture.md".to_owned());
     list.push("skills/verify/references/local-ci.md".to_owned());
     list.push("skills/verify/references/registered-proofs.md".to_owned());
     list.push("skills/verify/examples/verus/remaining.rs".to_owned());

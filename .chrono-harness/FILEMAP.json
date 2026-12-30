@@ -1627,6 +1627,18 @@
       ]
     },
     {
+      "path": "skills/interrogate/references/frontend-architecture.md",
+      "owner": "plugin",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:plugin-tests"
+        }
+      ]
+    },
+    {
       "path": "skills/project-setup/SKILL.md",
       "owner": "plugin",
       "surface": "product",

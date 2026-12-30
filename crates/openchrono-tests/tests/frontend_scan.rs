@@ -567,9 +567,20 @@ const API_FIRST: &str = "export const api = { base: '/api' };\n";
 
 const API_SECOND: &str = "export const api = { base: '/api/v2' };\n";
 
-const UNUSED: &str = "export const unused = 1;\n";
+const UNUSED: &str = "// eslint-disable-next-line no-console\nexport const unused: any = 1;\n// @ts-ignore\nexport const other = unused as any;\nexport const list: Array<any> = [];\nexport const company = 1;\n";
 
-const CART_TEST: &str = "import { Cart } from './Cart';\n\nexport const check = Cart;\n";
+const CART_TEST: &str = "import { Cart } from './Cart';\n\nvi.mock('./total');\n\nit.skip('shows the total', () => {\n  screen.getByRole('button');\n  screen.getByTestId('total');\n});\n\nexport const check = Cart;\n";
+
+const SESSION_TEST: &str =
+    "it('keeps the session', () => {\n  screen.getByText('signed in');\n});\n";
+
+const CART_SPEC: &str = "test('cart', async ({ page }) => {\n  await page.getByRole('button').click();\n  await page.waitForTimeout(500);\n});\n";
+
+const LINT_CONFIG: &str = "export default [\n  { rules: { 'no-restricted-imports': 'error', 'boundaries/element-types': 'error', 'react-hooks/exhaustive-deps': 'warn' } },\n];\n";
+
+const WEB_WORKFLOW: &str = "name: web\non: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Run npm test\n        run: npm test --prefix web\n      - run: npx playwright test --config web/playwright.config.ts\n";
+
+const API_WORKFLOW: &str = "name: api\non: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run lint --prefix api\n";
 
 const STYLE: &str = ".cart { color: #ff0000; }\n";
 
@@ -636,6 +647,31 @@ fn build_fixture() -> Fixture {
     );
     write(&repository, "api/server.ts", "export const server = 1;\n");
     write(&repository, ".gitignore", "node_modules/\n");
+    write(
+        &repository,
+        "CLAUDE.md",
+        "# Rules\n\nFeatures import shared code, never each other.\n",
+    );
+    write(&web, "CONTRIBUTING.md", "# Layers\n");
+    write(&web, "eslint.config.js", LINT_CONFIG);
+    write(
+        &web,
+        "vitest.config.ts",
+        "export default { test: { include: ['src/**/*.test.tsx'] } };\n",
+    );
+    write(
+        &web,
+        "playwright.config.ts",
+        "export default { testDir: 'e2e' };\n",
+    );
+    write(&web, "e2e/cart.spec.ts", CART_SPEC);
+    write(
+        &web,
+        "src/features/user/__tests__/session.test.ts",
+        SESSION_TEST,
+    );
+    write(&repository, ".github/workflows/web.yml", WEB_WORKFLOW);
+    write(&repository, ".github/workflows/api.yml", API_WORKFLOW);
     commit(&repository, "feat: add the cart");
 
     write(&web, "src/features/cart/total.ts", TOTAL_SECOND);
@@ -739,7 +775,7 @@ fn the_overview_counts_source_tests_styles_and_names_the_stack() {
     assert!(report.starts_with("# Scan of web (src)\n\n"), "{report}");
     has_line(
         report,
-        &format!("- Source: 9 files, {lines} lines. Tests: 1 files. Style sheets: 1 files."),
+        &format!("- Source: 9 files, {lines} lines. Tests: 3 files. Style sheets: 1 files."),
     );
     has_line(report, "- Left out as embedded data: `src/data/big.ts`");
     has_line(
@@ -830,6 +866,44 @@ fn the_imports_section_counts_directions_types_cycles_and_unused_files() {
         imports,
         "- 1 files are imported by no other source file (unused, an entry, or found by a file-based router), for example `src/shared/unused.ts`.",
     );
+}
+
+#[test]
+fn the_rules_section_names_documents_lint_rules_ci_steps_and_unnamed_test_configs() {
+    let rules = section(&fixture().report, "## 4. Rules");
+    has_line(
+        rules,
+        "- Written rules to compare with the code: `CLAUDE.md`, `web/CONTRIBUTING.md`",
+    );
+    has_line(
+        rules,
+        "- Lint config: `web/eslint.config.js`. Rules about imports: boundaries/element-types, exhaustive-deps, no-restricted-imports",
+    );
+    has_line(
+        rules,
+        "- Type checking: `strict` on. In source: 3 `any`, 1 ts-ignore/expect-error, 1 lint-disable comments.",
+    );
+    has_line(rules, "- Scripts: `test`, `lint`");
+    has_line(
+        rules,
+        "Checks in CI workflows that mention this app (2; other CI systems are not read):",
+    );
+    has_line(rules, "- `npm test --prefix web` (web.yml)");
+    has_line(
+        rules,
+        "- `npx playwright test --config web/playwright.config.ts` (web.yml)",
+    );
+    assert!(
+        !rules.contains("--prefix api"),
+        "a workflow that does not mention the app is left out:\n{rules}"
+    );
+    has_line(
+        rules,
+        "- Test configurations: 2. Named nowhere in the repository: `vitest.config.ts`. A default name such as `jest.config.js` is found without being named. A config that is named may still not run in CI, so compare the folders below with the workflows.",
+    );
+    has_line(rules, "| beside the source | 1 |");
+    has_line(rules, "| e2e | 1 |");
+    has_line(rules, "| src/features/user/__tests__ | 1 |");
 }
 
 #[test]

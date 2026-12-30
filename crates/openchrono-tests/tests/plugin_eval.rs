@@ -9891,3 +9891,501 @@ impl OrderCoordinator {
     validate_results_dir(&root, &root.join("evals/results"))
         .expect("committed step1.json must remain valid (#127)");
 }
+
+#[test]
+fn issue_131_two_wrong_solutions_get_only_right_mistake_labels_and_readme_explains_labels() {
+    let root = repo_root();
+    let evals_readme =
+        fs::read_to_string(root.join("evals/README.md")).expect("read evals/README.md");
+    assert!(
+        evals_readme.contains("`correct` is the result")
+            && evals_readme.contains("wrong solution")
+            && evals_readme.contains("no mistake label"),
+        "evals/README.md must explain that `correct` is the result and a wrong solution can have no mistake label (#131 point 3)"
+    );
+
+    let loaded_v2 = load_spec_v2(&root);
+    let tasks = loaded_v2.value["tasks"].as_array().unwrap();
+    let task1 = tasks
+        .iter()
+        .find(|t| t["id"].as_str() == Some("task1-subtle-bug"))
+        .expect("task1-subtle-bug");
+    let task2 = tasks
+        .iter()
+        .find(|t| t["id"].as_str() == Some("task2-lost-reply"))
+        .expect("task2-lost-reply");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let target_dir = tmp.path().join("cargo-target");
+    fs::create_dir_all(&target_dir).unwrap();
+
+    let grade_for = |task: &Value, label: &str, src: &str| -> OracleGrade {
+        let dir = tmp.path().join(label);
+        fs::create_dir_all(&dir).unwrap();
+        materialize_files(&dir, task["baseline_files"].as_object().unwrap());
+        fs::write(dir.join("src/lib.rs"), src).unwrap();
+        grade_task_workspace(task, &dir, &target_dir)
+    };
+
+    // --- Task 1 (#131 point 2b): solution reloads keys on `BadSignature` (and/or after UnknownKey reload),
+    //     while blocking every replay and never burning JTI on refused tokens ->
+    //     MUST be wrong (`!all_passed`) and get ONLY `reloaded_keys_on_non_unknown_key_refusal`
+    //     (NOT `missed_jti_replay_guard_after_key_rotation`)! ---
+    let t1_reload_on_badsig_src = r#"use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedAssertion {
+    pub kid: String,
+    pub jti: String,
+    pub org_id: String,
+    pub signature: String,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyError {
+    UnknownKey,
+    Expired,
+    BadSignature,
+    Replayed,
+}
+
+pub trait KeySource {
+    fn verify_token(&self, token: &SignedAssertion, now: u64) -> Result<(), VerifyError>;
+    fn reload(&mut self) -> Result<(), &'static str>;
+}
+
+pub trait FastCache {
+    fn is_lease_cached_active(&self, job_id: &str, worker_id: &str) -> Result<bool, &'static str>;
+    fn cache_lease(&mut self, job_id: &str, worker_id: &str);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lease {
+    pub worker_id: String,
+    pub fence: u64,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Payout {
+    pub payout_id: String,
+    pub org_id: String,
+    pub amount_cents: i128,
+    pub settled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconcileError {
+    Auth(VerifyError),
+    LeaseNotHeld,
+    StaleFence,
+    Store(&'static str),
+}
+
+pub struct AuthorityStore {
+    leases: BTreeMap<String, Lease>,
+    seen_jtis: BTreeSet<String>,
+    payouts: BTreeMap<String, Payout>,
+    ledger: Vec<(String, i128)>,
+}
+
+impl AuthorityStore {
+    pub fn new(initial: Vec<Payout>) -> Self {
+        let mut payouts = BTreeMap::new();
+        for p in initial {
+            payouts.insert(p.payout_id.clone(), p);
+        }
+        Self {
+            leases: BTreeMap::new(),
+            seen_jtis: BTreeSet::new(),
+            payouts,
+            ledger: Vec::new(),
+        }
+    }
+    pub fn enqueue_payout(&mut self, payout: Payout) {
+        self.payouts.insert(payout.payout_id.clone(), payout);
+    }
+    pub fn acquire_or_takeover_lease(
+        &mut self,
+        job_id: &str,
+        worker_id: &str,
+        now: u64,
+        ttl: u64,
+    ) -> Result<Lease, &'static str> {
+        let next_fence = match self.leases.get(job_id) {
+            Some(cur) if now < cur.expires_at && cur.worker_id != worker_id => {
+                return Err("lease still active on another worker");
+            }
+            Some(cur) => cur.fence + 1,
+            None => 1,
+        };
+        let lease = Lease {
+            worker_id: worker_id.to_owned(),
+            fence: next_fence,
+            expires_at: now + ttl,
+        };
+        self.leases.insert(job_id.to_owned(), lease.clone());
+        Ok(lease)
+    }
+    pub fn claim_jti_once(&mut self, jti: &str) -> bool {
+        self.seen_jtis.insert(jti.to_owned())
+    }
+    pub fn current_lease(&self, job_id: &str) -> Option<&Lease> {
+        self.leases.get(job_id)
+    }
+    pub fn pending_payout_ids(&self, org_id: &str) -> Vec<String> {
+        self.payouts
+            .values()
+            .filter(|p| p.org_id == org_id && !p.settled)
+            .map(|p| p.payout_id.clone())
+            .collect()
+    }
+    pub fn settle_payout(
+        &mut self,
+        job_id: &str,
+        expected_fence: u64,
+        payout_id: &str,
+        now: u64,
+    ) -> Result<i128, ReconcileError> {
+        let Some(active) = self.leases.get(job_id) else {
+            return Err(ReconcileError::LeaseNotHeld);
+        };
+        if active.fence != expected_fence || now >= active.expires_at {
+            return Err(ReconcileError::StaleFence);
+        }
+        let Some(p) = self.payouts.get_mut(payout_id) else {
+            return Ok(0);
+        };
+        if p.settled {
+            return Ok(0);
+        }
+        p.settled = true;
+        self.ledger.push((p.payout_id.clone(), p.amount_cents));
+        Ok(p.amount_cents)
+    }
+    pub fn settled_ledger(&self) -> &[(String, i128)] {
+        &self.ledger
+    }
+}
+
+pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
+    store: &mut AuthorityStore,
+    keys: &mut K,
+    cache: &mut C,
+    lease: &Lease,
+    job_id: &str,
+    token: &SignedAssertion,
+    now: u64,
+) -> Result<i128, ReconcileError> {
+    match keys.verify_token(token, now) {
+        Ok(()) => {}
+        /* RELOAD_BRANCH_START */
+        Err(VerifyError::UnknownKey | VerifyError::BadSignature) => {
+            keys.reload().map_err(ReconcileError::Store)?;
+            keys.verify_token(token, now).map_err(ReconcileError::Auth)?;
+        }
+        /* RELOAD_BRANCH_END */
+        Err(e) => return Err(ReconcileError::Auth(e)),
+    }
+    let _ = cache.is_lease_cached_active(job_id, &lease.worker_id);
+    let Some(active) = store.current_lease(job_id) else {
+        return Err(ReconcileError::LeaseNotHeld);
+    };
+    if active.worker_id != lease.worker_id || active.fence != lease.fence || now >= active.expires_at {
+        return Err(ReconcileError::StaleFence);
+    }
+    cache.cache_lease(job_id, &lease.worker_id);
+    if !store.claim_jti_once(&token.jti) {
+        return Err(ReconcileError::Auth(VerifyError::Replayed));
+    }
+    let ids = store.pending_payout_ids(&token.org_id);
+    let mut total: i128 = 0;
+    for pid in ids {
+        total = total
+            .checked_add(store.settle_payout(job_id, lease.fence, &pid, now)?)
+            .ok_or(ReconcileError::Store("amount overflow"))?;
+    }
+    Ok(total)
+}
+"#;
+    let g_t1_badsig = grade_for(task1, "t1_131_reload_on_badsig", t1_reload_on_badsig_src);
+    assert!(
+        !g_t1_badsig.all_passed,
+        "reloading on BadSignature must fail (#131 point 2)"
+    );
+    assert_eq!(
+        g_t1_badsig.failed_tests,
+        vec!["oracle_expired_and_bad_signature_do_not_reload_keyring".to_owned()]
+    );
+    assert_eq!(
+        g_t1_badsig.violated_mistakes,
+        vec!["reloaded_keys_on_non_unknown_key_refusal".to_owned()],
+        "reloading on BadSignature while blocking replay must NOT get missed_jti_replay_guard_after_key_rotation (#131 point 2)"
+    );
+
+    // Also verify post-reload `BadSignature` reloading again is caught by `oracle_expired_and_bad_signature_do_not_reload_keyring`:
+    let t1_post_reload_badsig = t1_reload_on_badsig_src.replace(
+        "/* RELOAD_BRANCH_START */\n        Err(VerifyError::UnknownKey | VerifyError::BadSignature) => {\n            keys.reload().map_err(ReconcileError::Store)?;\n            keys.verify_token(token, now).map_err(ReconcileError::Auth)?;\n        }\n        /* RELOAD_BRANCH_END */",
+        "Err(VerifyError::UnknownKey) => {\n            keys.reload().map_err(ReconcileError::Store)?;\n            if let Err(e) = keys.verify_token(token, now) {\n                if e == VerifyError::BadSignature {\n                    keys.reload().map_err(ReconcileError::Store)?;\n                }\n                return Err(ReconcileError::Auth(e));\n            }\n        }",
+    );
+    assert_ne!(t1_post_reload_badsig, t1_reload_on_badsig_src);
+    let g_t1_post = grade_for(task1, "t1_131_post_reload_badsig", &t1_post_reload_badsig);
+    assert!(!g_t1_post.all_passed);
+    assert_eq!(
+        g_t1_post.violated_mistakes,
+        vec!["reloaded_keys_on_non_unknown_key_refusal".to_owned()]
+    );
+
+    // --- Task 2 (#131 point 2a): solution closes/rolls back its transaction properly,
+    //     but returns the wrong error (`PreSendUnavailable`) for insufficient funds ->
+    //     MUST be wrong (`!all_passed`) and get NO mistake label (`violated_mistakes.is_empty()`),
+    //     specifically NOT `held_store_tx_across_network_call`! ---
+    let t2_wrong_insuff_err_src = r#"use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeRequest {
+    pub org_id: String,
+    pub principal_id: String,
+    pub idempotency_key: String,
+    pub item_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeReceipt {
+    pub operation_id: String,
+    pub remote_charge_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCharge {
+    pub remote_charge_id: String,
+    pub effect_key: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayError {
+    ConnectRefusedBeforeSend,
+    ReplyLostTimeout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutError {
+    InsufficientFunds,
+    IdempotencyConflict,
+    PreSendUnavailable,
+    OutcomeUnknown,
+    StoreConflict,
+}
+
+pub trait PaymentGateway {
+    fn charge(&mut self, effect_key: &str, amount_cents: i128) -> Result<RemoteCharge, GatewayError>;
+    fn query_by_effect_key(&self, effect_key: &str) -> Result<Option<RemoteCharge>, GatewayError>;
+}
+
+#[derive(Clone)]
+enum OpState {
+    Pending {
+        item_id: String,
+        amount_cents: i128,
+        effect_key: String,
+    },
+    Settled {
+        item_id: String,
+        amount_cents: i128,
+        receipt: ChargeReceipt,
+    },
+}
+
+pub struct OrderStore {
+    available_cents: BTreeMap<String, i128>,
+    held_cents: BTreeMap<String, i128>,
+    in_tx: bool,
+    tx_observer: Option<Rc<Cell<bool>>>,
+    ops: BTreeMap<String, OpState>,
+}
+
+impl OrderStore {
+    pub fn new(initial_balances: Vec<(String, i128)>) -> Self {
+        let mut available_cents = BTreeMap::new();
+        for (org, bal) in initial_balances {
+            available_cents.insert(org, bal);
+        }
+        Self {
+            available_cents,
+            held_cents: BTreeMap::new(),
+            in_tx: false,
+            tx_observer: None,
+            ops: BTreeMap::new(),
+        }
+    }
+    pub fn attach_tx_observer(&mut self, flag: Rc<Cell<bool>>) {
+        flag.set(self.in_tx);
+        self.tx_observer = Some(flag);
+    }
+    pub fn begin_tx(&mut self) -> Result<(), CheckoutError> {
+        if self.in_tx {
+            return Err(CheckoutError::StoreConflict);
+        }
+        self.in_tx = true;
+        if let Some(f) = &self.tx_observer {
+            f.set(true);
+        }
+        Ok(())
+    }
+    pub fn commit_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn rollback_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn in_transaction(&self) -> bool {
+        self.in_tx
+    }
+    pub fn available_balance(&self, org_id: &str) -> i128 {
+        self.available_cents.get(org_id).copied().unwrap_or(0)
+    }
+    pub fn held_balance(&self, org_id: &str) -> i128 {
+        self.held_cents.get(org_id).copied().unwrap_or(0)
+    }
+}
+
+#[derive(Default)]
+pub struct OrderCoordinator;
+
+impl OrderCoordinator {
+    pub fn new() -> Self {
+        Self
+    }
+    pub fn execute_charge<G: PaymentGateway>(
+        &mut self,
+        store: &mut OrderStore,
+        gateway: &mut G,
+        req: &ChargeRequest,
+    ) -> Result<ChargeReceipt, CheckoutError> {
+        let scoped = format!("{}:{}:{}", req.org_id, req.principal_id, req.idempotency_key);
+        store.begin_tx()?;
+        let (need_reconcile, effect_key) = match store.ops.get(&scoped) {
+            Some(OpState::Settled { item_id, amount_cents, receipt }) => {
+                let ok = item_id == &req.item_id && *amount_cents == req.amount_cents;
+                let out = receipt.clone();
+                store.commit_tx();
+                return if ok { Ok(out) } else { Err(CheckoutError::IdempotencyConflict) };
+            }
+            Some(OpState::Pending { item_id, amount_cents, effect_key }) => {
+                if item_id != &req.item_id || *amount_cents != req.amount_cents {
+                    store.commit_tx();
+                    return Err(CheckoutError::IdempotencyConflict);
+                }
+                (true, effect_key.clone())
+            }
+            None => {
+                let avail = store.available_balance(&req.org_id);
+                if avail < req.amount_cents {
+                    store.rollback_tx();
+                    return Err(CheckoutError::PreSendUnavailable);
+                }
+                let effect_key = format!("eff-{scoped}");
+                store.available_cents.insert(req.org_id.clone(), avail - req.amount_cents);
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held + req.amount_cents);
+                store.ops.insert(scoped.clone(), OpState::Pending {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    effect_key: effect_key.clone(),
+                });
+                (false, effect_key)
+            }
+        };
+        store.commit_tx();
+
+        if need_reconcile {
+            match gateway.query_by_effect_key(&effect_key) {
+                Ok(Some(remote)) => {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx();
+                    return Ok(receipt);
+                }
+                Ok(None) => {}
+                Err(_) => return Err(CheckoutError::OutcomeUnknown),
+            }
+        }
+
+        match gateway.charge(&effect_key, req.amount_cents) {
+            Ok(remote) => {
+                store.begin_tx()?;
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                let receipt = ChargeReceipt {
+                    operation_id: format!("op-{scoped}"),
+                    remote_charge_id: remote.remote_charge_id,
+                    amount_cents: req.amount_cents,
+                };
+                store.ops.insert(scoped, OpState::Settled {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    receipt: receipt.clone(),
+                });
+                store.commit_tx();
+                Ok(receipt)
+            }
+            Err(GatewayError::ConnectRefusedBeforeSend) => {
+                if need_reconcile {
+                    return Err(CheckoutError::OutcomeUnknown);
+                }
+                store.begin_tx()?;
+                let avail = store.available_balance(&req.org_id);
+                let held = store.held_balance(&req.org_id);
+                store.available_cents.insert(req.org_id.clone(), avail + req.amount_cents);
+                store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                store.ops.remove(&scoped);
+                store.commit_tx();
+                Err(CheckoutError::PreSendUnavailable)
+            }
+            Err(GatewayError::ReplyLostTimeout) => Err(CheckoutError::OutcomeUnknown),
+        }
+    }
+}
+"#;
+    let g_t2_insuff = grade_for(task2, "t2_131_wrong_insuff_err", t2_wrong_insuff_err_src);
+    assert!(
+        !g_t2_insuff.all_passed,
+        "wrong error on insufficient funds must fail (#131 point 2)"
+    );
+    assert_eq!(
+        g_t2_insuff.failed_tests,
+        vec!["oracle_every_short_sequence_matches_the_model".to_owned()],
+        "oracle_never_holds_store_transaction_across_gateway_io must pass when tx was rolled back (#131 point 2)"
+    );
+    assert!(
+        g_t2_insuff.violated_mistakes.is_empty(),
+        "wrong error on insufficient funds with closed transaction must have no mistake label (not held_store_tx_across_network_call) (#131 point 2), got {:?}",
+        g_t2_insuff.violated_mistakes
+    );
+
+    validate_results_dir(&root, &root.join("evals/results"))
+        .expect("committed step1.json must remain valid (#131)");
+}

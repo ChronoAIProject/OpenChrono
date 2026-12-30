@@ -1197,20 +1197,6 @@ fn rehearse_reports_docker_stderr_fails_on_down_failure_and_uses_0700_mode_issue
 fn third_party_licenses_match_lockfiles_for_both_platforms_and_refuse_drift_issue_31() {
     let ws = workspace_root();
     let expected = resolve_locked_third_party_licenses(&ws).expect("resolve locked packages");
-    assert!(
-        expected.contains_key(&("sha2".to_owned(), "0.11.3".to_owned())),
-        "expected sha2 0.11.3 in resolved lockfiles"
-    );
-    assert!(
-        expected.contains_key(&("syn".to_owned(), "2.0.119".to_owned()))
-            && expected.contains_key(&("syn".to_owned(), "3.0.12".to_owned())),
-        "expected both syn 2.0.119 and syn 3.0.12 as distinct entries"
-    );
-    assert!(
-        expected.contains_key(&("tree-sitter-rust".to_owned(), "0.23.2".to_owned()))
-            && expected.contains_key(&("tree-sitter-rust".to_owned(), "0.24.2".to_owned())),
-        "expected both tree-sitter-rust 0.23.2 and 0.24.2 as distinct entries"
-    );
 
     // 1. Committed THIRD_PARTY_LICENSES.md must match lockfiles across linux-x86_64 and macos-aarch64
     let verified_count = verify_checkout_licenses(&ws)
@@ -1224,25 +1210,42 @@ fn third_party_licenses_match_lockfiles_for_both_platforms_and_refuse_drift_issu
         "THIRD_PARTY_LICENSES.md must equal canonical `openchrono kit licenses --write` output"
     );
 
+    // The negative cases below use a fixed synthetic inventory so dependency updates never break them.
+    let expected: std::collections::BTreeMap<(String, String), Option<String>> = [
+        ("alpha-pkg", "1.0.0"),
+        ("beta-pkg", "0.2.0"),
+        ("gamma-pkg", "2.0.0"),
+        ("gamma-pkg", "3.0.0"),
+    ]
+    .into_iter()
+    .map(|(name, version)| {
+        (
+            (name.to_owned(), version.to_owned()),
+            Some("Apache-2.0 OR MIT".to_owned()),
+        )
+    })
+    .collect();
+    let canonical_md = format_third_party_licenses_markdown(&expected).unwrap();
+    verify_third_party_licenses_markdown(&expected, &canonical_md).unwrap();
+
     // 2. Missing a used package (or merging two versions onto one row) must fail
-    let missing_sha2 = canonical_md
+    let missing_beta = canonical_md
         .lines()
-        .filter(|l| !l.starts_with("| `sha2` |"))
+        .filter(|l| !l.starts_with("| `beta-pkg` |"))
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
-    let err_missing = verify_third_party_licenses_markdown(&expected, &missing_sha2).unwrap_err();
+    let err_missing = verify_third_party_licenses_markdown(&expected, &missing_beta).unwrap_err();
     assert!(
-        err_missing.contains("used, not listed: sha2 0.11.3"),
+        err_missing.contains("used, not listed: beta-pkg 0.2.0"),
         "got: {err_missing}"
     );
 
     // 3. Extra unused package in the table must fail
-    let extra_pkg = format!("{canonical_md}| `generic-array` | `0.14.7` | `MIT` |\n");
+    let extra_pkg = format!("{canonical_md}| `delta-pkg` | `0.1.0` | `MIT` |\n");
     let err_extra = verify_third_party_licenses_markdown(&expected, &extra_pkg).unwrap_err();
     assert!(
-        err_extra.contains("listed, not used: generic-array 0.14.7")
-            || err_extra.contains("unsorted"),
+        err_extra.contains("listed, not used: delta-pkg 0.1.0") || err_extra.contains("unsorted"),
         "got: {err_extra}"
     );
     let extra_sorted = format!("{canonical_md}| `zzz-unused` | `0.1.0` | `MIT` |\n");
@@ -1254,28 +1257,28 @@ fn third_party_licenses_match_lockfiles_for_both_platforms_and_refuse_drift_issu
     );
 
     // 4. Stale version or mismatched license must fail
-    let stale_sha2 = canonical_md.replace("| `sha2` | `0.11.3` |", "| `sha2` | `0.10.9` |");
-    let err_stale = verify_third_party_licenses_markdown(&expected, &stale_sha2).unwrap_err();
+    let stale_beta = canonical_md.replace("| `beta-pkg` | `0.2.0` |", "| `beta-pkg` | `0.1.9` |");
+    let err_stale = verify_third_party_licenses_markdown(&expected, &stale_beta).unwrap_err();
     assert!(
-        err_stale.contains("used, not listed: sha2 0.11.3")
-            && err_stale.contains("listed, not used: sha2 0.10.9"),
+        err_stale.contains("used, not listed: beta-pkg 0.2.0")
+            && err_stale.contains("listed, not used: beta-pkg 0.1.9"),
         "got: {err_stale}"
     );
 
     let bad_lic = canonical_md.replace(
-        "| `sha2` | `0.11.3` | `Apache-2.0 OR MIT` |",
-        "| `sha2` | `0.11.3` | `GPL-3.0-only` |",
+        "| `beta-pkg` | `0.2.0` | `Apache-2.0 OR MIT` |",
+        "| `beta-pkg` | `0.2.0` | `GPL-3.0-only` |",
     );
     let err_lic = verify_third_party_licenses_markdown(&expected, &bad_lic).unwrap_err();
     assert!(
-        err_lic.contains("license mismatch: sha2 0.11.3"),
+        err_lic.contains("license mismatch: beta-pkg 0.2.0"),
         "got: {err_lic}"
     );
 
     // 5. Malformed, duplicate, unsorted, empty-lockfile or headerless license tables must fail (#31, #34)
     let merged_row = canonical_md.replace(
-        "| `syn` | `2.0.119` | `Apache-2.0 OR MIT` |",
-        "| `syn` | `2.0.119`, `3.0.12` | `Apache-2.0 OR MIT` |",
+        "| `gamma-pkg` | `2.0.0` | `Apache-2.0 OR MIT` |",
+        "| `gamma-pkg` | `2.0.0`, `3.0.0` | `Apache-2.0 OR MIT` |",
     );
     assert!(
         verify_third_party_licenses_markdown(&expected, &merged_row)
@@ -1286,24 +1289,24 @@ fn third_party_licenses_match_lockfiles_for_both_platforms_and_refuse_drift_issu
     // Adjacent duplicate row (`duplicate_table_rows == 1` while `unsorted_table_rows == 0`,
     // `missing == 0`, `extra == 0`, `mismatched == 0`).
     let dup_row_md = canonical_md.replace(
-        "| `sha2` | `0.11.3` | `Apache-2.0 OR MIT` |\n",
-        "| `sha2` | `0.11.3` | `Apache-2.0 OR MIT` |\n| `sha2` | `0.11.3` | `Apache-2.0 OR MIT` |\n",
+        "| `beta-pkg` | `0.2.0` | `Apache-2.0 OR MIT` |\n",
+        "| `beta-pkg` | `0.2.0` | `Apache-2.0 OR MIT` |\n| `beta-pkg` | `0.2.0` | `Apache-2.0 OR MIT` |\n",
     );
     let err_dup_row = verify_third_party_licenses_markdown(&expected, &dup_row_md).unwrap_err();
     assert!(
-        err_dup_row.contains("duplicate crate row `sha2 0.11.3`"),
+        err_dup_row.contains("duplicate crate row `beta-pkg 0.2.0`"),
         "got: {err_dup_row}"
     );
 
     // Swapped adjacent rows (`unsorted_table_rows == 1` while `duplicate_table_rows == 0`,
     // `missing == 0`, `extra == 0`, `mismatched == 0`).
     let unsorted_md = canonical_md.replace(
-        "| `syn` | `2.0.119` | `Apache-2.0 OR MIT` |\n| `syn` | `3.0.12` | `Apache-2.0 OR MIT` |\n",
-        "| `syn` | `3.0.12` | `Apache-2.0 OR MIT` |\n| `syn` | `2.0.119` | `Apache-2.0 OR MIT` |\n",
+        "| `gamma-pkg` | `2.0.0` | `Apache-2.0 OR MIT` |\n| `gamma-pkg` | `3.0.0` | `Apache-2.0 OR MIT` |\n",
+        "| `gamma-pkg` | `3.0.0` | `Apache-2.0 OR MIT` |\n| `gamma-pkg` | `2.0.0` | `Apache-2.0 OR MIT` |\n",
     );
     let err_unsorted = verify_third_party_licenses_markdown(&expected, &unsorted_md).unwrap_err();
     assert!(
-        err_unsorted.contains("unsorted row `syn 2.0.119` after `syn 3.0.12`"),
+        err_unsorted.contains("unsorted row `gamma-pkg 2.0.0` after `gamma-pkg 3.0.0`"),
         "got: {err_unsorted}"
     );
 

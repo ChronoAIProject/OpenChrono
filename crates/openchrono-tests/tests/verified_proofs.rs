@@ -67,6 +67,14 @@ fn top_level_command_routing_covers_all_planned_subcommands() {
     );
     assert_eq!(classify_top_command(Some("kit")), CommandRoute::Kit);
     assert_eq!(classify_top_command(Some("ci")), CommandRoute::Ci);
+    assert_eq!(
+        classify_top_command(Some("frontend-scan")),
+        CommandRoute::FrontendScan
+    );
+    assert_eq!(
+        classify_top_command(Some("frontend_scan")),
+        CommandRoute::Unknown
+    );
     assert_eq!(classify_top_command(Some("bogus")), CommandRoute::Unknown);
 
     // Issue #58 point 8: `openchrono::VERSION` must derive directly from `env!("CARGO_PKG_VERSION")`

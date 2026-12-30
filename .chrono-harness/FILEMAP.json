@@ -737,6 +737,18 @@
       ]
     },
     {
+      "path": "crates/openchrono-tests/tests/frontend_scan.rs",
+      "owner": "openchrono-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
       "path": "crates/openchrono-tests/tests/kit_and_subcommands.rs",
       "owner": "openchrono-tests",
       "surface": "test",

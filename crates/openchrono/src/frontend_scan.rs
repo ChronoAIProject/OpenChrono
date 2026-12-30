@@ -341,6 +341,11 @@ pub fn path_facts(path: &str, src: &str) -> PathFacts {
     }
 }
 
+// verus-boundary b58543c2d378d2fe16a7778f275985f5cf6a06a1a5a3f63f934df09f241815fc mechanical: checks whether a path has the extension of a code file, tests included.
+pub fn is_code_file(path: &str) -> bool {
+    CODE_EXTENSIONS.contains(&extension(path))
+}
+
 // verus-boundary 49353b17bf1a2365f88b4f1f24654973128966fc58fe4a4b6e3cbcd88684fd56 mechanical: checks whether a path names a code file that is no test, which is how the history filters the files a commit touched.
 pub fn is_product_code(path: &str) -> bool {
     let facts = path_facts(path, ".");

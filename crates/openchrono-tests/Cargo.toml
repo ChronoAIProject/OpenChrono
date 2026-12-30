@@ -43,3 +43,7 @@ path = "tests/kit_and_subcommands.rs"
 [[test]]
 name = "plugin_eval"
 path = "tests/plugin_eval.rs"
+
+[[test]]
+name = "frontend_scan"
+path = "tests/frontend_scan.rs"

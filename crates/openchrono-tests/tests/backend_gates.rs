@@ -9241,3 +9241,380 @@ mod tests {
         assert_eq!(tap_ok.results["unit_mutants"]["mutants_killed"], 1);
     }
 }
+
+#[test]
+fn issue_133_verus_keywords_outside_verus_unknown_verus_forms_parse_refusal_nextest_sigterm_and_proof_root_paths()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let sha = "a".repeat(64);
+    let rustc_bin = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+
+    // Guideline note (#133 point 4):
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let ci_guideline =
+        fs::read_to_string(repo_root.join("guidelines/chrono-harness-ci.md")).unwrap();
+    assert!(
+        ci_guideline.contains("for a test name with spaces, let the runner print TAP"),
+        "chrono-harness-ci.md section 7 must note TAP output for custom-runner test names with spaces (#133 point 4)"
+    );
+
+    // Stand-in Verus binary for fast matrix checking across all 24 `(verus_head, keyword)` combinations
+    // and the `proofs/../src/policy.rs` root-path test:
+    let fake_verus_rs = tmp.path().join("fake_verus_133.rs");
+    let fake_verus_bin = tmp.path().join("fake_verus_133");
+    fs::write(
+        &fake_verus_rs,
+        r#"fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let root_arg = args.iter().rev().find(|a| a.ends_with(".rs")).expect("verus root arg");
+    let target_file = if root_arg == "proofs/lib.rs" {
+        if std::path::Path::new("other/src/policy.rs").exists()
+            && std::fs::read_to_string("src/policy.rs").unwrap_or_default().contains("WRONG_FILE_133")
+        {
+            eprintln!("error: postcondition not satisfied\n  --> other/src/policy.rs:4:9\n   |\n4 |         ensures r <= cap,\n   |         ^^^^^^^^^^^^^^^^ failed this postcondition\nverification results:: 0 verified, 1 errors");
+            std::process::exit(1);
+        }
+        "proofs/../src/policy.rs"
+    } else {
+        root_arg.as_str()
+    };
+    let src = std::fs::read_to_string(target_file).expect("read target verus file");
+    if let Some((idx, _)) = src.lines().enumerate().find(|(_, l)| l.contains("ensures r <= cap")) {
+        if src.contains("fee < cap") {
+            let line_no = idx + 1;
+            eprintln!("error: postcondition not satisfied\n  --> {target_file}:{line_no}:9\n   |\n{line_no} |         ensures r <= cap,\n   |         ^^^^^^^^^^^^^^^^ failed this postcondition\nverification results:: 0 verified, 1 errors");
+            std::process::exit(1);
+        }
+    }
+    println!("verification results:: 1 verified, 0 errors");
+    std::process::exit(0);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new(&rustc_bin)
+            .args([
+                "--edition=2024",
+                fake_verus_rs.to_str().unwrap(),
+                "-o",
+                fake_verus_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // --- Point 1a: All 8 Verus keywords used as ordinary Rust identifiers outside `verus!`,
+    //     with `verus!`, `vstd::prelude::verus!`, and `#[rustfmt::skip]\nverus!` ---
+    let p1_dir = tmp.path().join("fees_133");
+    write_file(
+        &p1_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "sources": ["lib.rs"]
+            },
+            "proof_controls": [{
+                "id": "fee",
+                "source": "lib.rs",
+                "function": "cap_fee",
+                "find": "fee > cap",
+                "replace": "fee < cap",
+                "expect_output": "postcondition not satisfied",
+                "verus": fake_verus_bin.to_str().unwrap()
+            }]
+        })
+        .to_string(),
+    );
+
+    for verus_head in [
+        "verus!",
+        "vstd::prelude::verus!",
+        "#[rustfmt::skip]\nverus!",
+    ] {
+        for kw in [
+            "exists", "forall", "choose", "proof", "tracked", "ghost", "assert", "assume",
+        ] {
+            // Missing call in `invoice_fee` MUST be refused by `boundary-flow`, while `proof-controls` finds `cap_fee` and passes!
+            write_file(
+                &p1_dir,
+                "lib.rs",
+                &format!(
+                    "use vstd::prelude::*;\n{verus_head} {{\n    pub fn cap_fee(fee: u32, cap: u32) -> (r: u32)\n        ensures r <= cap,\n    {{ if fee > cap {{ cap }} else {{ fee }} }}\n}}\n\n// verus-boundary {sha} Reads the invoice fee and delegates the calculation to cap_fee.\npub fn invoice_fee(fee: u32) -> u32 {{ fee }}\n\npub fn receipt(stored: Option<u32>) -> (bool, u32) {{\n    let {kw} = stored.is_some();\n    ({kw}, stored.unwrap_or(0))\n}}\n"
+                ),
+            );
+            let bf_err = run_gates(&p1_dir, "gates.json", "boundary-flow").expect_err(
+                "missing cap_fee call must be refused even when Rust code uses a Verus keyword identifier (#133 point 1)",
+            );
+            assert!(
+                bf_err.contains("invoice_fee") && bf_err.contains("cap_fee"),
+                "head={verus_head}, kw={kw}: expected invoice_fee/cap_fee refusal, got: {bf_err}"
+            );
+            let pc_ok = run_gates(&p1_dir, "gates.json", "proof-controls").unwrap_or_else(|e| {
+                panic!("head={verus_head}, kw={kw}: proof-controls must find cap_fee and pass (#133 point 1): {e}")
+            });
+            assert_eq!(pc_ok.results["proof_controls"]["controls_verified"], 1);
+
+            // When `invoice_fee` actually calls `cap_fee(fee, 100)`, `boundary-flow` passes!
+            write_file(
+                &p1_dir,
+                "lib.rs",
+                &format!(
+                    "use vstd::prelude::*;\n{verus_head} {{\n    pub fn cap_fee(fee: u32, cap: u32) -> (r: u32)\n        ensures r <= cap,\n    {{ if fee > cap {{ cap }} else {{ fee }} }}\n}}\n\n// verus-boundary {sha} Reads the invoice fee and delegates the calculation to cap_fee.\npub fn invoice_fee(fee: u32) -> u32 {{ cap_fee(fee, 100) }}\n\npub fn receipt(stored: Option<u32>) -> (bool, u32) {{\n    let {kw} = stored.is_some();\n    ({kw}, stored.unwrap_or(0))\n}}\n"
+                ),
+            );
+            run_gates(&p1_dir, "gates.json", "boundary-flow").unwrap_or_else(|e| {
+                panic!("head={verus_head}, kw={kw}: boundary-flow must pass when cap_fee is called (#133 point 1): {e}")
+            });
+        }
+    }
+
+    // --- Point 1b: `broadcast use {a, b};` inside a proof fn (plus `uninterp spec fn` and `axiom fn`)
+    //     gives the exact same results as without them ---
+    let make_bcast_lib = |with_new_forms: bool, call_cap: bool| -> String {
+        let extra_verus = if with_new_forms {
+            "    pub uninterp spec fn abstract_cap(x: int) -> int;\n    pub broadcast proof fn lemma_a(x: int) ensures #[trigger] abstract_cap(x) == abstract_cap(x) {}\n    pub broadcast proof fn lemma_b(x: int) ensures #[trigger] abstract_cap(x) == abstract_cap(x) {}\n    pub axiom fn axiom_cap(x: int) ensures abstract_cap(x) == abstract_cap(x);\n    pub proof fn use_both(x: int) {\n        broadcast use {lemma_a, lemma_b};\n    }\n"
+        } else {
+            ""
+        };
+        let body = if call_cap { "cap_fee(fee, 100)" } else { "fee" };
+        format!(
+            "use vstd::prelude::*;\nverus! {{\n{extra_verus}    pub fn cap_fee(fee: u32, cap: u32) -> (r: u32)\n        ensures r <= cap,\n    {{ if fee > cap {{ cap }} else {{ fee }} }}\n}}\n\n// verus-boundary {sha} Reads the invoice fee and delegates the calculation to cap_fee.\npub fn invoice_fee(fee: u32) -> u32 {{ {body} }}\n"
+        )
+    };
+    for call_cap in [false, true] {
+        write_file(&p1_dir, "lib.rs", &make_bcast_lib(false, call_cap));
+        let base_bf = run_gates(&p1_dir, "gates.json", "boundary-flow").is_ok();
+        let base_pc = run_gates(&p1_dir, "gates.json", "proof-controls").is_ok();
+
+        write_file(&p1_dir, "lib.rs", &make_bcast_lib(true, call_cap));
+        let new_bf = run_gates(&p1_dir, "gates.json", "boundary-flow").is_ok();
+        let new_pc = run_gates(&p1_dir, "gates.json", "proof-controls").is_ok();
+
+        assert_eq!(base_bf, call_cap);
+        assert!(base_pc);
+        assert_eq!(
+            new_bf, base_bf,
+            "broadcast use / uninterp spec / axiom fn must give identical boundary-flow result (call_cap={call_cap}) (#133 point 1)"
+        );
+        assert_eq!(
+            new_pc, base_pc,
+            "broadcast use / uninterp spec / axiom fn must give identical proof-controls result (#133 point 1)"
+        );
+    }
+
+    // --- Point 1c: A file whose `verus!` block cannot be read by the Verus grammar is refused with its file name and line ---
+    let bad_verus_dir = tmp.path().join("bad_verus_133");
+    write_file(
+        &bad_verus_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/broken_verus.rs"]
+            }
+        })
+        .to_string(),
+    );
+    write_file(
+        &bad_verus_dir,
+        "src/broken_verus.rs",
+        &format!(
+            "use vstd::prelude::*;\nverus! {{\n    pub fn cap_fee(fee: u32) -> (r: u32)\n        ensures r == fee,\n    {{\n        let ok: = fee;\n        ok\n    }}\n}}\n// verus-boundary {sha} Reads the invoice fee and delegates to cap_fee.\npub fn invoice_fee(fee: u32) -> u32 {{ fee }}\n"
+        ),
+    );
+    let unparseable_err = run_gates(&bad_verus_dir, "gates.json", "boundary-flow")
+        .expect_err("file with unreadable `verus!` block must be refused instead of falling back to Rust grammar (#133 point 1)");
+    assert!(
+        unparseable_err.contains("Syntax error in Verus source: src/broken_verus.rs:6"),
+        "expected Verus syntax error naming `src/broken_verus.rs:6`, got: {unparseable_err}"
+    );
+
+    // --- Point 2: `SIGTERM` and `SIGKILL` in nextest output (e.g. from `--max-fail 1:immediate`)
+    //     do NOT count as `expect_test` failing its assertions ---
+    let p2_dir = tmp.path().join("nextest_sigterm_133");
+    write_file(
+        &p2_dir,
+        "Cargo.toml",
+        "[package]\nname = \"nx_sig_133\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(
+        &p2_dir,
+        "Cargo.lock",
+        "# This file is automatically @generated by Cargo.\nversion = 4\n\n[[package]]\nname = \"nx_sig_133\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(&p2_dir, "src/lib.rs", "pub fn fee() -> u32 { 10 }\n");
+
+    let sig_cargo_dir = tmp.path().join("fake_sig_cargo_133");
+    fs::create_dir_all(&sig_cargo_dir).unwrap();
+    let sig_cargo_rs = tmp.path().join("fake_sig_cargo_133.rs");
+    let sig_cargo_bin = sig_cargo_dir.join("cargo");
+    fs::write(
+        &sig_cargo_rs,
+        r#"fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let src = std::fs::read_to_string("src/lib.rs").unwrap_or_default();
+    if src.contains("10") {
+        eprintln!("        PASS [   0.004s] (1/2) nx_sig_133 other_test");
+        eprintln!("        PASS [   0.004s] (2/2) nx_sig_133 target_test");
+        eprintln!("     Summary [   0.005s] 2 tests run: 2 passed, 0 skipped");
+        std::process::exit(0);
+    }
+    let mode = args.iter().find_map(|a| a.strip_prefix("--profile=")).unwrap_or("sigterm");
+    eprintln!("        FAIL [   0.004s] (1/2) nx_sig_133 other_test");
+    match mode {
+        "sigterm" => eprintln!("     SIGTERM [   0.005s] (2/2) nx_sig_133 target_test"),
+        "sigkill" => eprintln!("     SIGKILL [   0.005s] (2/2) nx_sig_133 target_test"),
+        "try_sigterm" => eprintln!("  TRY 1 SIGTERM [   0.005s] (2/2) nx_sig_133 target_test"),
+        "try_sigkill" => eprintln!("  TRY 1 SIGKILL [   0.005s] (2/2) nx_sig_133 target_test"),
+        "sigabrt" => eprintln!("     SIGABRT [   0.005s] (2/2) nx_sig_133 target_test"),
+        other => panic!("unknown mode: {}", other),
+    }
+    eprintln!("     Summary [   0.006s] 2 tests run: 0 passed, 1 failed, 0 skipped");
+    std::process::exit(100);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new(&rustc_bin)
+            .args([
+                "--edition=2024",
+                sig_cargo_rs.to_str().unwrap(),
+                "-o",
+                sig_cargo_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    for stopped_mode in ["sigterm", "sigkill", "try_sigterm", "try_sigkill"] {
+        write_file(
+            &p2_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": format!("stopped-{stopped_mode}"),
+                    "source": "src/lib.rs",
+                    "find": "10",
+                    "replace": "20",
+                    "test_argv": [
+                        sig_cargo_bin.to_str().unwrap(),
+                        "nextest",
+                        "run",
+                        format!("--profile={stopped_mode}")
+                    ],
+                    "expect_test": "target_test"
+                }]
+            })
+            .to_string(),
+        );
+        let sig_err = run_gates(&p2_dir, "gates.json", "unit-mutants").expect_err(
+            "nextest SIGTERM/SIGKILL external stop must not count as target_test killing the mutant (#133 point 2)",
+        );
+        assert!(
+            sig_err.contains(&format!("stopped-{stopped_mode}")),
+            "mode={stopped_mode}: got {sig_err}"
+        );
+    }
+
+    // Genuine crash signal `SIGABRT` on `target_test` still counts as killing the mutant:
+    write_file(
+        &p2_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "crashed-sigabrt",
+                "source": "src/lib.rs",
+                "find": "10",
+                "replace": "20",
+                "test_argv": [
+                    sig_cargo_bin.to_str().unwrap(),
+                    "nextest",
+                    "run",
+                    "--profile=sigabrt"
+                ],
+                "expect_test": "target_test"
+            }]
+        })
+        .to_string(),
+    );
+    let abrt_ok = run_gates(&p2_dir, "gates.json", "unit-mutants")
+        .expect("SIGABRT on target_test must still kill the mutant (#133 point 2)");
+    assert_eq!(abrt_ok.results["unit_mutants"]["mutants_killed"], 1);
+
+    // --- Point 3: `proof-controls` with `"root": "proofs/lib.rs"` and `#[path = "../src/policy.rs"]`
+    //     resolves `proofs/../src/policy.rs` to `src/policy.rs` while still rejecting `other/src/policy.rs` ---
+    let p3_dir = tmp.path().join("proof_root_133");
+    write_file(
+        &p3_dir,
+        "proofs/lib.rs",
+        "#[path = \"../src/policy.rs\"]\npub mod policy;\n",
+    );
+    write_file(
+        &p3_dir,
+        "src/policy.rs",
+        "use vstd::prelude::*;\nverus! {\n    pub fn cap_fee(fee: u32, cap: u32) -> (r: u32)\n        ensures r <= cap,\n    { if fee > cap { cap } else { fee } }\n}\n",
+    );
+    write_file(
+        &p3_dir,
+        "other/src/policy.rs",
+        "// distinct file with matching suffix\n",
+    );
+    write_file(
+        &p3_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "proof_controls": [{
+                "id": "policy-via-proof-root",
+                "source": "src/policy.rs",
+                "root": "proofs/lib.rs",
+                "function": "cap_fee",
+                "find": "fee > cap",
+                "replace": "fee < cap",
+                "expect_output": "postcondition not satisfied",
+                "verus": fake_verus_bin.to_str().unwrap()
+            }]
+        })
+        .to_string(),
+    );
+    let p3_ok = run_gates(&p3_dir, "gates.json", "proof-controls").unwrap_or_else(|e| {
+        panic!("proof-controls with root `proofs/lib.rs` reporting `proofs/../src/policy.rs` must pass (#133 point 3): {e}")
+    });
+    assert_eq!(p3_ok.results["proof_controls"]["controls_verified"], 1);
+
+    // Negative control: diagnostic pointing to `other/src/policy.rs` MUST still be rejected!
+    write_file(
+        &p3_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "proof_controls": [{
+                "id": "policy-wrong-file",
+                "source": "src/policy.rs",
+                "root": "proofs/lib.rs",
+                "function": "cap_fee",
+                "find": "fee > cap",
+                "replace": "fee > cap /* WRONG_FILE_133 */",
+                "expect_output": "postcondition not satisfied",
+                "verus": fake_verus_bin.to_str().unwrap()
+            }]
+        })
+        .to_string(),
+    );
+    assert!(
+        run_gates(&p3_dir, "gates.json", "proof-controls").is_err(),
+        "diagnostic in `other/src/policy.rs` must still be rejected as outside `src/policy.rs` (#133 point 3)"
+    );
+}

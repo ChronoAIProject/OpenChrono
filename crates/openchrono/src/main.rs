@@ -5,7 +5,7 @@ use openchrono::process_runner::interrupted_signal;
 use openchrono::verified_platform::{CommandRoute, classify_top_command, is_supported_platform};
 use std::process::ExitCode;
 
-// verus-boundary 7e87569031c8c214d2342033d76db6a4e5443ba4b9b1480b45f09c8166646b47 Checks host OS/architecture via verified_platform::is_supported_platform, validates UTF-8 CLI arguments via `args_os` without printing raw bytes, and dispatches subcommands via verified_platform::classify_top_command.
+// verus-boundary 7358675196baa55546425eefd68c8d829fe1c138d6a5e9013b3ba7502f328e56 Checks host OS/architecture via verified_platform::is_supported_platform, validates UTF-8 CLI arguments via `args_os` without printing raw bytes, and dispatches subcommands via verified_platform::classify_top_command.
 fn main() -> ExitCode {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
@@ -36,7 +36,7 @@ fn main() -> ExitCode {
         CommandRoute::Help => {
             let ver = display_version();
             println!(
-                "openchrono {ver}\nUsage: openchrono <--version | --help | gates | logs | plan | check | verus | rehearse | kit | ci>"
+                "openchrono {ver}\nUsage: openchrono <--version | --help | gates | logs | plan | check | verus | rehearse | kit | ci | frontend-scan>"
             );
             ExitCode::SUCCESS
         }
@@ -48,6 +48,7 @@ fn main() -> ExitCode {
         CommandRoute::Rehearse => openchrono::rehearse::cli_main(&args[1..]),
         CommandRoute::Kit => openchrono::kit::cli_main(&args[1..]),
         CommandRoute::Ci => openchrono::ci_cmd::cli_main(&args[1..]),
+        CommandRoute::FrontendScan => openchrono::frontend_scan::cli_main(&args[1..]),
         CommandRoute::Unknown => {
             eprintln!("Unknown openchrono command. Run `openchrono --help`.");
             ExitCode::from(2)

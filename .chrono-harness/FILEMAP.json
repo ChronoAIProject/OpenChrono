@@ -853,6 +853,102 @@
       ]
     },
     {
+      "path": "crates/openchrono/src/frontend_history.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono/src/frontend_imports.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono/src/frontend_patterns.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono/src/frontend_rules.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono/src/frontend_scan.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/openchrono/src/frontend_text.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ]
+    },
+    {
       "path": "crates/openchrono/src/gates.rs",
       "owner": "openchrono",
       "surface": "product",
@@ -1027,6 +1123,31 @@
     },
     {
       "path": "crates/openchrono/src/verified_dag.rs",
+      "owner": "openchrono",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "project:openchrono"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:openchrono-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/openchrono/src/lib.rs",
+            "operation": "verify.openchrono"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/openchrono/src/verified_frontend.rs",
       "owner": "openchrono",
       "surface": "product",
       "cost": "unmeasured",

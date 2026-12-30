@@ -65,6 +65,12 @@
     "sources": [
       "crates/openchrono/build.rs",
       "crates/openchrono/src/ci_cmd.rs",
+      "crates/openchrono/src/frontend_history.rs",
+      "crates/openchrono/src/frontend_imports.rs",
+      "crates/openchrono/src/frontend_patterns.rs",
+      "crates/openchrono/src/frontend_rules.rs",
+      "crates/openchrono/src/frontend_scan.rs",
+      "crates/openchrono/src/frontend_text.rs",
       "crates/openchrono/src/gates.rs",
       "crates/openchrono/src/json_strict.rs",
       "crates/openchrono/src/kit.rs",

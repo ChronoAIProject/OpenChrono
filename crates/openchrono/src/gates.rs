@@ -913,27 +913,10 @@ fn parse_verus_verification_failed(stdout: &str, stderr: &str) -> bool {
         && combined.contains("error")
 }
 
-// verus-boundary 95ef64aa43704d32901e089c2f129266db3d16b644d7458cdfaa3e3cc72d195c mechanical: normalizes a Verus diagnostic file path relative to `work_dir` so suffix collisions (`nested/p.rs` vs `p.rs`) are rejected.
+// verus-boundary c25e20deed1c8aff073d01baf1c295ae33623da90b252322713c5c81d0e96d98 mechanical: normalizes and checks a Verus diagnostic file path and `source_rel` relative to `work_dir` so relative parent traversals (`proofs/../src/policy.rs`) match while suffix collisions (`nested/p.rs` vs `p.rs`) are rejected.
 fn diagnostic_file_matches_source(work_dir: &Path, raw_file: &str, source_rel: &str) -> bool {
-    let norm_source = source_rel.replace('\\', "/");
-    let norm_source = norm_source.strip_prefix("./").unwrap_or(&norm_source);
-    let cleaned = raw_file.trim().replace('\\', "/");
-    let cleaned = cleaned.strip_prefix("./").unwrap_or(&cleaned);
-    if cleaned == norm_source {
-        return true;
-    }
-    let p = Path::new(raw_file.trim());
-    if p.is_absolute() {
-        if let Ok(rel) = p.strip_prefix(work_dir) {
-            return rel.to_string_lossy().replace('\\', "/") == norm_source;
-        }
-        if let (Ok(cp), Ok(cw)) = (p.canonicalize(), work_dir.canonicalize()) {
-            if let Ok(rel) = cp.strip_prefix(&cw) {
-                return rel.to_string_lossy().replace('\\', "/") == norm_source;
-            }
-        }
-    }
-    false
+    let resolve = |file: &str| work_dir.join(file).canonicalize();
+    matches!((resolve(raw_file.trim()), resolve(source_rel)), (Ok(a), Ok(b)) if a == b)
 }
 
 // verus-boundary 8b2a4b56be86c85b7a3f6178a12737623017f2c8d2e84c3f93beae5a5b4e6402 mechanical: extracts non-source diagnostic message lines (error headers, `= note`/`= help` lines, and caret underline labels) from a single Verus error block, excluding quoted source code lines.
@@ -1478,7 +1461,7 @@ fn parse_nextest_start_line(raw_line: &str) -> Option<String> {
     None
 }
 
-// verus-boundary 7802856cf457136c1458893f087f94da5e82c2b8f62abae5cf17bfe572496437 mechanical: parses `cargo nextest` `PASS`, `LEAK`, `FAIL`, `FAIL + LEAK`, `LEAK-FAIL`, `TIMEOUT`, `TMT`, `ABORT`, `XFAIL`, `SIG*`, `TRY <n> ...`, and `FLAKY <k>/<n>` status lines at valid indentation columns into `(NextestAttemptOutcome, is_try_or_flaky, instance_key, test_name)`.
+// verus-boundary 8d7dfd15f0e42d36b8c15f74b114bea27ccf724cf1464b959bbda44ce2e267de mechanical: parses `cargo nextest` `PASS`, `LEAK`, `FAIL`, `FAIL + LEAK`, `LEAK-FAIL`, `TIMEOUT`, `TMT`, `ABORT`, `XFAIL`, `SIG*` (ignoring external `SIGTERM`/`SIGKILL` stops), `TRY <n> ...`, and `FLAKY <k>/<n>` status lines at valid indentation columns into `(NextestAttemptOutcome, is_try_or_flaky, instance_key, test_name)`.
 fn parse_nextest_status_line(
     raw_line: &str,
 ) -> Option<(NextestAttemptOutcome, bool, String, String)> {
@@ -1535,6 +1518,10 @@ fn parse_nextest_status_line(
                 .all(|b| b.is_ascii_alphanumeric() && !b.is_ascii_lowercase())
             && (lead == 0 || (lead != 4 && lead + status.len() == 12))
         {
+            // `SIGTERM` and `SIGKILL` stop a test from outside. They say nothing about its assertions.
+            if matches!(status, "SIGTERM" | "SIGKILL") {
+                return None;
+            }
             let (inst, name) = parse_nextest_instance_and_test(after)?;
             return Some((NextestAttemptOutcome::Fail, false, inst, name));
         }
@@ -1556,6 +1543,9 @@ fn parse_nextest_status_line(
                                     || b == b' '
                             })
                         {
+                            if matches!(label, "SIGTERM" | "SIGKILL") {
+                                return None;
+                            }
                             let (inst, name) = parse_nextest_instance_and_test(after)?;
                             let outcome = if matches!(label, "PASS" | "LEAK" | "TMPASS") {
                                 NextestAttemptOutcome::Pass

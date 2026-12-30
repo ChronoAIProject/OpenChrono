@@ -35,7 +35,7 @@ pub struct BoundaryFunctionReport {
     pub accepted: bool,
 }
 
-// verus-boundary 618c1c8c8f97f57f2ea6c2ddf37ab956dd4aabcf2d8d2c7d559bad6c026391d0 mechanical: parses Rust/Verus source text with tree-sitter-verus (after blanking attribute and path prefixes before `verus!`, or tree-sitter-rust 0.24.2 fallback) and scans for the first syntax-error line.
+// verus-boundary 57a2a051a01986398c12e30fc7276966cb2f038720b0ab3c79e3d005ed01a85a mechanical: parses Rust/Verus source text with tree-sitter-verus (refusing unparseable `verus!` blocks with file and line instead of dropping proved functions, or falling back to tree-sitter-rust 0.24.2 when no `verus!` block is present) and scans for the first syntax-error line.
 pub fn parse_verus_source(source: &str, label: &str) -> Result<Tree, String> {
     let mut parser = Parser::new();
     let rust_lang = tree_sitter_rust::LANGUAGE;
@@ -50,21 +50,24 @@ pub fn parse_verus_source(source: &str, label: &str) -> Result<Tree, String> {
     parser
         .set_language(&verus_lang.into())
         .map_err(|e| format!("Failed to load tree-sitter-verus grammar: {e}"))?;
+    let (verus_source, has_verus_macro) = blank_verus_macro_prefixes(source, rust_tree.root_node());
     let verus_tree = parser
-        .parse(
-            blank_verus_macro_prefixes(source, rust_tree.root_node()),
-            None,
-        )
+        .parse(verus_source, None)
         .ok_or_else(|| format!("Failed to parse Rust source: {label}"))?;
     if !verus_tree.root_node().has_error() {
         return Ok(verus_tree);
     }
-    if !rust_tree.root_node().has_error() {
+    // The Rust grammar does not look inside `verus!`, so its tree has no proved function.
+    let (failed_tree, language) = if rust_tree.root_node().has_error() {
+        (rust_tree, "Rust")
+    } else if has_verus_macro {
+        (verus_tree, "Verus")
+    } else {
         return Ok(rust_tree);
-    }
+    };
 
     let mut err_line = 1usize;
-    let mut stack = vec![rust_tree.root_node()];
+    let mut stack = vec![failed_tree.root_node()];
     while let Some(n) = stack.pop() {
         if n.is_error() || n.is_missing() {
             err_line = n.start_position().row + 1;
@@ -78,7 +81,9 @@ pub fn parse_verus_source(source: &str, label: &str) -> Result<Tree, String> {
             }
         }
     }
-    Err(format!("Syntax error in Rust source: {label}:{err_line}"))
+    Err(format!(
+        "Syntax error in {language} source: {label}:{err_line}"
+    ))
 }
 
 // verus-boundary ff0f8e64d75d4abcba4742a8747aaa3416b9afd6f2f309acabcfb54075da87d6 mechanical: scans children of a `declaration_with_attrs` syntax-tree node to extract its inner `function_item`.
@@ -97,9 +102,10 @@ fn unwrap_function_item(node: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-// verus-boundary 5f5b5d249f94e4de76c6dc3b2c2b6e36adac71b876a90527bfe1ff390b0aa9b9 mechanical: replaces the attributes and the path in front of every `verus!` by spaces of the same width, so that the grammar reads each one as a `verus!` block at its original position.
-fn blank_verus_macro_prefixes(source: &str, root: Node<'_>) -> Vec<u8> {
+// verus-boundary 77138b35cea3bb5aeec3dc2cee2fc2a72c3c5367059586a9a025b4123feb9658 mechanical: replaces the attributes and the path in front of every `verus!` by spaces of the same width, and masks Verus-reserved keywords used as ordinary Rust identifiers outside `verus!`, so that the grammar reads each `verus!` block at its original position.
+fn blank_verus_macro_prefixes(source: &str, root: Node<'_>) -> (Vec<u8>, bool) {
     let mut bytes = source.as_bytes().to_vec();
+    let mut has_verus_macro = false;
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         let macro_name = node.child_by_field_name("macro").filter(|m| {
@@ -107,10 +113,28 @@ fn blank_verus_macro_prefixes(source: &str, root: Node<'_>) -> Vec<u8> {
                 .is_ok_and(|t| t.rsplit("::").next() == Some("verus"))
         });
         let Some(name) = macro_name.filter(|_| node.kind() == "macro_invocation") else {
+            // Outside `verus!` these words are ordinary Rust names. The grammar reads them as keywords.
+            if node.kind() == "identifier"
+                && matches!(
+                    &source[node.byte_range()],
+                    "exists"
+                        | "forall"
+                        | "choose"
+                        | "proof"
+                        | "tracked"
+                        | "ghost"
+                        | "assert"
+                        | "assume"
+                )
+            {
+                bytes[node.start_byte()] = b'_';
+            }
             let mut cursor = node.walk();
             stack.extend(node.children(&mut cursor));
             continue;
         };
+        has_verus_macro = true;
+        blank_new_verus_words(source, node, &mut bytes);
         bytes[name.start_byte()..name.end_byte() - "verus".len()].fill(b' ');
         let mut previous = node.prev_sibling();
         while let Some(p) = previous {
@@ -126,7 +150,26 @@ fn blank_verus_macro_prefixes(source: &str, root: Node<'_>) -> Vec<u8> {
             previous = p.prev_sibling();
         }
     }
-    bytes
+    (bytes, has_verus_macro)
+}
+
+// verus-boundary d512e773b8f87285dd0f90467d9c644c063c685ae459a36661f0302dbd009f8a mechanical: scans the tokens of a `verus!` block and writes text of the same width over words that the pinned grammar does not know.
+fn blank_new_verus_words(source: &str, root: Node<'_>, bytes: &mut [u8]) {
+    let text = |n: Node<'_>| &source[n.byte_range()];
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if node.child_count() == 0 {
+            let known = match (text(node), node.next_sibling().map(text)) {
+                ("uninterp", Some("spec")) => "        ",
+                ("broadcast", Some("use")) => "         ",
+                ("axiom", Some("fn")) => "proof",
+                _ => continue,
+            };
+            bytes[node.byte_range()].copy_from_slice(known.as_bytes());
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+    }
 }
 
 // verus-boundary 0259f158333ac354e8fd3ada1efb494f3e9d57309a36ce60ef468be2643d4d3f mechanical: walks syntax-tree nodes and `verus!` blocks to collect executable functions carrying Verus `ensures` clauses and detect `verus-boundary` comments.

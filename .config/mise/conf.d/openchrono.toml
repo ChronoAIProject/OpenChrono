@@ -4,11 +4,11 @@
 # pin the published `openchrono` binary in `.config/mise/conf.d/openchrono.toml`:
 #
 # [tools."http:openchrono"]
-# version = "0.5.6"
+# version = "0.5.7"
 # bin = "openchrono"
 # [tools."http:openchrono".platforms]
-# linux-x64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.6/openchrono-linux-x86_64", checksum = "sha256:8ce3815c7214446bf30263470c4aa1a24d91b8ac9d21ec53718f788d1b9c1589" }
-# macos-arm64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.6/openchrono-macos-aarch64", checksum = "sha256:a8a281d68c9ecc2e74defc246eafa8c42bcd5b546ccd77acad73fd03972cf83a" }
+# linux-x64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.7/openchrono-linux-x86_64", checksum = "sha256:eb9543e233b06b933bd5e28e1f8d68e277ac1b7e08b24ac7a229aa91830e3d9d" }
+# macos-arm64 = { url = "https://github.com/ChronoAIProject/OpenChrono/releases/download/v0.5.7/openchrono-macos-aarch64", checksum = "sha256:8c5e597883ddacd0201edc5781a9976a21010a75900869fcd1b51e1014b2649f" }
 
 [tools.rust]
 version = "1.100.1"

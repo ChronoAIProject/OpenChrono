@@ -1718,7 +1718,7 @@ pub fn resolve_locked_third_party_licenses(
     Ok(resolved)
 }
 
-// verus-boundary 75794f0080bbfc81208cd29d374219e782e54e9816789630ecb7516cdb9b6a5f mechanical: formats the deterministic `THIRD_PARTY_LICENSES.md` document and sorted `(Crate, Version, License(s))` Markdown table from resolved lockfile packages.
+// verus-boundary 0fb4b80225b4da3c98dd46ae1d16a382f770af40b8b504af01b6521e825907b0 mechanical: formats the deterministic `THIRD_PARTY_LICENSES.md` document and sorted `(Crate, Version, License(s))` Markdown table from resolved lockfile packages.
 pub fn format_third_party_licenses_markdown(
     packages: &BTreeMap<(String, String), Option<String>>,
 ) -> Result<String, String> {
@@ -1727,7 +1727,7 @@ pub fn format_third_party_licenses_markdown(
 \n\
 Verified by `openchrono kit licenses`, `cargo-deny --locked --config deny.toml --manifest-path crates/openchrono/Cargo.toml check licenses bans sources` and `cargo-deny --locked --config deny.toml --manifest-path crates/openchrono-tests/Cargo.toml check licenses bans sources` against the locked dependency graphs in `crates/openchrono/Cargo.lock` and `crates/openchrono-tests/Cargo.lock` for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`.\n\
 \n\
-> **Vulnerability advisories scope**: `chrono-harness check` runs `cargo-deny --locked --config deny.toml --manifest-path <crate>/Cargo.toml check licenses bans sources` offline against both committed lockfiles so fixed-commit CI receipts never flip on a time-varying external advisory database fetch. Security advisories for `crates/openchrono` and `crates/openchrono-tests` are covered continuously by GitHub Dependabot security alerts and daily `cargo` updates in `.github/dependabot.yml`.\n\
+> **Vulnerability advisories scope**: `chrono-harness check` runs `cargo-deny --locked --config deny.toml --manifest-path <crate>/Cargo.toml check licenses bans sources` against both committed lockfiles, without the advisory database, so fixed-commit CI receipts never flip on a time-varying external advisory database fetch. Security advisories for `crates/openchrono` and `crates/openchrono-tests` are covered continuously by GitHub Dependabot security alerts and daily `cargo` updates in `.github/dependabot.yml`.\n\
 \n\
 | Crate | Version | License(s) |\n\
 | --- | --- | --- |\n",

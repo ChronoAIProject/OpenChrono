@@ -1145,6 +1145,75 @@ fn a_directory_without_git_is_read_from_disk_and_says_so() {
     )));
 }
 
+const EVERY_PATTERN: &str = r##"import React, { type Node } from 'react';
+export * from "./all";
+const Page = lazy(() => import('./Page'));
+const data = useQuery<Data>({ queryKey: ['cart', userId], queryFn: load });
+useInfiniteQuery(); useSuspenseQuery(); useMutation(); useSWRInfinite(); axios.get(url);
+fetch('/x', { method: 'POST' }); client.post<Reply>('/y'); new WebSocket(url); setInterval(tick, 1000);
+const backoff = retryDelay; headers['Idempotency-Key'] = requestId; queryClient.setQueryData(key, value);
+export function useCartQuery() { return useReducer(reduce, 0); }
+const store = create<State>()(persist(set => ({}))); const flag = atom(0); useSyncExternalStore(sub, get);
+sessionStorage.x; AsyncStorage.getItem('k'); window.dispatchEvent(new CustomEvent('x'));
+history.pushState({}, ''); location.href = '/login';
+export const ThemeContext: Ctx = React.createContext(null); const theme = useContext(ThemeContext);
+<button role="alert" className={styles.row} style={{ color: "#fff" }}>重试</button>
+<dialog role="alertdialog"><ConfirmModal /><ErrorBanner /><Spinner /></dialog> toast('saved'); 'try again';
+const Box = styled.div`color: rgba(0, 0, 0, 0.5);`; StyleSheet.create({}); <p class="w-[12px] bg-[#abcdef]" />
+cache.clear(); queryClient.removeQueries(); logout(); sign_out_everywhere(); AppState.addEventListener('change', f);
+window.addEventListener('focus', f); window.addEventListener("offline", f); navigator.onLine; NetInfo.fetch();
+new BroadcastChannel('x'); addEventListener('storage', f); onbeforeunload = f; useBlocker(); useFeatureFlag('a');
+screen.getByRole('button'); getAllByText('x'); findByTestId('y'); container.querySelector('.row'); expect(x).toHaveClass('a');
+vi.mock('./api'); jest.mock('./api'); import { render } from './test-harness'; vi.useFakeTimers(); expect(x).toMatchSnapshot();
+it.skip('a', f); xdescribe('b', f); await page.waitForTimeout(500); setTimeout(done, 1500);
+// eslint-disable-next-line
+const loose: any = value as any; // @ts-ignore
+/* a block comment */ const url = 'https://example.invalid/a//b';
+"##;
+
+#[test]
+fn text_cut_anywhere_or_mixed_with_other_scripts_is_scanned_without_failing() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let root = fs::canonicalize(directory.path()).expect("canonical path");
+    write(
+        &root,
+        "package.json",
+        "{ \"scripts\": { \"test\": \"vitest\" } }\n",
+    );
+    write(
+        &root,
+        "tsconfig.json",
+        "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }\n",
+    );
+    let mut files = 0usize;
+    for (at, _) in EVERY_PATTERN.char_indices() {
+        let (before, after) = EVERY_PATTERN.split_at(at);
+        write(&root, &format!("src/cut/c{at}.tsx"), before);
+        write(
+            &root,
+            &format!("src/wide/w{at}.tsx"),
+            &format!("{before}é漢{after}"),
+        );
+        write(&root, &format!("src/tail/t{at}.test.tsx"), after);
+        files += 3;
+    }
+    let empty = tempfile::tempdir().expect("temporary directory");
+    let output = Command::new(openchrono_test_binary())
+        .arg("frontend-scan")
+        .arg(&root)
+        .current_dir(&root)
+        .env("PATH", empty.path())
+        .output()
+        .expect("start openchrono");
+    let report = stdout_of(&output);
+    assert!(files > 6_000, "{files}");
+    for heading in ["## 1. ", "## 2. ", "## 3. ", "## 4. ", "## 5. "] {
+        assert!(report.contains(heading), "no {heading} in the report");
+    }
+    assert!(report.contains("| useQuery |"), "{report}");
+    assert!(report.contains("| by role, label or text |"), "{report}");
+}
+
 #[track_caller]
 fn stops_with(output: &Output, message: &str) {
     assert_eq!(output.status.code(), Some(2), "{output:?}");

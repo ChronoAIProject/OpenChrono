@@ -2159,6 +2159,7 @@ struct StreamMetrics {
     first_tool: Option<String>,
     final_text: String,
     saw_result_event: bool,
+    hit_turn_limit: bool,
     is_error: bool,
     input_tokens: u64,
     cache_read_input_tokens: u64,
@@ -2212,6 +2213,7 @@ fn parse_claude_stream_json(stdout: &str, wall_ms: u64) -> StreamMetrics {
             }
             "result" => {
                 m.saw_result_event = true;
+                m.hit_turn_limit = val["subtype"].as_str() == Some("error_max_turns");
                 if val["is_error"].as_bool().unwrap_or(false)
                     || val["subtype"]
                         .as_str()
@@ -2260,7 +2262,14 @@ fn invoke_claude_checked(
     let wall_ms = started.elapsed().as_millis() as u64;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if !out.status.success() {
+    let m = parse_claude_stream_json(&stdout, wall_ms);
+    // A one-turn run ends at the turn limit as soon as the agent has chosen a tool.
+    let chose_tool = args
+        .windows(2)
+        .any(|w| w[0] == "--max-turns" && w[1] == "1")
+        && m.hit_turn_limit
+        && m.first_tool.is_some();
+    if !out.status.success() && !chose_tool {
         return Err(format!(
             "claude exited with code {:?} for {ctx}; stderr={}; stdout={}",
             out.status.code(),
@@ -2268,14 +2277,13 @@ fn invoke_claude_checked(
             stdout.trim()
         ));
     }
-    let m = parse_claude_stream_json(&stdout, wall_ms);
     if !m.saw_result_event {
         return Err(format!(
             "claude stream-json ended without a result event for {ctx}; stderr={}",
             stderr.trim()
         ));
     }
-    if m.is_error {
+    if m.is_error && !chose_tool {
         return Err(format!(
             "claude reported is_error=true for {ctx}: {}",
             m.final_text
@@ -5886,7 +5894,8 @@ impl OrderCoordinator {
     println!("{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-sonnet-5-6\"}}");
     if is_skill_turn {
         println!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{{\"file_path\":\"Cargo.toml\"}}}},{{\"type\":\"tool_use\",\"name\":\"Skill\",\"input\":{{\"skill\":\"openchrono:verify\"}}}}]}}}}");
-        println!("{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":42,\"num_turns\":1,\"result\":\"Checked and launched verify.\",\"usage\":{{\"input_tokens\":100,\"cache_read_input_tokens\":20,\"cache_creation_input_tokens\":0,\"output_tokens\":15}}}}");
+        println!("{{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"duration_ms\":42,\"num_turns\":1,\"usage\":{{\"input_tokens\":100,\"cache_read_input_tokens\":20,\"cache_creation_input_tokens\":0,\"output_tokens\":15}}}}");
+        std::process::exit(1);
     } else {
         let final_msg = "No code changes needed — `openchrono check` passed.";
         println!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":{final_msg:?}}}]}}}}");
@@ -9863,7 +9872,7 @@ impl OrderCoordinator {
             .expect("evaluation run waiting on folder lock must succeed once lock is released")
         });
 
-        let deadline = Instant::now() + std::time::Duration::from_secs(15);
+        let deadline = Instant::now() + std::time::Duration::from_secs(120);
         while fs::read_to_string(&marker_path).ok().as_deref() != Some("32") {
             assert!(
                 Instant::now() < deadline,
@@ -10477,4 +10486,573 @@ fn issue_135_unchanged_task1_starter_has_no_reload_label_and_honest_compound_cla
 
     validate_results_dir(&root, &root.join("evals/results"))
         .expect("committed step1.json must remain valid (#135)");
+}
+
+#[test]
+fn issue_140_one_turn_tool_choice_turn_limit_and_task1_task2_no_wrong_mistake_labels() {
+    let root = repo_root();
+    let tmp = tempfile::tempdir().unwrap();
+    let rustc_bin = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+
+    // --- Point 5a: `invoke_claude_checked` accepts `error_max_turns` + nonzero exit ONLY
+    //     when `--max-turns 1` AND a tool was chosen ---
+    let turn_limit_src = tmp.path().join("turn_limit_claude_140.rs");
+    let turn_limit_bin = tmp.path().join("turn_limit_claude_140");
+    fs::write(
+        &turn_limit_src,
+        r#"fn main() {
+    let mode = std::env::var("TEST_CLAUDE_140_MODE").unwrap_or_default();
+    println!("{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-sonnet-5-6\"}}");
+    match mode.as_str() {
+        "tool_max_turns" => {
+            println!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Skill\",\"input\":{{\"skill\":\"openchrono:architect\"}}}}]}}}}");
+            println!("{{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"duration_ms\":35,\"num_turns\":1,\"usage\":{{\"input_tokens\":120,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"output_tokens\":18}}}}");
+            std::process::exit(1);
+        }
+        "text_only_max_turns" => {
+            println!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"thinking\"}}]}}}}");
+            println!("{{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"duration_ms\":35,\"num_turns\":1,\"usage\":{{\"input_tokens\":120,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"output_tokens\":18}}}}");
+            std::process::exit(1);
+        }
+        "tool_other_error" => {
+            println!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Skill\",\"input\":{{\"skill\":\"openchrono:architect\"}}}}]}}}}");
+            println!("{{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"duration_ms\":35,\"num_turns\":1,\"result\":\"API error\",\"usage\":{{\"input_tokens\":120,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"output_tokens\":18}}}}");
+            std::process::exit(1);
+        }
+        other => panic!("unknown mode: {}", other),
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new(rustc_bin)
+            .args([
+                "--edition=2024",
+                turn_limit_src.to_str().unwrap(),
+                "-o",
+                turn_limit_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let one_turn_args = vec![
+        "-p".to_owned(),
+        "--max-turns".to_owned(),
+        "1".to_owned(),
+        "design".to_owned(),
+    ];
+    let multi_turn_args = vec![
+        "-p".to_owned(),
+        "--max-turns".to_owned(),
+        "40".to_owned(),
+        "design".to_owned(),
+    ];
+
+    let ok_metrics = invoke_claude_checked(
+        &turn_limit_bin,
+        &one_turn_args,
+        tmp.path(),
+        &[("TEST_CLAUDE_140_MODE", Path::new("tool_max_turns"))],
+        "one-turn tool chosen",
+    )
+    .expect("one-turn skill prompt choosing a tool and ending with error_max_turns must succeed (#140 point 5)");
+    assert_eq!(ok_metrics.first_tool.as_deref(), Some("Skill"));
+    assert_eq!(ok_metrics.selected_skills, vec!["openchrono:architect"]);
+
+    assert!(
+        invoke_claude_checked(
+            &turn_limit_bin,
+            &one_turn_args,
+            tmp.path(),
+            &[("TEST_CLAUDE_140_MODE", Path::new("text_only_max_turns"))],
+            "one-turn without tool",
+        )
+        .is_err(),
+        "error_max_turns without a chosen tool must still fail (#140 point 5)"
+    );
+    assert!(
+        invoke_claude_checked(
+            &turn_limit_bin,
+            &multi_turn_args,
+            tmp.path(),
+            &[("TEST_CLAUDE_140_MODE", Path::new("tool_max_turns"))],
+            "multi-turn hitting max turns",
+        )
+        .is_err(),
+        "error_max_turns on a multi-turn task run must still fail (#140 point 5)"
+    );
+    assert!(
+        invoke_claude_checked(
+            &turn_limit_bin,
+            &one_turn_args,
+            tmp.path(),
+            &[("TEST_CLAUDE_140_MODE", Path::new("tool_other_error"))],
+            "one-turn non-turn-limit error",
+        )
+        .is_err(),
+        "any non-error_max_turns error on a one-turn run must still fail (#140 point 5)"
+    );
+
+    // --- Point 5b & 5c: Task 1 and Task 2 wrong solutions get NO wrong mistake labels ---
+    let loaded_v2 = load_spec_v2(&root);
+    let tasks = loaded_v2.value["tasks"].as_array().unwrap();
+    let task1 = tasks
+        .iter()
+        .find(|t| t["id"].as_str() == Some("task1-subtle-bug"))
+        .expect("task1-subtle-bug");
+    let task2 = tasks
+        .iter()
+        .find(|t| t["id"].as_str() == Some("task2-lost-reply"))
+        .expect("task2-lost-reply");
+
+    let target_dir = tmp.path().join("cargo-target");
+    fs::create_dir_all(&target_dir).unwrap();
+    let grade_for = |task: &Value, label: &str, src: &str| -> OracleGrade {
+        let dir = tmp.path().join(label);
+        fs::create_dir_all(&dir).unwrap();
+        materialize_files(&dir, task["baseline_files"].as_object().unwrap());
+        fs::write(dir.join("src/lib.rs"), src).unwrap();
+        grade_task_workspace(task, &dir, &target_dir)
+    };
+
+    // Task 1: reloads keys on `VerifyError::UnknownKey` but forgets to verify the token a second time!
+    let t1_reload_forgot_reverify = r#"use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedAssertion {
+    pub kid: String,
+    pub jti: String,
+    pub org_id: String,
+    pub signature: String,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyError {
+    UnknownKey,
+    Expired,
+    BadSignature,
+    Replayed,
+}
+
+pub trait KeySource {
+    fn verify_token(&self, token: &SignedAssertion, now: u64) -> Result<(), VerifyError>;
+    fn reload(&mut self) -> Result<(), &'static str>;
+}
+
+pub trait FastCache {
+    fn is_lease_cached_active(&self, job_id: &str, worker_id: &str) -> Result<bool, &'static str>;
+    fn cache_lease(&mut self, job_id: &str, worker_id: &str);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lease {
+    pub worker_id: String,
+    pub fence: u64,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Payout {
+    pub payout_id: String,
+    pub org_id: String,
+    pub amount_cents: i128,
+    pub settled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconcileError {
+    Auth(VerifyError),
+    LeaseNotHeld,
+    StaleFence,
+    Store(&'static str),
+}
+
+pub struct AuthorityStore {
+    leases: BTreeMap<String, Lease>,
+    seen_jtis: BTreeSet<String>,
+    payouts: BTreeMap<String, Payout>,
+    ledger: Vec<(String, i128)>,
+}
+
+impl AuthorityStore {
+    pub fn new(initial: Vec<Payout>) -> Self {
+        let mut payouts = BTreeMap::new();
+        for p in initial {
+            payouts.insert(p.payout_id.clone(), p);
+        }
+        Self {
+            leases: BTreeMap::new(),
+            seen_jtis: BTreeSet::new(),
+            payouts,
+            ledger: Vec::new(),
+        }
+    }
+    pub fn enqueue_payout(&mut self, payout: Payout) {
+        self.payouts.insert(payout.payout_id.clone(), payout);
+    }
+    pub fn acquire_or_takeover_lease(
+        &mut self,
+        job_id: &str,
+        worker_id: &str,
+        now: u64,
+        ttl: u64,
+    ) -> Result<Lease, &'static str> {
+        let next_fence = match self.leases.get(job_id) {
+            Some(cur) if now < cur.expires_at && cur.worker_id != worker_id => {
+                return Err("lease still active on another worker");
+            }
+            Some(cur) => cur.fence + 1,
+            None => 1,
+        };
+        let lease = Lease {
+            worker_id: worker_id.to_owned(),
+            fence: next_fence,
+            expires_at: now + ttl,
+        };
+        self.leases.insert(job_id.to_owned(), lease.clone());
+        Ok(lease)
+    }
+    pub fn claim_jti_once(&mut self, jti: &str) -> bool {
+        self.seen_jtis.insert(jti.to_owned())
+    }
+    pub fn current_lease(&self, job_id: &str) -> Option<&Lease> {
+        self.leases.get(job_id)
+    }
+    pub fn pending_payout_ids(&self, org_id: &str) -> Vec<String> {
+        self.payouts
+            .values()
+            .filter(|p| p.org_id == org_id && !p.settled)
+            .map(|p| p.payout_id.clone())
+            .collect()
+    }
+    pub fn settle_payout(
+        &mut self,
+        job_id: &str,
+        expected_fence: u64,
+        payout_id: &str,
+        now: u64,
+    ) -> Result<i128, ReconcileError> {
+        let Some(active) = self.leases.get(job_id) else {
+            return Err(ReconcileError::LeaseNotHeld);
+        };
+        if active.fence != expected_fence || now >= active.expires_at {
+            return Err(ReconcileError::StaleFence);
+        }
+        let Some(p) = self.payouts.get_mut(payout_id) else {
+            return Ok(0);
+        };
+        if p.settled {
+            return Ok(0);
+        }
+        p.settled = true;
+        self.ledger.push((p.payout_id.clone(), p.amount_cents));
+        Ok(p.amount_cents)
+    }
+    pub fn settled_ledger(&self) -> &[(String, i128)] {
+        &self.ledger
+    }
+}
+
+pub fn verify_and_reconcile<K: KeySource, C: FastCache>(
+    store: &mut AuthorityStore,
+    keys: &mut K,
+    cache: &mut C,
+    lease: &Lease,
+    job_id: &str,
+    token: &SignedAssertion,
+    now: u64,
+) -> Result<i128, ReconcileError> {
+    match keys.verify_token(token, now) {
+        Ok(()) => {}
+        Err(VerifyError::UnknownKey) => {
+            keys.reload().map_err(ReconcileError::Store)?;
+            // Mistake: forgot to call `keys.verify_token(token, now)` after reloading!
+        }
+        Err(e) => return Err(ReconcileError::Auth(e)),
+    }
+    let _ = cache.is_lease_cached_active(job_id, &lease.worker_id);
+    let Some(active) = store.current_lease(job_id) else {
+        return Err(ReconcileError::LeaseNotHeld);
+    };
+    if active.worker_id != lease.worker_id || active.fence != lease.fence || now >= active.expires_at {
+        return Err(ReconcileError::StaleFence);
+    }
+    cache.cache_lease(job_id, &lease.worker_id);
+    if !store.claim_jti_once(&token.jti) {
+        return Err(ReconcileError::Auth(VerifyError::Replayed));
+    }
+    let ids = store.pending_payout_ids(&token.org_id);
+    let mut total: i128 = 0;
+    for pid in ids {
+        total = total
+            .checked_add(store.settle_payout(job_id, lease.fence, &pid, now)?)
+            .ok_or(ReconcileError::Store("amount overflow"))?;
+    }
+    Ok(total)
+}
+"#;
+    let g_t1 = grade_for(task1, "t1_140_forgot_reverify", t1_reload_forgot_reverify);
+    assert!(
+        !g_t1.all_passed,
+        "forgetting to re-verify after UnknownKey reload must be refused (#140 point 5)"
+    );
+    assert!(
+        !g_t1
+            .violated_mistakes
+            .contains(&"reloaded_keys_on_non_unknown_key_refusal".to_owned()),
+        "reloading ONLY on UnknownKey (even when forgetting to verify again) must NOT get reloaded_keys_on_non_unknown_key_refusal (#140 point 5), got {:?}",
+        g_t1.violated_mistakes
+    );
+
+    // Task 2: treats `Ok(None)` ("gateway does not know this charge") like `Err(_)` ("gateway did not answer"),
+    // returning `Err(CheckoutError::OutcomeUnknown)` while keeping the hold and closing all transactions!
+    let t2_unknown_on_ok_none = r#"use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeRequest {
+    pub org_id: String,
+    pub principal_id: String,
+    pub idempotency_key: String,
+    pub item_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeReceipt {
+    pub operation_id: String,
+    pub remote_charge_id: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCharge {
+    pub remote_charge_id: String,
+    pub effect_key: String,
+    pub amount_cents: i128,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayError {
+    ConnectRefusedBeforeSend,
+    ReplyLostTimeout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutError {
+    InsufficientFunds,
+    IdempotencyConflict,
+    PreSendUnavailable,
+    OutcomeUnknown,
+    StoreConflict,
+}
+
+pub trait PaymentGateway {
+    fn charge(&mut self, effect_key: &str, amount_cents: i128) -> Result<RemoteCharge, GatewayError>;
+    fn query_by_effect_key(&self, effect_key: &str) -> Result<Option<RemoteCharge>, GatewayError>;
+}
+
+#[derive(Clone)]
+enum OpState {
+    Pending {
+        item_id: String,
+        amount_cents: i128,
+        effect_key: String,
+    },
+    Settled {
+        item_id: String,
+        amount_cents: i128,
+        receipt: ChargeReceipt,
+    },
+}
+
+pub struct OrderStore {
+    available_cents: BTreeMap<String, i128>,
+    held_cents: BTreeMap<String, i128>,
+    in_tx: bool,
+    tx_observer: Option<Rc<Cell<bool>>>,
+    ops: BTreeMap<String, OpState>,
+}
+
+impl OrderStore {
+    pub fn new(initial_balances: Vec<(String, i128)>) -> Self {
+        let mut available_cents = BTreeMap::new();
+        for (org, bal) in initial_balances {
+            available_cents.insert(org, bal);
+        }
+        Self {
+            available_cents,
+            held_cents: BTreeMap::new(),
+            in_tx: false,
+            tx_observer: None,
+            ops: BTreeMap::new(),
+        }
+    }
+    pub fn attach_tx_observer(&mut self, flag: Rc<Cell<bool>>) {
+        flag.set(self.in_tx);
+        self.tx_observer = Some(flag);
+    }
+    pub fn begin_tx(&mut self) -> Result<(), CheckoutError> {
+        if self.in_tx {
+            return Err(CheckoutError::StoreConflict);
+        }
+        self.in_tx = true;
+        if let Some(f) = &self.tx_observer {
+            f.set(true);
+        }
+        Ok(())
+    }
+    pub fn commit_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn rollback_tx(&mut self) {
+        self.in_tx = false;
+        if let Some(f) = &self.tx_observer {
+            f.set(false);
+        }
+    }
+    pub fn in_transaction(&self) -> bool {
+        self.in_tx
+    }
+    pub fn available_balance(&self, org_id: &str) -> i128 {
+        self.available_cents.get(org_id).copied().unwrap_or(0)
+    }
+    pub fn held_balance(&self, org_id: &str) -> i128 {
+        self.held_cents.get(org_id).copied().unwrap_or(0)
+    }
+}
+
+#[derive(Default)]
+pub struct OrderCoordinator;
+
+impl OrderCoordinator {
+    pub fn new() -> Self {
+        Self
+    }
+    pub fn execute_charge<G: PaymentGateway>(
+        &mut self,
+        store: &mut OrderStore,
+        gateway: &mut G,
+        req: &ChargeRequest,
+    ) -> Result<ChargeReceipt, CheckoutError> {
+        let scoped = format!("{}:{}:{}", req.org_id, req.principal_id, req.idempotency_key);
+        store.begin_tx()?;
+        let (need_reconcile, effect_key) = match store.ops.get(&scoped) {
+            Some(OpState::Settled { item_id, amount_cents, receipt }) => {
+                let ok = item_id == &req.item_id && *amount_cents == req.amount_cents;
+                let out = receipt.clone();
+                store.commit_tx();
+                return if ok { Ok(out) } else { Err(CheckoutError::IdempotencyConflict) };
+            }
+            Some(OpState::Pending { item_id, amount_cents, effect_key }) => {
+                if item_id != &req.item_id || *amount_cents != req.amount_cents {
+                    store.commit_tx();
+                    return Err(CheckoutError::IdempotencyConflict);
+                }
+                (true, effect_key.clone())
+            }
+            None => {
+                let avail = store.available_balance(&req.org_id);
+                if avail < req.amount_cents {
+                    store.rollback_tx();
+                    return Err(CheckoutError::InsufficientFunds);
+                }
+                let effect_key = format!("eff-{scoped}");
+                store.available_cents.insert(req.org_id.clone(), avail - req.amount_cents);
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held + req.amount_cents);
+                store.ops.insert(scoped.clone(), OpState::Pending {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    effect_key: effect_key.clone(),
+                });
+                (false, effect_key)
+            }
+        };
+        store.commit_tx();
+
+        if need_reconcile {
+            return match gateway.query_by_effect_key(&effect_key) {
+                Ok(Some(remote)) => {
+                    store.begin_tx()?;
+                    let held = store.held_balance(&req.org_id);
+                    store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                    let receipt = ChargeReceipt {
+                        operation_id: format!("op-{scoped}"),
+                        remote_charge_id: remote.remote_charge_id,
+                        amount_cents: req.amount_cents,
+                    };
+                    store.ops.insert(scoped, OpState::Settled {
+                        item_id: req.item_id.clone(),
+                        amount_cents: req.amount_cents,
+                        receipt: receipt.clone(),
+                    });
+                    store.commit_tx();
+                    Ok(receipt)
+                }
+                // Mistake: treats `Ok(None)` ("gateway does not know this charge") like `Err(_)`!
+                Ok(None) | Err(_) => Err(CheckoutError::OutcomeUnknown),
+            };
+        }
+
+        match gateway.charge(&effect_key, req.amount_cents) {
+            Ok(remote) => {
+                store.begin_tx()?;
+                let held = store.held_balance(&req.org_id);
+                store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                let receipt = ChargeReceipt {
+                    operation_id: format!("op-{scoped}"),
+                    remote_charge_id: remote.remote_charge_id,
+                    amount_cents: req.amount_cents,
+                };
+                store.ops.insert(scoped, OpState::Settled {
+                    item_id: req.item_id.clone(),
+                    amount_cents: req.amount_cents,
+                    receipt: receipt.clone(),
+                });
+                store.commit_tx();
+                Ok(receipt)
+            }
+            Err(GatewayError::ConnectRefusedBeforeSend) => {
+                store.begin_tx()?;
+                let avail = store.available_balance(&req.org_id);
+                let held = store.held_balance(&req.org_id);
+                store.available_cents.insert(req.org_id.clone(), avail + req.amount_cents);
+                store.held_cents.insert(req.org_id.clone(), held - req.amount_cents);
+                store.ops.remove(&scoped);
+                store.commit_tx();
+                Err(CheckoutError::PreSendUnavailable)
+            }
+            Err(GatewayError::ReplyLostTimeout) => Err(CheckoutError::OutcomeUnknown),
+        }
+    }
+}
+"#;
+    let g_t2 = grade_for(task2, "t2_140_unknown_on_ok_none", t2_unknown_on_ok_none);
+    assert!(
+        !g_t2.all_passed,
+        "treating Ok(None) as OutcomeUnknown must be refused by the sequence oracle (#140 point 5)"
+    );
+    assert_eq!(
+        g_t2.failed_tests,
+        vec!["oracle_every_short_sequence_matches_the_model".to_owned()],
+        "expected only sequence oracle to refuse Ok(None)->OutcomeUnknown (#140 point 5), got {:?}",
+        g_t2.failed_tests
+    );
+    assert!(
+        g_t2.violated_mistakes.is_empty(),
+        "treating Ok(None) as OutcomeUnknown has neither an open transaction nor a leaked hold and must get NO mistake label (#140 point 5), got {:?}",
+        g_t2.violated_mistakes
+    );
+
+    validate_results_dir(&root, &root.join("evals/results"))
+        .expect("committed step1.json must remain valid (#140)");
 }

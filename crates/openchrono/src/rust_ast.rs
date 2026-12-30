@@ -102,53 +102,57 @@ fn unwrap_function_item(node: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-// verus-boundary 77138b35cea3bb5aeec3dc2cee2fc2a72c3c5367059586a9a025b4123feb9658 mechanical: replaces the attributes and the path in front of every `verus!` by spaces of the same width, and masks Verus-reserved keywords used as ordinary Rust identifiers outside `verus!`, so that the grammar reads each `verus!` block at its original position.
+// verus-boundary e398b3ac819190c63ba1190e4d98dee8d211f8806b3ba40a1671a324fb14be99 mechanical: writes text of the same width over everything outside `verus!` that the pinned grammar misreads (attributes without `verus_spec`, names that are Verus keywords, `unsafe` on foreign mod blocks, and the path in front of `verus!`), so that the grammar reads each `verus!` block at its original position.
 fn blank_verus_macro_prefixes(source: &str, root: Node<'_>) -> (Vec<u8>, bool) {
     let mut bytes = source.as_bytes().to_vec();
     let mut has_verus_macro = false;
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
-        let macro_name = node.child_by_field_name("macro").filter(|m| {
-            m.utf8_text(source.as_bytes())
-                .is_ok_and(|t| t.rsplit("::").next() == Some("verus"))
-        });
-        let Some(name) = macro_name.filter(|_| node.kind() == "macro_invocation") else {
-            // Outside `verus!` these words are ordinary Rust names. The grammar reads them as keywords.
-            if node.kind() == "identifier"
-                && matches!(
-                    &source[node.byte_range()],
-                    "exists"
-                        | "forall"
-                        | "choose"
-                        | "proof"
-                        | "tracked"
-                        | "ghost"
-                        | "assert"
-                        | "assume"
-                )
-            {
-                bytes[node.start_byte()] = b'_';
-            }
-            let mut cursor = node.walk();
-            stack.extend(node.children(&mut cursor));
-            continue;
-        };
-        has_verus_macro = true;
-        blank_new_verus_words(source, node, &mut bytes);
-        bytes[name.start_byte()..name.end_byte() - "verus".len()].fill(b' ');
-        let mut previous = node.prev_sibling();
-        while let Some(p) = previous {
-            if p.kind() == "attribute_item" {
-                for b in &mut bytes[p.byte_range()] {
-                    if *b != b'\n' {
-                        *b = b' ';
+        let text = &source[node.byte_range()];
+        match node.kind() {
+            // The grammar reads some lists of attributes wrongly. The walkers only need `verus_spec`.
+            "attribute_item" => {
+                if !text.contains("verus_spec") {
+                    for b in &mut bytes[node.byte_range()] {
+                        if *b != b'\n' {
+                            *b = b' ';
+                        }
                     }
                 }
-            } else if !p.kind().ends_with("comment") {
-                break;
+                continue;
             }
-            previous = p.prev_sibling();
+            // A name can be a word that the grammar reads as a keyword, such as `open`.
+            // No keyword starts with `z`. The walkers read names from `source`.
+            "identifier"
+            | "type_identifier"
+            | "field_identifier"
+            | "shorthand_field_identifier"
+                if text.len() > 1 && text.is_ascii() && !text.starts_with("r#") =>
+            {
+                bytes[node.start_byte()] = b'z';
+            }
+            "unsafe"
+                if node
+                    .parent()
+                    .is_some_and(|p| p.kind() == "foreign_mod_item") =>
+            {
+                bytes[node.byte_range()].fill(b' ');
+            }
+            "macro_invocation" => {
+                let name = node
+                    .child_by_field_name("macro")
+                    .filter(|m| source[m.byte_range()].rsplit("::").next() == Some("verus"));
+                if let Some(name) = name {
+                    has_verus_macro = true;
+                    blank_new_verus_words(source, node, &mut bytes);
+                    bytes[name.start_byte()..name.end_byte() - "verus".len()].fill(b' ');
+                    continue;
+                }
+            }
+            _ => {}
         }
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
     }
     (bytes, has_verus_macro)
 }
@@ -1309,7 +1313,7 @@ fn extract_impl_self_type(source: &str, impl_node: Node<'_>) -> Option<String> {
     if norm.is_empty() { None } else { Some(norm) }
 }
 
-// verus-boundary c73592990a3da687d146fa333758fea42734534a3b9f2a0fa9701b6a9136fc41 mechanical: verifies whether a qualified (`module::fn`) or unqualified (`fn`) Verus-proved function reference in `<reason>` matches a direct call, method call, `Self::` associated call, alias, or compatible import in the function body while rejecting calls to clearly different module paths or crate-root shadows (including `crate::f` and `self::f` against nested child modules).
+// verus-boundary 4848a4532e7057b2ee0a0161f5d18a8ebf65dfa917fe30943bbbf59b8cc4cd8f mechanical: verifies whether a qualified (`module::fn`) or unqualified (`fn`) Verus-proved function reference in `<reason>` matches a direct call, method call, `Self::` associated call, alias, or compatible import in the function body while rejecting calls to clearly different module paths or crate-root shadows (including `crate::f` and `self::f` against nested child modules).
 fn body_calls_named_proven_ref(
     token_ref: &str,
     fn_name: &str,
@@ -1329,11 +1333,22 @@ fn body_calls_named_proven_ref(
         return true;
     }
 
-    for called_path in &calls.qualified_paths {
+    // `self::f()` calls the same function as `f()` when this module defines `f`.
+    let self_call = import_ctx
+        .top_level_fns
+        .contains(fn_name)
+        .then(|| format!("self::{fn_name}"));
+    let is_self_call = |path: &String| self_call.as_ref() == Some(path);
+    let local_call = calls
+        .qualified_paths
+        .iter()
+        .any(is_self_call)
+        .then(|| fn_name.to_owned());
+
+    for called_path in calls.qualified_paths.iter().filter(|p| !is_self_call(p)) {
         let root_call = import_ctx.file_module_stem.is_none()
             && import_ctx.top_level_fns.contains(fn_name)
-            && (called_path == &format!("crate::{fn_name}")
-                || called_path == &format!("self::{fn_name}"));
+            && called_path == &format!("crate::{fn_name}");
         if root_call
             && reason_resolved.iter().all(|r| {
                 r.rsplit_once("::")
@@ -1360,7 +1375,7 @@ fn body_calls_named_proven_ref(
         }
     }
 
-    for uq_name in &calls.unqualified_names {
+    for uq_name in calls.unqualified_names.iter().chain(&local_call) {
         if import_ctx.short_to_paths.contains_key(uq_name) {
             let uq_resolved = resolve_path_in_scope(uq_name, self_type, import_ctx);
             for norm_imp in &uq_resolved {

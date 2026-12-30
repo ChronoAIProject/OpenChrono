@@ -6,6 +6,7 @@ use crate::verified_selection::{
     is_deciding_without_arguments, is_hex64_digest,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use tree_sitter::{Node, Parser, Tree};
 
 #[derive(Debug, Clone)]
@@ -949,6 +950,8 @@ struct FileImportContext {
     top_level_fns: BTreeSet<String>,
     child_modules: BTreeSet<String>,
     file_module_stem: Option<String>,
+    /// The modules around this place in the file, outermost first, without imports of functions.
+    module_scopes: Vec<Rc<FileImportContext>>,
 }
 
 // verus-boundary 7757e33a5d3f23ce38943387f16a7c09249b61abaf91cfb848480558e836a91a mechanical: expands a `use` tree string (`crate::a::{self as b, c, d as e}`) into normalized `::`-joined import paths and `(local_name, full_path)` bindings.
@@ -1153,6 +1156,49 @@ fn collect_module_import_context(
     ctx
 }
 
+// verus-boundary d85aa9cb4c5dcd6db7904d5415e15f1d06a577384f61a1bcb7ee385b321033e9 mechanical: collects the import context of a module and adds the module to the list of enclosing modules.
+fn enter_module(
+    outer: &[Rc<FileImportContext>],
+    module_stem: Option<String>,
+    container: Node<'_>,
+    source: &str,
+) -> FileImportContext {
+    let mut ctx = collect_module_import_context(module_stem, container, source);
+    let own = Rc::new(ctx.clone());
+    ctx.module_scopes = outer.iter().cloned().chain([own]).collect();
+    ctx
+}
+
+// verus-boundary 9c14015df9944b1f395f41cce0bafa56f843319890c4a1965da0c724f52f6f62 mechanical: scans and walks the leading `crate::`, `self::` and `super::` of a call path to the module that it names and returns the name with this module when the file shows what the name is there.
+fn find_named_scope<'a>(
+    path: &'a str,
+    ctx: &'a FileImportContext,
+) -> Option<(&'a str, &'a FileImportContext)> {
+    let mut depth = ctx.module_scopes.len();
+    let mut name = path;
+    if let Some(rest) = name.strip_prefix("crate::") {
+        // Only a crate root file shows what `crate::f` is.
+        if ctx.module_scopes.first()?.file_module_stem.is_some() {
+            return None;
+        }
+        depth = 1;
+        name = rest;
+    }
+    loop {
+        if let Some(rest) = name.strip_prefix("self::") {
+            name = rest;
+        } else if let Some(rest) = name.strip_prefix("super::") {
+            depth = depth.checked_sub(1)?;
+            name = rest;
+        } else {
+            break;
+        }
+    }
+    let scope = ctx.module_scopes.get(depth.checked_sub(1)?)?;
+    let shown = scope.top_level_fns.contains(name) || scope.short_to_paths.contains_key(name);
+    (name.len() < path.len() && shown).then_some((name, scope.as_ref()))
+}
+
 // verus-boundary 51d4e01147a672b228bc77d5b4e2eaf2618d68d112041e3278141dbcb2246c3c mechanical: collects and maps function-body `use` declarations onto the enclosing module import context without leaking them to sibling items.
 fn with_function_body_imports(
     module_ctx: &FileImportContext,
@@ -1313,7 +1359,7 @@ fn extract_impl_self_type(source: &str, impl_node: Node<'_>) -> Option<String> {
     if norm.is_empty() { None } else { Some(norm) }
 }
 
-// verus-boundary 4848a4532e7057b2ee0a0161f5d18a8ebf65dfa917fe30943bbbf59b8cc4cd8f mechanical: verifies whether a qualified (`module::fn`) or unqualified (`fn`) Verus-proved function reference in `<reason>` matches a direct call, method call, `Self::` associated call, alias, or compatible import in the function body while rejecting calls to clearly different module paths or crate-root shadows (including `crate::f` and `self::f` against nested child modules).
+// verus-boundary ee1f8b6812b50c262aabc3cd0b5319ab3eda15ab8a99d824a095a6e16dcdca3a mechanical: verifies whether a qualified (`module::fn`) or unqualified (`fn`) Verus-proved function reference in `<reason>` matches a direct call, method call, `Self::` associated call, alias, or compatible import in the function body while rejecting calls to clearly different module paths or crate-root shadows (including `crate::f` and `self::f` against nested child modules).
 fn body_calls_named_proven_ref(
     token_ref: &str,
     fn_name: &str,
@@ -1333,29 +1379,28 @@ fn body_calls_named_proven_ref(
         return true;
     }
 
-    // `self::f()` calls the same function as `f()` when this module defines `f`.
-    let self_call = import_ctx
-        .top_level_fns
-        .contains(fn_name)
-        .then(|| format!("self::{fn_name}"));
-    let is_self_call = |path: &String| self_call.as_ref() == Some(path);
-    let local_call = calls
-        .qualified_paths
-        .iter()
-        .any(is_self_call)
-        .then(|| fn_name.to_owned());
-
-    for called_path in calls.qualified_paths.iter().filter(|p| !is_self_call(p)) {
-        let root_call = import_ctx.file_module_stem.is_none()
-            && import_ctx.top_level_fns.contains(fn_name)
-            && called_path == &format!("crate::{fn_name}");
-        if root_call
-            && reason_resolved.iter().all(|r| {
-                r.rsplit_once("::")
-                    .and_then(|(prefix, _)| prefix.split("::").next())
-                    .is_some_and(|first| import_ctx.child_modules.contains(first))
-            })
-        {
+    for called_path in &calls.qualified_paths {
+        if let Some((name, scope)) = find_named_scope(called_path, import_ctx) {
+            // The reason may also name the module through which the call reaches the function.
+            let named_through_scope = name == fn_name
+                && scope.file_module_stem.as_deref().is_some_and(|stem| {
+                    let through = format!("{stem}::{fn_name}");
+                    reason_resolved
+                        .iter()
+                        .any(|r| path_ends_with_segments(r, &through))
+                });
+            if named_through_scope
+                || bare_call_matches_reason(
+                    name,
+                    fn_name,
+                    &norm_token,
+                    &reason_resolved,
+                    self_type,
+                    scope,
+                )
+            {
+                return true;
+            }
             continue;
         }
         let called_resolved = resolve_path_in_scope(called_path, self_type, import_ctx);
@@ -1375,45 +1420,64 @@ fn body_calls_named_proven_ref(
         }
     }
 
-    for uq_name in calls.unqualified_names.iter().chain(&local_call) {
-        if import_ctx.short_to_paths.contains_key(uq_name) {
-            let uq_resolved = resolve_path_in_scope(uq_name, self_type, import_ctx);
-            for norm_imp in &uq_resolved {
-                if norm_imp.rsplit("::").next().unwrap_or(norm_imp.as_str()) != fn_name {
-                    continue;
-                }
-                for norm_reason in &reason_resolved {
-                    if !norm_imp.contains("::")
-                        || !norm_reason.contains("::")
-                        || path_ends_with_segments(norm_imp, norm_reason)
-                        || path_ends_with_segments(norm_reason, norm_imp)
-                    {
-                        return true;
-                    }
-                }
+    calls.unqualified_names.iter().any(|name| {
+        bare_call_matches_reason(
+            name,
+            fn_name,
+            &norm_token,
+            &reason_resolved,
+            self_type,
+            import_ctx,
+        )
+    })
+}
+
+// verus-boundary 0e55463ccb51413816aa8e9cac7abfc5271f9450a6d1f00486ffd031c42f6480 mechanical: checks whether a call by its bare name, read in the given module or function scope, reaches the function that the reason names.
+fn bare_call_matches_reason(
+    uq_name: &str,
+    fn_name: &str,
+    norm_token: &str,
+    reason_resolved: &BTreeSet<String>,
+    self_type: Option<&str>,
+    import_ctx: &FileImportContext,
+) -> bool {
+    if import_ctx.short_to_paths.contains_key(uq_name) {
+        let uq_resolved = resolve_path_in_scope(uq_name, self_type, import_ctx);
+        for norm_imp in &uq_resolved {
+            if norm_imp.rsplit("::").next().unwrap_or(norm_imp.as_str()) != fn_name {
+                continue;
             }
-        } else if uq_name == fn_name {
-            for norm_reason in &reason_resolved {
-                let reason_parent = norm_reason
-                    .rsplit_once("::")
-                    .map(|(prefix, _)| prefix.rsplit("::").next().unwrap_or(prefix));
-                let local_conflict = if import_ctx.top_level_fns.contains(fn_name) {
-                    if let Some(stem) = import_ctx.file_module_stem.as_deref() {
-                        Some(stem) != reason_parent
-                    } else if let Some((prefix, _)) = norm_reason.rsplit_once("::") {
-                        norm_token.starts_with("crate::")
-                            || norm_token.starts_with("self::")
-                            || prefix.contains("::")
-                            || import_ctx.child_modules.contains(prefix)
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-                if !local_conflict {
+            for norm_reason in reason_resolved {
+                if !norm_imp.contains("::")
+                    || !norm_reason.contains("::")
+                    || path_ends_with_segments(norm_imp, norm_reason)
+                    || path_ends_with_segments(norm_reason, norm_imp)
+                {
                     return true;
                 }
+            }
+        }
+    } else if uq_name == fn_name {
+        for norm_reason in reason_resolved {
+            let reason_parent = norm_reason
+                .rsplit_once("::")
+                .map(|(prefix, _)| prefix.rsplit("::").next().unwrap_or(prefix));
+            let local_conflict = if import_ctx.top_level_fns.contains(fn_name) {
+                if let Some(stem) = import_ctx.file_module_stem.as_deref() {
+                    Some(stem) != reason_parent
+                } else if let Some((prefix, _)) = norm_reason.rsplit_once("::") {
+                    norm_token.starts_with("crate::")
+                        || norm_token.starts_with("self::")
+                        || prefix.contains("::")
+                        || import_ctx.child_modules.contains(prefix)
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !local_conflict {
+                return true;
             }
         }
     }
@@ -1525,15 +1589,14 @@ fn evaluate_boundary_reason(
     }
 }
 
-// verus-boundary a3888493cdc3d3cdda9473153133351a8320124b868dd4ce580b470182378884 Scans syntax-tree sibling lists (including nested module and function bodies with lexical module-scoped `use` bindings) for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies (including Verus named `bool` return types) and module-qualified call sets, and adjudicates each function via verified_selection::decide_boundary_function.
+// verus-boundary 7da8443d309f592c8c7ffac3e0b5f6a5413665f49eab615427cbe8c675b86f82 Scans syntax-tree sibling lists (including nested module and function bodies with lexical module-scoped `use` bindings) for `// verus-boundary <sha256> <reason>` markers, validates digests via verified_selection::is_hex64_digest, inspects attached function bodies (including Verus named `bool` return types) and module-qualified call sets, and adjudicates each function via verified_selection::decide_boundary_function.
 pub fn inspect_boundary_functions_in_file(
     rel_path: &str,
     source: &str,
     root: Node<'_>,
     known_proven_fns: &BTreeSet<String>,
 ) -> Result<Vec<BoundaryFunctionReport>, String> {
-    let root_import_ctx =
-        collect_module_import_context(derive_file_module_stem(rel_path), root, source);
+    let root_import_ctx = enter_module(&[], derive_file_module_stem(rel_path), root, source);
     let mut reports = Vec::new();
     let mut containers: Vec<(Node<'_>, FileImportContext, Option<String>)> =
         vec![(root, root_import_ctx, None)];
@@ -1675,7 +1738,8 @@ pub fn inspect_boundary_functions_in_file(
                         .child_by_field_name("name")
                         .and_then(|n| n.utf8_text(source.as_bytes()).ok())
                         .map(|s| s.replace('-', "_"));
-                    let child_ctx = collect_module_import_context(mod_stem, mod_body, source);
+                    let child_ctx =
+                        enter_module(&import_ctx.module_scopes, mod_stem, mod_body, source);
                     containers.push((mod_body, child_ctx, None));
                 }
             } else if child.kind() == "impl_item" {

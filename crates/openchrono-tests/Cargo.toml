@@ -1,13 +1,13 @@
 [package]
 name = "openchrono-tests"
-version = "0.5.6"
+version = "0.5.7"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
 autotests = false
 
 [dependencies]
-openchrono = { version = "=0.5.6", path = "../openchrono" }
+openchrono = { version = "=0.5.7", path = "../openchrono" }
 serde_json = "1"
 tempfile = "3"
 

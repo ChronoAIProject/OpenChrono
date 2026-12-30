@@ -65,6 +65,12 @@
     "sources": [
       "crates/openchrono/build.rs",
       "crates/openchrono/src/ci_cmd.rs",
+      "crates/openchrono/src/frontend_history.rs",
+      "crates/openchrono/src/frontend_imports.rs",
+      "crates/openchrono/src/frontend_patterns.rs",
+      "crates/openchrono/src/frontend_rules.rs",
+      "crates/openchrono/src/frontend_scan.rs",
+      "crates/openchrono/src/frontend_text.rs",
       "crates/openchrono/src/gates.rs",
       "crates/openchrono/src/json_strict.rs",
       "crates/openchrono/src/kit.rs",
@@ -140,6 +146,15 @@
       "find": "        && (!f.plugin_tag_present\n            || (f.plugin_tag_is_annotated && f.plugin_tag_pins_match_sample))",
       "replace": "        && true",
       "expect_output": "postcondition not satisfied"
+    },
+    {
+      "id": "frontend-path-test-before-source-control",
+      "source": "crates/openchrono/src/verified_frontend.rs",
+      "root": "crates/openchrono/src/lib.rs",
+      "function": "classify_path",
+      "find": "        kind == path_kind_spec(*f),\n{\n    if f.skip_marker {\n        PathKind::Skipped\n    } else if f.code_extension && f.test_marker {\n",
+      "replace": "        kind == path_kind_spec(*f),\n{\n    if f.skip_marker {\n        PathKind::Skipped\n    } else if f.code_extension && f.test_marker && false {\n",
+      "expect_output": "postcondition not satisfied"
     }
   ],
   "unit_mutants": [
@@ -159,6 +174,23 @@
         "rejects_unknown_and_duplicate_json_keys"
       ],
       "expect_test": "rejects_unknown_and_duplicate_json_keys"
+    },
+    {
+      "id": "frontend-history-single-word-mutant",
+      "source": "crates/openchrono/src/frontend_history.rs",
+      "find": "        .filter(|(_, count)| occurs_repeatedly(*count))\n",
+      "replace": "        .filter(|(_, count)| occurs_repeatedly(*count) || true)\n",
+      "test_argv": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "crates/openchrono-tests/Cargo.toml",
+        "--test",
+        "frontend_scan",
+        "the_history_counts_fix_commits_by_word_directory_and_file"
+      ],
+      "expect_test": "the_history_counts_fix_commits_by_word_directory_and_file"
     }
   ]
 }

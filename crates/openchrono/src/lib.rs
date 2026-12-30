@@ -21,6 +21,7 @@
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod verified_dag;
+pub mod verified_frontend;
 pub mod verified_logs;
 pub mod verified_mutants;
 pub mod verified_paths;
@@ -30,6 +31,18 @@ pub mod verified_selection;
 
 #[cfg(not(verus_keep_ghost))]
 pub mod ci_cmd;
+#[cfg(not(verus_keep_ghost))]
+pub mod frontend_history;
+#[cfg(not(verus_keep_ghost))]
+pub mod frontend_imports;
+#[cfg(not(verus_keep_ghost))]
+pub mod frontend_patterns;
+#[cfg(not(verus_keep_ghost))]
+pub mod frontend_rules;
+#[cfg(not(verus_keep_ghost))]
+pub mod frontend_scan;
+#[cfg(not(verus_keep_ghost))]
+pub mod frontend_text;
 #[cfg(not(verus_keep_ghost))]
 pub mod gates;
 #[cfg(not(verus_keep_ghost))]

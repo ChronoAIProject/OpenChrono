@@ -4,7 +4,7 @@
 
 **OpenChrono** is ChronoAI's cross-platform agent engineering plugin and formally verified companion CLI (`openchrono`) for **Codex**, **Claude Code**, **Antigravity (`agy`)** and compatible plugin harnesses, built around **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)**, ChronoAI's shared infrastructure (`NyxID`, `chrono-cd`) and ChronoAI's standard Rust/Verus/Web stack.
 
-- **Repository scope**: Generic language-agnostic change-graph scheduling, worktree lifecycle, PR policies and receipt execution live upstream in **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)**. `OpenChrono` layers ChronoAI-specific engineering conventions (`NyxID`, `chrono-cd`, Rust + strict Verus + Web architecture), the 8-skill agent plugin, and `openchrono` (`gates`, `logs`, `plan`, `check`, `verus`, `rehearse`, `kit`, `ci`).
+- **Repository scope**: Generic language-agnostic change-graph scheduling, worktree lifecycle, PR policies and receipt execution live upstream in **[Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)**. `OpenChrono` layers ChronoAI-specific engineering conventions (`NyxID`, `chrono-cd`, Rust + strict Verus + Web architecture), the 8-skill agent plugin, and `openchrono` (`gates`, `logs`, `plan`, `check`, `verus`, `rehearse`, `kit`, `ci`, `frontend-scan`).
 - **Supported platforms & languages**: `openchrono` is written entirely in Rust with decisions proved in strict Verus (`sh` is used solely for the three Chrono Harness tool-installation scripts `.chrono-harness/ci/bootstrap.sh`, `.chrono-harness/install-tools.sh` and `.chrono-harness/installer/fetch.sh`; zero Python or Node.js). Prebuilt binaries target **`linux-x86_64`** and **`macos-aarch64`** only; if `openchrono` is missing or run on an unsupported platform, skills report that gap and stop rather than treating unchecked gates as passed.
 
 ## What installing vs onboarding gives you
@@ -64,7 +64,7 @@ Skills load the 1-page core guideline first and pull only the owning section a t
 | --- | --- | --- |
 | **1. Onboard** | [project-setup](skills/project-setup/SKILL.md) | Explicitly requested repository bootstrap or onboarding onto Chrono Harness, ChronoAI packages, Dependabot and `chrono-cd` |
 | **2. Design** | [architect](skills/architect/SKILL.md) | Pre-code architecture specification for boundaries, auth, state/runtime selection, multi-replica coordination and migrations |
-| **3. Review** | [interrogate](skills/interrogate/SKILL.md) | Read-only adversarial review of designs, diffs, dependency updates and security/privacy boundaries using counterexamples |
+| **3. Review** | [interrogate](skills/interrogate/SKILL.md) | Read-only adversarial review of designs, diffs, dependency updates and security/privacy boundaries using counterexamples; [front-end architecture review](skills/interrogate/references/frontend-architecture.md) from counts of history and code (`openchrono frontend-scan`) |
 | **4. Build** | [implement](skills/implement/SKILL.md) | Feature implementation, refactoring or user-approved bug repair in ChronoAI repositories, followed automatically by `verify` |
 | **5. Verify** | [verify](skills/verify/SKILL.md) | Governed Chrono Harness local CI (`openchrono check`), strict Verus checks (`openchrono verus`) and real caller verification |
 | **6. Debug** | [whythishappened](skills/whythishappened/SKILL.md) | Local reproduction, Harness receipt diagnosis or opted-in read-only `chrono-cd` log inspection (`openchrono logs`); explains root cause and asks before fixing |

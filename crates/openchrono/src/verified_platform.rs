@@ -55,6 +55,7 @@ pub enum CommandRoute {
     Rehearse,
     Kit,
     Ci,
+    FrontendScan,
     Unknown,
 }
 
@@ -82,6 +83,8 @@ pub open spec fn route_spec(arg: Option<&str>) -> CommandRoute {
                 CommandRoute::Kit
             } else if s@ == "ci"@ {
                 CommandRoute::Ci
+            } else if s@ == "frontend-scan"@ {
+                CommandRoute::FrontendScan
             } else {
                 CommandRoute::Unknown
             }
@@ -116,6 +119,8 @@ pub fn classify_top_command(arg: Option<&str>) -> (route: CommandRoute)
                 CommandRoute::Kit
             } else if s == "ci" {
                 CommandRoute::Ci
+            } else if s == "frontend-scan" {
+                CommandRoute::FrontendScan
             } else {
                 CommandRoute::Unknown
             }

@@ -5,7 +5,7 @@ description: Adversarially review a design proposal, pull request diff, dependen
 
 # Challenge a design, diff or security boundary with evidence
 
-Read [Engineering guidelines](../../guidelines/engineering-guidelines.md) first, then load **only** the owning topic section(s) from its [routing table](../../guidelines/engineering-guidelines.md#match-evidence-to-the-change) that the reviewed change touches. Keep project files and live services untouched; run scratch checks only in disposable copies. For a patch, pull request or dependency upgrade also apply [change review](references/change-review.md).
+Read [Engineering guidelines](../../guidelines/engineering-guidelines.md) first, then load **only** the owning topic section(s) from its [routing table](../../guidelines/engineering-guidelines.md#match-evidence-to-the-change) that the reviewed change touches. Keep project files and live services untouched; run scratch checks only in disposable copies. For a patch, pull request or dependency upgrade also apply [change review](references/change-review.md). When the question is whether a web or mobile front end is built soundly (recurring UI defects, state out of sync, a planned rewrite), follow [front-end architecture review](references/frontend-architecture.md), which starts from `openchrono frontend-scan`.
 
 ## Reconstruct and attack each consequential claim
 

@@ -8825,3 +8825,419 @@ fn main() {
         "expected unrecognized test runner error, got: {xt_no_pat_err}"
     );
 }
+
+#[test]
+fn issue_129_attributed_verus_context_xtask_alias_workspace_links_and_tap_titles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sha = "a".repeat(64);
+
+    // --- Point 1: `verus!` behind an attribute keeps surrounding module/import context and real file line numbers ---
+    let p1_dir = tmp.path().join("attr_ctx_129");
+    write_file(
+        &p1_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/lib.rs"]
+            }
+        })
+        .to_string(),
+    );
+
+    // Exact example from #129 point 1: `gate` is on line 13 (marker on line 12), calls `crate::allowed`
+    // while reason names `crate::policy::allowed` -> MUST be refused with line 12 (not line 4)!
+    write_file(
+        &p1_dir,
+        "src/lib.rs",
+        &format!(
+            "use vstd::prelude::*;\npub mod policy {{\n    use vstd::prelude::*;\n    verus! {{\n    pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 3), {{ level >= 3 }}\n    }}\n}}\n#[rustfmt::skip]\nverus! {{\npub fn allowed(level: u8) -> (ok: bool) ensures ok == (level > 0), {{ level > 0 }}\n\n// verus-boundary {sha} Reads the level and delegates access to crate::policy::allowed.\npub fn gate(level: u8) -> bool {{\n    crate::allowed(level)\n}}\n}}\n"
+        ),
+    );
+    let p1_wrong_call_err = run_gates(&p1_dir, "gates.json", "boundary-flow")
+        .expect_err("calling crate::allowed instead of crate::policy::allowed inside #[rustfmt::skip] verus! must be refused (#129 point 1)");
+    assert!(
+        p1_wrong_call_err.contains("src/lib.rs:12:")
+            && !p1_wrong_call_err.contains("src/lib.rs:4:"),
+        "expected real file line `src/lib.rs:12:`, got: {p1_wrong_call_err}"
+    );
+
+    // Missing call completely inside `#[rustfmt::skip] verus!` -> MUST also report real file line `src/lib.rs:12:` (not line 4)!
+    write_file(
+        &p1_dir,
+        "src/lib.rs",
+        &format!(
+            "use vstd::prelude::*;\npub mod policy {{\n    use vstd::prelude::*;\n    verus! {{\n    pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 3), {{ level >= 3 }}\n    }}\n}}\n#[rustfmt::skip]\nverus! {{\npub fn allowed(level: u8) -> (ok: bool) ensures ok == (level > 0), {{ level > 0 }}\n\n// verus-boundary {sha} Reads the level and delegates access to crate::policy::allowed.\npub fn gate(level: u8) -> bool {{\n    level >= 3\n}}\n}}\n"
+        ),
+    );
+    let p1_missing_call_err = run_gates(&p1_dir, "gates.json", "boundary-flow")
+        .expect_err("missing call inside #[rustfmt::skip] verus! must be refused (#129 point 1)");
+    assert!(
+        p1_missing_call_err.contains("src/lib.rs:12:")
+            && !p1_missing_call_err.contains("src/lib.rs:4:"),
+        "expected real file line `src/lib.rs:12:`, got: {p1_missing_call_err}"
+    );
+
+    // Calling `crate::policy::allowed(level)` (and an imported function inside an attributed + qualified `vstd::prelude::verus!`) MUST pass!
+    write_file(
+        &p1_dir,
+        "src/lib.rs",
+        &format!(
+            "use vstd::prelude::*;\npub mod policy {{\n    use vstd::prelude::*;\n    verus! {{\n    pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 3), {{ level >= 3 }}\n    }}\n}}\n#[rustfmt::skip]\nverus! {{\npub fn allowed(level: u8) -> (ok: bool) ensures ok == (level > 0), {{ level > 0 }}\n\n// verus-boundary {sha} Reads the level and delegates access to crate::policy::allowed.\npub fn gate(level: u8) -> bool {{\n    crate::policy::allowed(level)\n}}\n}}\n\npub mod sub {{\n    use crate::policy::allowed;\n    #[rustfmt::skip]\n    // comment between attribute and path-qualified verus!\n    vstd::prelude::verus! {{\n    // verus-boundary {sha} Reads the level and delegates access to crate::policy::allowed.\n    pub fn sub_gate(level: u8) -> bool {{\n        allowed(level)\n    }}\n    }}\n}}\n"
+        ),
+    );
+    let p1_ok = run_gates(&p1_dir, "gates.json", "boundary-flow").unwrap_or_else(|e| {
+        panic!("calling crate::policy::allowed inside attributed verus! blocks must pass (#129 point 1): {e}")
+    });
+    assert_eq!(
+        p1_ok.results["boundary_flow"]["boundary_functions_checked"],
+        2
+    );
+
+    // --- Point 2: `cargo xtask test` alias with `expect_failure_output` is a custom runner, while `cargo llvm-cov nextest` without `expect_failure_output` stays a Cargo test runner ---
+    let p2_dir = tmp.path().join("xtask_alias_129");
+    write_file(
+        &p2_dir,
+        ".cargo/config.toml",
+        "[alias]\nxtask = \"run --locked --bin xtask --\"\n",
+    );
+    write_file(
+        &p2_dir,
+        "Cargo.toml",
+        "[package]\nname = \"xtask_alias_129\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(
+        &p2_dir,
+        "Cargo.lock",
+        "# This file is automatically @generated by Cargo.\nversion = 4\n\n[[package]]\nname = \"xtask_alias_129\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(
+        &p2_dir,
+        "src/lib.rs",
+        "pub fn calc_fee(n: u32) -> u32 { n + 2 }\n",
+    );
+    write_file(
+        &p2_dir,
+        "src/bin/xtask.rs",
+        r#"fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    assert!(args == ["test"] || args == ["nextest"], "unexpected xtask args: {args:?}");
+    if xtask_alias_129::calc_fee(1) == 3 {
+        println!("XTASK_PASS calc_fee");
+        std::process::exit(0);
+    } else {
+        eprintln!("XTASK_FAIL calc_fee");
+        std::process::exit(1);
+    }
+}
+"#,
+    );
+
+    for argv in [
+        vec!["cargo", "xtask", "test"],
+        vec!["cargo", "--color", "never", "xtask", "nextest"],
+    ] {
+        write_file(
+            &p2_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "xtask-alias-runner",
+                    "source": "src/lib.rs",
+                    "find": "n + 2",
+                    "replace": "n + 1",
+                    "test_argv": argv,
+                    "expect_test": "calc_fee",
+                    "expect_failure_output": "XTASK_FAIL"
+                }]
+            })
+            .to_string(),
+        );
+        let p2_ok = run_gates(&p2_dir, "gates.json", "unit-mutants").unwrap_or_else(|e| {
+            panic!("`{argv:?}` with expect_failure_output must run as custom runner and pass (#129 point 2): {e}")
+        });
+        assert_eq!(p2_ok.results["unit_mutants"]["mutants_killed"], 1);
+    }
+
+    // Without `expect_failure_output`, `cargo xtask test` still fails instead of falsely claiming `test` passed:
+    write_file(
+        &p2_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "xtask-alias-no-marker",
+                "source": "src/lib.rs",
+                "find": "n + 2",
+                "replace": "n + 1",
+                "test_argv": ["cargo", "xtask", "test"],
+                "expect_test": "calc_fee"
+            }]
+        })
+        .to_string(),
+    );
+    assert!(
+        run_gates(&p2_dir, "gates.json", "unit-mutants").is_err(),
+        "`cargo xtask test` without expect_failure_output must not pass (#129 point 2)"
+    );
+
+    // Wrapper `cargo llvm-cov nextest` without `expect_failure_output` MUST keep working as a Cargo/nextest runner:
+    let cov_cargo_dir = tmp.path().join("fake_cov_cargo_129");
+    fs::create_dir_all(&cov_cargo_dir).unwrap();
+    let cov_cargo_rs = tmp.path().join("fake_cov_cargo_129.rs");
+    let cov_cargo_bin = cov_cargo_dir.join("cargo");
+    fs::write(
+        &cov_cargo_rs,
+        r#"fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    assert!(args.starts_with(&["llvm-cov".to_string(), "nextest".to_string()]), "unexpected wrapper args: {:?}", args);
+    let src = std::fs::read_to_string("src/lib.rs").expect("read src/lib.rs");
+    if src.contains("n + 2") {
+        eprintln!("        PASS [   0.004s] (1/1) xtask_alias_129 calc_fee");
+        eprintln!("     Summary [   0.005s] 1 test run: 1 passed, 0 skipped");
+        std::process::exit(0);
+    } else {
+        eprintln!("        FAIL [   0.004s] (1/1) xtask_alias_129 calc_fee");
+        eprintln!("     Summary [   0.005s] 1 test run: 0 passed, 1 failed, 0 skipped");
+        std::process::exit(100);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let rustc_bin = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    assert!(
+        Command::new(&rustc_bin)
+            .args([
+                "--edition=2024",
+                cov_cargo_rs.to_str().unwrap(),
+                "-o",
+                cov_cargo_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    write_file(
+        &p2_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "llvm-cov-nextest-wrapper",
+                "source": "src/lib.rs",
+                "find": "n + 2",
+                "replace": "n + 1",
+                "test_argv": [cov_cargo_bin.to_str().unwrap(), "llvm-cov", "nextest"],
+                "expect_test": "calc_fee"
+            }]
+        })
+        .to_string(),
+    );
+    let cov_ok = run_gates(&p2_dir, "gates.json", "unit-mutants").unwrap_or_else(|e| {
+        panic!("`cargo llvm-cov nextest` without expect_failure_output must keep working (#129 point 2): {e}")
+    });
+    assert_eq!(cov_ok.results["unit_mutants"]["mutants_killed"], 1);
+
+    // --- Point 3: `unit-mutants` copies relative links inside the workspace (linked README and linked directory),
+    //     while links escaping outside the workspace and absolute links are NOT copied ---
+    let outside_file = tmp.path().join("outside_secret_129.txt");
+    fs::write(&outside_file, "outside-workspace\n").unwrap();
+
+    let p3_ws = tmp.path().join("ws_links_129");
+    write_file(
+        &p3_ws,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/app\"]\nresolver = \"2\"\n",
+    );
+    write_file(
+        &p3_ws,
+        "Cargo.lock",
+        "# This file is automatically @generated by Cargo.\nversion = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(&p3_ws, "README.md", "# Workspace README\n");
+    write_file(&p3_ws, "sql/schema.sql", "CREATE TABLE orders (id INT);\n");
+    write_file(
+        &p3_ws,
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(
+        &p3_ws,
+        "crates/app/src/lib.rs",
+        r#"#![doc = include_str!("../README.md")]
+
+pub const SCHEMA: &str = include_str!("../sql/schema.sql");
+
+pub fn min_total() -> u32 {
+    10
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linked_assets_and_fee_work() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(SCHEMA.contains("CREATE TABLE orders"));
+        assert!(dir.join("README.md").is_symlink());
+        assert!(dir.join("sql").is_symlink());
+        assert!(
+            std::fs::symlink_metadata(dir.join("outside_rel.txt")).is_err(),
+            "relative symlink pointing outside the workspace must not be copied"
+        );
+        assert!(
+            std::fs::symlink_metadata(dir.join("inside_abs.txt")).is_err(),
+            "absolute symlink must not be copied"
+        );
+        assert_eq!(min_total(), 10);
+    }
+}
+"#,
+    );
+    // Relative symlinks staying inside the workspace:
+    std::os::unix::fs::symlink("../../README.md", p3_ws.join("crates/app/README.md")).unwrap();
+    std::os::unix::fs::symlink("../../sql", p3_ws.join("crates/app/sql")).unwrap();
+    // Relative symlink escaping outside the workspace (`crates/app/../../../outside_secret_129.txt`):
+    std::os::unix::fs::symlink(
+        "../../../outside_secret_129.txt",
+        p3_ws.join("crates/app/outside_rel.txt"),
+    )
+    .unwrap();
+    assert!(
+        p3_ws.join("crates/app/outside_rel.txt").exists(),
+        "sanity: outside relative symlink resolves in original location"
+    );
+    // Absolute symlink (even to an in-workspace file) must not be copied:
+    std::os::unix::fs::symlink(
+        p3_ws.join("README.md"),
+        p3_ws.join("crates/app/inside_abs.txt"),
+    )
+    .unwrap();
+
+    write_file(
+        &p3_ws,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "linked-readme-and-sql-dir",
+                "source": "crates/app/src/lib.rs",
+                "find": "    10",
+                "replace": "    20",
+                "test_argv": ["cargo", "test", "--locked", "-p", "app"],
+                "expect_test": "tests::linked_assets_and_fee_work"
+            }]
+        })
+        .to_string(),
+    );
+    let p3_ok = run_gates(&p3_ws, "gates.json", "unit-mutants").unwrap_or_else(|e| {
+        panic!("linked README.md and linked sql/ directory inside workspace must build and pass unit-mutants (#129 point 3): {e}")
+    });
+    assert_eq!(p3_ok.results["unit_mutants"]["mutants_killed"], 1);
+
+    // --- Point 4: TAP titles compare the complete title (raw or TAP-unescaped `#`/`\`),
+    //     so `Invoice::refund rejects zero` does NOT match `refund rejects zero`, while `(#42)` matches `(\#42)` ---
+    let p4_dir = tmp.path().join("tap_129");
+    write_file(&p4_dir, "val.txt", "ok\n");
+    let tap_runner_rs = p4_dir.join("tap_runner.rs");
+    let tap_runner_bin = p4_dir.join("tap_runner");
+    fs::write(
+        &tap_runner_rs,
+        r#"fn main() {
+    let mode = std::env::args().nth(1).unwrap_or_default();
+    let v = std::fs::read_to_string("val.txt").unwrap_or_default();
+    if v.trim() == "ok" {
+        println!("TAP version 14");
+        println!("1..3");
+        println!("ok 1 - refund rejects zero");
+        println!("ok 2 - Invoice::refund rejects zero");
+        println!("ok 3 - refund rejects zero (\\#42) C:\\\\tmp");
+        std::process::exit(0);
+    }
+    println!("TAP version 14");
+    println!("1..3");
+    match mode.as_str() {
+        "other_prefix" => {
+            println!("ok 1 - refund rejects zero");
+            println!("not ok 2 - Invoice::refund rejects zero");
+        }
+        "hash_title" => {
+            println!("not ok 3 - refund rejects zero (\\#42) C:\\\\tmp");
+        }
+        other => panic!("unknown tap mode: {other}"),
+    }
+    std::process::exit(1);
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new(&rustc_bin)
+            .args([
+                "--edition=2024",
+                tap_runner_rs.to_str().unwrap(),
+                "-o",
+                tap_runner_bin.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // 4a: Failure of `Invoice::refund rejects zero` MUST NOT count for `expect_test = "refund rejects zero"`!
+    write_file(
+        &p4_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "unit_mutants": [{
+                "id": "tap-wrong-prefix",
+                "source": "val.txt",
+                "find": "ok",
+                "replace": "bad",
+                "test_argv": [tap_runner_bin.to_str().unwrap(), "other_prefix"],
+                "expect_test": "refund rejects zero",
+                "expect_failure_output": "not ok"
+            }]
+        })
+        .to_string(),
+    );
+    let tap_wrong_err = run_gates(&p4_dir, "gates.json", "unit-mutants")
+        .expect_err("TAP failure `Invoice::refund rejects zero` must not count for `refund rejects zero` (#129 point 4)");
+    assert!(
+        tap_wrong_err.contains("tap-wrong-prefix"),
+        "expected tap-wrong-prefix survival/refusal, got: {tap_wrong_err}"
+    );
+
+    // 4b: TAP title containing `\#` and `\\` matches both plain unescaped form and raw TAP-escaped form:
+    for exp_title in [
+        "refund rejects zero (#42) C:\\tmp",
+        "refund rejects zero (\\#42) C:\\\\tmp",
+    ] {
+        write_file(
+            &p4_dir,
+            "gates.json",
+            &json!({
+                "schema": "openchrono-backend-gates/v1",
+                "unit_mutants": [{
+                    "id": "tap-escaped-hash",
+                    "source": "val.txt",
+                    "find": "ok",
+                    "replace": "bad",
+                    "test_argv": [tap_runner_bin.to_str().unwrap(), "hash_title"],
+                    "expect_test": exp_title,
+                    "expect_failure_output": "not ok"
+                }]
+            })
+            .to_string(),
+        );
+        let tap_ok = run_gates(&p4_dir, "gates.json", "unit-mutants").unwrap_or_else(|e| {
+            panic!("TAP title with `#`/`\\` must match `{exp_title}` (#129 point 4): {e}")
+        });
+        assert_eq!(tap_ok.results["unit_mutants"]["mutants_killed"], 1);
+    }
+}

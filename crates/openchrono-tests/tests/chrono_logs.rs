@@ -1976,8 +1976,13 @@ fn issue_140_duration_ms_with_more_than_nine_decimal_places_is_kept_with_and_wit
  {
     let slow_ms: f64 = 81.32000000000001;
     let slow_str = "81.32000000000001";
+    let roundtrip_ms: f64 = 1000.0020000000001;
+    let roundtrip_str = "1000.0020000000001";
+    let roundtrip_msg = format!(
+        "{{\"level\":\"INFO\",\"method\":\"GET\",\"status\":200,\"duration_ms\":{roundtrip_str}}}"
+    );
 
-    // 1. Without flattened copy (`"duration_ms"` JSON numbers only):
+    // 1. Without flattened copy (`"duration_ms"` JSON numbers only, including `1000.0020000000001` #144 point 2):
     let mut h_plain = LogsHarness::new();
     h_plain.result = history_rows(&[
         json!({
@@ -1998,18 +2003,22 @@ fn issue_140_duration_ms_with_more_than_nine_decimal_places_is_kept_with_and_wit
                 "duration_ms": slow_ms
             }).to_string()
         }),
+        json!({
+            "_time": "2026-01-10T09:01:00Z",
+            "_msg": roundtrip_msg
+        }),
     ]);
     let out_plain = h_plain.invoke_ok(&["history", "--start", START, "--end", END]);
-    assert_eq!(out_plain["metrics"]["duration_ms"]["count"], 2);
+    assert_eq!(out_plain["metrics"]["duration_ms"]["count"], 3);
     assert_eq!(out_plain["metrics"]["duration_ms"]["min"], 10);
     assert_eq!(
         out_plain["metrics"]["duration_ms"]["max"]
             .as_f64()
             .expect("f64 max"),
-        slow_ms
+        roundtrip_ms
     );
 
-    // 2. With flattened VictoriaLogs copy (`"app.duration_ms": "81.32000000000001"` alongside JSON number):
+    // 2. With flattened VictoriaLogs copies (`"81.32000000000001"` and `"1000.0020000000001"` alongside JSON numbers):
     let mut h_flat = LogsHarness::new();
     h_flat.result = history_rows(&[
         json!({
@@ -2032,20 +2041,51 @@ fn issue_140_duration_ms_with_more_than_nine_decimal_places_is_kept_with_and_wit
                 "duration_ms": slow_ms
             }).to_string()
         }),
+        json!({
+            "_time": "2026-01-10T09:01:00Z",
+            "app.duration_ms": roundtrip_str,
+            "_msg": roundtrip_msg
+        }),
     ]);
     let out_flat = h_flat.invoke_ok(&["history", "--start", START, "--end", END]);
     assert_eq!(
-        out_flat["metrics"]["duration_ms"]["count"], 2,
-        "flattened 14-decimal duration string must not drop the slowest sample (#140 point 4): {out_flat}"
+        out_flat["metrics"]["duration_ms"]["count"], 3,
+        "flattened duration strings (including 1000.0020000000001 float_roundtrip) must match JSON numbers (#140/#144): {out_flat}"
     );
     assert_eq!(out_flat["metrics"]["duration_ms"]["min"], 10);
     assert_eq!(
         out_flat["metrics"]["duration_ms"]["max"]
             .as_f64()
             .expect("f64 max"),
-        slow_ms
+        roundtrip_ms
     );
     assert_eq!(out_flat["gaps"], out_plain["gaps"]);
+
+    // 2b. Copies that genuinely differ (even by 1 ULP, e.g. `"1000.0020000000004"` vs `1000.0020000000001`) are still dropped:
+    let mut h_mismatch = LogsHarness::new();
+    h_mismatch.result = history_rows(&[
+        json!({
+            "_time": "2026-01-10T09:02:00Z",
+            "app.duration_ms": "10",
+            "_msg": json!({
+                "level": "INFO",
+                "method": "GET",
+                "status": 200,
+                "duration_ms": 10
+            }).to_string()
+        }),
+        json!({
+            "_time": "2026-01-10T09:01:00Z",
+            "app.duration_ms": "1000.0020000000004",
+            "_msg": roundtrip_msg
+        }),
+    ]);
+    let out_mismatch = h_mismatch.invoke_ok(&["history", "--start", START, "--end", END]);
+    assert_eq!(
+        out_mismatch["metrics"]["duration_ms"]["count"], 1,
+        "conflicting flattened and nested metric copies must still be dropped (#144): {out_mismatch}"
+    );
+    assert_eq!(out_mismatch["metrics"]["duration_ms"]["max"], 10);
 
     // 3. Strings with > 24 fractional digits (e.g. 25 digits) are still rejected:
     let mut h_over = LogsHarness::new();

@@ -11056,3 +11056,23 @@ impl OrderCoordinator {
     validate_results_dir(&root, &root.join("evals/results"))
         .expect("committed step1.json must remain valid (#140)");
 }
+
+#[test]
+fn issue_144_task2_prompt_explains_empty_query_by_effect_key_lookup() {
+    let root = repo_root();
+    let loaded_v2 = load_spec_v2(&root);
+    let task2 = loaded_v2.value["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"].as_str() == Some("task2-lost-reply"))
+        .expect("task2-lost-reply");
+    let prompt = task2["prompt"].as_str().expect("task2 prompt");
+    let expected_sentence = "When `PaymentGateway::query_by_effect_key` answers `Ok(None)`, the gateway has not executed a charge with that key and will not execute the earlier request later.";
+    assert!(
+        prompt.contains(expected_sentence),
+        "Task 2 prompt in evals/spec-v2.json must explain Ok(None) from query_by_effect_key (#144 point 3), got: {prompt}"
+    );
+    validate_results_dir(&root, &root.join("evals/results"))
+        .expect("committed step1.json must remain valid (#144)");
+}

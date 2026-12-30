@@ -1169,13 +1169,22 @@ fn background_pipe_holder_preserves_stdout_and_sigint_sigterm_stop_child_group_i
         .trim()
         .parse()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(50));
-    let bg_probe = Command::new("/bin/kill")
-        .args(["-0", &bg_pid.to_string()])
-        .output()
-        .unwrap();
+    let bg_deadline = Instant::now() + Duration::from_secs(5);
+    let mut bg_alive = true;
+    while Instant::now() < bg_deadline {
+        bg_alive = Command::new("/bin/kill")
+            .args(["-0", &bg_pid.to_string()])
+            .output()
+            .unwrap()
+            .status
+            .success();
+        if !bg_alive {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
     assert!(
-        !bg_probe.status.success(),
+        !bg_alive,
         "background child {bg_pid} must be stopped after normal end"
     );
 
@@ -1253,13 +1262,20 @@ fn background_pipe_holder_preserves_stdout_and_sigint_sigterm_stop_child_group_i
             sig_wait.elapsed()
         );
 
-        std::thread::sleep(Duration::from_millis(60));
-        let grandchild_alive = Command::new("/bin/kill")
-            .args(["-0", &spawned_pid.to_string()])
-            .output()
-            .unwrap()
-            .status
-            .success();
+        let gc_deadline = Instant::now() + Duration::from_secs(5);
+        let mut grandchild_alive = true;
+        while Instant::now() < gc_deadline {
+            grandchild_alive = Command::new("/bin/kill")
+                .args(["-0", &spawned_pid.to_string()])
+                .output()
+                .unwrap()
+                .status
+                .success();
+            if !grandchild_alive {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
         assert!(
             !grandchild_alive,
             "grandchild {spawned_pid} still running after {sig_flag}"
@@ -9988,4 +10004,165 @@ fn issue_140_ordinary_rust_next_to_verus_nextest_term_kill_self_call_and_stdout_
             && node_err.contains("decimal-helper"),
         "stdout-only baseline failure must display its stdout diagnostic (#140 point 6), got:\n{node_err}"
     );
+}
+
+#[test]
+fn issue_144_module_scoped_self_super_crate_calls_and_glob_or_other_file_fallbacks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sha = "a".repeat(64);
+    let dir = tmp.path().join("mod_scopes_144");
+    write_file(
+        &dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/lib.rs"]
+            }
+        })
+        .to_string(),
+    );
+
+    // 1. `permissions` from #144 point 1: `self::allowed(level)` resolves in module `orders`
+    //    even when the function body imports `use crate::refunds::allowed;`, while bare `allowed(level)`
+    //    resolves via the function-level import!
+    for (pair_expr, should_pass) in [
+        ("(self::allowed(level), allowed(level))", true),
+        ("(allowed(level), allowed(level))", false),
+        ("(self::allowed(level), self::allowed(level))", false),
+    ] {
+        write_file(
+            &dir,
+            "src/lib.rs",
+            &format!(
+                "use vstd::prelude::*;\npub mod refunds {{\n    use vstd::prelude::*;\n    verus! {{ pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 3) {{ level >= 3 }} }}\n}}\npub mod orders {{\n    use vstd::prelude::*;\n    verus! {{ pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 1) {{ level >= 1 }} }}\n\n    // verus-boundary {sha} Reads both permissions via crate::orders::allowed and crate::refunds::allowed.\n    pub fn permissions(level: u8) -> (bool, bool) {{\n        use crate::refunds::allowed;\n        {pair_expr}\n    }}\n}}\n"
+            ),
+        );
+        let res = run_gates(&dir, "gates.json", "boundary-flow");
+        assert_eq!(
+            res.is_ok(),
+            should_pass,
+            "permissions with `{pair_expr}`: expected {should_pass}, got {res:?}"
+        );
+    }
+
+    // 2. `super::allowed(level)` inside `orders::http`: refused when reason names `refunds::allowed`,
+    //    accepted when reason names `orders::allowed` / `super::allowed` / `allowed`:
+    for (reason_fn, should_pass) in [
+        ("crate::refunds::allowed", false),
+        ("refunds::allowed", false),
+        ("crate::orders::allowed", true),
+        ("orders::allowed", true),
+        ("super::allowed", true),
+        ("allowed", true),
+    ] {
+        write_file(
+            &dir,
+            "src/lib.rs",
+            &format!(
+                "use vstd::prelude::*;\npub mod refunds {{\n    use vstd::prelude::*;\n    verus! {{ pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 3) {{ level >= 3 }} }}\n}}\npub mod orders {{\n    use vstd::prelude::*;\n    verus! {{ pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 1) {{ level >= 1 }} }}\n    pub mod http {{\n        // verus-boundary {sha} Reads the level and delegates to {reason_fn}.\n        pub fn approve_refund(level: u8) -> bool {{ super::allowed(level) }}\n    }}\n}}\n"
+            ),
+        );
+        let res = run_gates(&dir, "gates.json", "boundary-flow");
+        assert_eq!(
+            res.is_ok(),
+            should_pass,
+            "super::allowed with reason `{reason_fn}`: expected {should_pass}, got {res:?}"
+        );
+    }
+
+    // 3. Imported `self::allowed(level)` inside `api` (`use crate::orders::allowed;`):
+    //    refused when reason names `crate::refunds::allowed`, accepted for `crate::orders::allowed`
+    //    and ALSO for `crate::api::allowed` / `api::allowed` (naming the module through which the call goes):
+    for (reason_fn, should_pass) in [
+        ("crate::refunds::allowed", false),
+        ("refunds::allowed", false),
+        ("crate::orders::allowed", true),
+        ("orders::allowed", true),
+        ("crate::api::allowed", true),
+        ("api::allowed", true),
+        ("self::allowed", true),
+        ("allowed", true),
+    ] {
+        write_file(
+            &dir,
+            "src/lib.rs",
+            &format!(
+                "use vstd::prelude::*;\npub mod refunds {{\n    use vstd::prelude::*;\n    verus! {{ pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 3) {{ level >= 3 }} }}\n}}\npub mod orders {{\n    use vstd::prelude::*;\n    verus! {{ pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 1) {{ level >= 1 }} }}\n}}\npub mod api {{\n    use crate::orders::allowed;\n    // verus-boundary {sha} Reads the level and delegates to {reason_fn}.\n    pub fn approve_refund(level: u8) -> bool {{ self::allowed(level) }}\n}}\n"
+            ),
+        );
+        let res = run_gates(&dir, "gates.json", "boundary-flow");
+        assert_eq!(
+            res.is_ok(),
+            should_pass,
+            "imported self::allowed in `api` with reason `{reason_fn}`: expected {should_pass}, got {res:?}"
+        );
+    }
+
+    // 4. `crate::allowed(level)` inside a module of `lib.rs` when the crate root defines or re-exports `allowed`:
+    for root_decl in [
+        "verus! { pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 1) { level >= 1 } }",
+        "pub use crate::orders::allowed;",
+    ] {
+        for (reason_fn, should_pass) in [
+            ("crate::refunds::allowed", false),
+            ("refunds::allowed", false),
+            ("crate::allowed", true),
+            ("allowed", true),
+        ] {
+            write_file(
+                &dir,
+                "src/lib.rs",
+                &format!(
+                    "use vstd::prelude::*;\n{root_decl}\npub mod refunds {{\n    use vstd::prelude::*;\n    verus! {{ pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 3) {{ level >= 3 }} }}\n}}\npub mod orders {{\n    use vstd::prelude::*;\n    verus! {{ pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 1) {{ level >= 1 }} }}\n}}\npub mod api {{\n    // verus-boundary {sha} Reads the level and delegates to {reason_fn}.\n    pub fn approve_refund(level: u8) -> bool {{ crate::allowed(level) }}\n}}\n"
+                ),
+            );
+            let res = run_gates(&dir, "gates.json", "boundary-flow");
+            assert_eq!(
+                res.is_ok(),
+                should_pass,
+                "crate::allowed with `{root_decl}` and reason `{reason_fn}`: expected {should_pass}, got {res:?}"
+            );
+        }
+    }
+
+    // 5. Glob imports and functions defined in other files keep existing behavior:
+    write_file(
+        &dir,
+        "src/lib.rs",
+        &format!(
+            "use vstd::prelude::*;\npub mod orders {{\n    use vstd::prelude::*;\n    verus! {{ pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 1) {{ level >= 1 }} }}\n}}\npub mod api {{\n    use crate::orders::*;\n    // verus-boundary {sha} Reads the level and delegates to crate::orders::allowed.\n    pub fn approve_via_glob_self(level: u8) -> bool {{ self::allowed(level) }}\n    // verus-boundary {sha} Reads the level and delegates to crate::orders::allowed.\n    pub fn approve_via_glob_bare(level: u8) -> bool {{ allowed(level) }}\n}}\n"
+        ),
+    );
+    run_gates(&dir, "gates.json", "boundary-flow")
+        .expect("glob import calls must continue to pass (#144 Done-when #2)");
+
+    let multi_dir = tmp.path().join("other_file_144");
+    write_file(
+        &multi_dir,
+        "gates.json",
+        &json!({
+            "schema": "openchrono-backend-gates/v1",
+            "boundary_flow": {
+                "scan_roots": ["src"],
+                "sources": ["src/api.rs"]
+            }
+        })
+        .to_string(),
+    );
+    write_file(
+        &multi_dir,
+        "src/lib.rs",
+        "use vstd::prelude::*;\nverus! { pub fn allowed(level: u8) -> (ok: bool) ensures ok == (level >= 1) { level >= 1 } }\npub mod api;\n",
+    );
+    write_file(
+        &multi_dir,
+        "src/api.rs",
+        &format!(
+            "// verus-boundary {sha} Reads the level and delegates to crate::allowed.\npub fn via_crate(level: u8) -> bool {{ crate::allowed(level) }}\n// verus-boundary {sha} Reads the level and delegates to super::allowed.\npub fn via_super(level: u8) -> bool {{ super::allowed(level) }}\n"
+        ),
+    );
+    run_gates(&multi_dir, "gates.json", "boundary-flow")
+        .expect("functions in other files called via crate:: / super:: must continue to pass (#144 Done-when #2)");
 }

@@ -248,6 +248,19 @@ fn comments_are_removed_but_addresses_are_kept() {
         "const u = 'https://example.invalid/x';"
     );
     assert_eq!(strip_comments("a /* never closed"), "a /* never closed");
+    assert_eq!(
+        strip_comments("a /*/ b"),
+        "a /*/ b",
+        "the star is not shared"
+    );
+    let globs = "'src/*', ".repeat(200_000);
+    let started = std::time::Instant::now();
+    assert_eq!(strip_comments(&globs), globs);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "many openings without a close are scanned once, took {:?}",
+        started.elapsed()
+    );
 }
 
 #[test]

@@ -66,17 +66,21 @@ pub fn find_from(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
         .map(|at| at + from)
 }
 
-// verus-boundary 68c1ef56ce435cd110fe8504241091fe032fb0d44b99d7fb64af5839d4d07eb9 mechanical: scans source text and writes it without block comments and without line comments, keeping `//` that follows a colon, a quote, a backtick or a backslash.
+// verus-boundary f5c11f1c33b44fd53af3139115f93645a7cba0037cf58f7b452d89b274f3dab3 mechanical: scans source text and writes it without block comments and without line comments, keeping `//` that follows a colon, a quote, a backtick or a backslash.
 pub fn strip_comments(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut kept: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut at = 0usize;
+    let mut closes_ahead = true;
     while at < bytes.len() {
         if bytes[at] == b'/' && at + 1 < bytes.len() {
             if bytes[at + 1] == b'*' {
-                if let Some(close) = find_from(bytes, at + 2, b"*/") {
-                    at = close + 2;
-                    continue;
+                if closes_ahead {
+                    if let Some(close) = find_from(bytes, at + 2, b"*/") {
+                        at = close + 2;
+                        continue;
+                    }
+                    closes_ahead = false;
                 }
             } else if bytes[at + 1] == b'/' {
                 let protected =

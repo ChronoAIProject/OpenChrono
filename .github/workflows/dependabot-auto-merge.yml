@@ -26,7 +26,7 @@ jobs:
       - id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
       - id: classifier
-        uses: chrono-harness/chrono-harness-host-release@bcc281188f87c5004c298e543e3dc2eab0a7b470
+        uses: chrono-harness/chrono-harness-host-release@f61f5bff27df27b286be76349b16f0b8ecf7cfa1
       - id: classify
         env:
           UPDATE_CLASSIFIER: ${{ steps.classifier.outputs.executable }}
